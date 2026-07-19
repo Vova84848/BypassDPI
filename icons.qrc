@@ -1,0 +1,16 @@
+﻿<RCC>
+  <qresource prefix="/icons">
+    <file alias="dashboard.svg">icons/dashboard.svg</file>
+    <file alias="dashboard-active.svg">icons/dashboard-active.svg</file>
+    <file alias="profiles.svg">icons/profiles.svg</file>
+    <file alias="profiles-active.svg">icons/profiles-active.svg</file>
+    <file alias="statistics.svg">icons/statistics.svg</file>
+    <file alias="statistics-active.svg">icons/statistics-active.svg</file>
+    <file alias="logs.svg">icons/logs.svg</file>
+    <file alias="logs-active.svg">icons/logs-active.svg</file>
+    <file alias="settings.svg">icons/settings.svg</file>
+    <file alias="settings-active.svg">icons/settings-active.svg</file>
+    <file alias="about.svg">icons/about.svg</file>
+    <file alias="about-active.svg">icons/about-active.svg</file>
+  </qresource>
+</RCC>
