@@ -1,5 +1,7 @@
 ﻿{
-  "name": "Default",
-  "mode": "automatic",
-  "version": "1.0.0"
+  "name": "Default (Zapret2 Fake + Multidisorder)",
+  "version": "2.0.0",
+  "cmdline": "--dpi-desync=fake,multidisorder --dpi-desync-fragments=16 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=4 --dpi-desync-fooling=badseq,badsum --dpi-desync-repeats=3 --quic=block",
+  "hostlist": "youtube.com\nyoutu.be\ngooglevideo.com\nytimg.com\nggpht.com\ngoogleapis.com\ndiscord.com\ndiscord.gg\ndiscordapp.com\ndiscordapp.net\ndiscordcdn.com\ndiscord.media\nrutracker.org\ncloudflare.com\ngithub.com\ngithubusercontent.com",
+  "ipRanges": "162.159.128.0/17\n104.16.0.0/13\n172.64.0.0/13\n131.0.72.0/22"
 }

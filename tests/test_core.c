@@ -1,0 +1,656 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Подключаем engine.c напрямую для доступа к static helper-функциям ядра */
+#include "../core/engine.c"
+
+static int g_tests_passed = 0;
+
+#define TEST_ASSERT(cond) do { \
+    if (!(cond)) { \
+        fprintf(stderr, "FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+        exit(1); \
+    } \
+} while (0)
+
+#define RUN_TEST(fn) do { \
+    printf("Running %s... ", #fn); \
+    fn(); \
+    g_tests_passed++; \
+    printf("OK\n"); \
+} while (0)
+
+static UINT build_sample_client_hello(uint8_t *buf, size_t cap, const char *sni) {
+    size_t sni_len = strlen(sni);
+    /* TLS record (5) + Handshake (4) + ClientVersion (2) + Random (32) +
+       SessID len (1) + CipherSuites (4) + Compression (2) + ExtLen (2) +
+       SNI ExtType (2) + SNI ExtLen (2) + ServerNameListLen (2) + NameType (1) +
+       HostNameLen (2) + sni */
+    size_t ext_sni_body = 2 + 1 + 2 + sni_len;
+    size_t ext_total = 2 + 2 + ext_sni_body;
+    size_t hs_body = 2 + 32 + 1 + 4 + 2 + 2 + ext_total;
+    size_t total = 5 + 4 + hs_body;
+    TEST_ASSERT(total <= cap);
+
+    memset(buf, 0, total);
+    size_t p = 0;
+
+    /* TLS Record Header: Handshake (0x16), TLS 1.0 (0x03 0x01) */
+    buf[p++] = 0x16;
+    buf[p++] = 0x03;
+    buf[p++] = 0x01;
+    buf[p++] = (uint8_t)((total - 5) >> 8);
+    buf[p++] = (uint8_t)((total - 5) & 0xFF);
+
+    /* Handshake Header: ClientHello (0x01) */
+    buf[p++] = 0x01;
+    buf[p++] = (uint8_t)(hs_body >> 16);
+    buf[p++] = (uint8_t)((hs_body >> 8) & 0xFF);
+    buf[p++] = (uint8_t)(hs_body & 0xFF);
+
+    /* Client Version TLS 1.2 */
+    buf[p++] = 0x03;
+    buf[p++] = 0x03;
+
+    /* 32-byte Random */
+    for (size_t i = 0; i < 32; ++i) buf[p++] = (uint8_t)(i + 1);
+
+    /* Session ID length = 0 */
+    buf[p++] = 0x00;
+
+    /* Cipher suites length = 2 (one suite: 0x13 0x01) */
+    buf[p++] = 0x00;
+    buf[p++] = 0x02;
+    buf[p++] = 0x13;
+    buf[p++] = 0x01;
+
+    /* Compression methods length = 1 (null) */
+    buf[p++] = 0x01;
+    buf[p++] = 0x00;
+
+    /* Extensions total length */
+    buf[p++] = (uint8_t)(ext_total >> 8);
+    buf[p++] = (uint8_t)(ext_total & 0xFF);
+
+    /* SNI extension type (0x0000) */
+    buf[p++] = 0x00;
+    buf[p++] = 0x00;
+    buf[p++] = (uint8_t)(ext_sni_body >> 8);
+    buf[p++] = (uint8_t)(ext_sni_body & 0xFF);
+
+    /* ServerNameList length */
+    size_t list_len = 1 + 2 + sni_len;
+    buf[p++] = (uint8_t)(list_len >> 8);
+    buf[p++] = (uint8_t)(list_len & 0xFF);
+
+    /* NameType = host_name (0) */
+    buf[p++] = 0x00;
+    buf[p++] = (uint8_t)(sni_len >> 8);
+    buf[p++] = (uint8_t)(sni_len & 0xFF);
+
+    memcpy(buf + p, sni, sni_len);
+    p += sni_len;
+    TEST_ASSERT(p == total);
+    return (UINT)total;
+}
+
+static void test_sni_extraction(void) {
+    uint8_t pkt[512];
+    UINT off = 0, len = 0;
+
+    UINT pkt_len = build_sample_client_hello(pkt, sizeof(pkt), "discord.com");
+    TEST_ASSERT(find_sni(pkt, pkt_len, &off, &len) == 1);
+    TEST_ASSERT(len == strlen("discord.com"));
+    TEST_ASSERT(off + len <= pkt_len);
+    TEST_ASSERT(memcmp(pkt + off, "discord.com", len) == 0);
+
+    /* Обрезанный пакет не должен падать и не должен находить SNI */
+    off = len = 0;
+    TEST_ASSERT(find_sni(pkt, pkt_len - 5, &off, &len) == 0);
+    TEST_ASSERT(find_sni(pkt, 10, &off, &len) == 0);
+
+    /* Некорректный заголовок (не TLS Handshake) */
+    uint8_t http[] = "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n";
+    TEST_ASSERT(find_sni(http, (UINT)sizeof(http) - 1, &off, &len) == 0);
+}
+
+static void test_hostlist(void) {
+    engine_set_hostlist("custom-test.org\nyoutube.com\ngooglevideo.com\n");
+
+    TEST_ASSERT(hostlist_contains("custom-test.org") == 1);
+    TEST_ASSERT(hostlist_contains("sub.custom-test.org") == 1);
+    TEST_ASSERT(hostlist_contains("YOUTUBE.COM") == 1);
+    TEST_ASSERT(hostlist_contains("r2---sn.googlevideo.com") == 1);
+
+    TEST_ASSERT(hostlist_contains("notcustom-test.org") == 0);
+    TEST_ASSERT(hostlist_contains("example.org") == 0);
+    TEST_ASSERT(hostlist_contains("") == 0);
+
+    /* Пустой пользовательский список возвращает работу на встроенный g_default_hostlist */
+    engine_set_hostlist("");
+    TEST_ASSERT(hostlist_contains("custom-test.org") == 0);
+    TEST_ASSERT(hostlist_contains("discord.com") == 1);
+}
+
+static uint32_t ipv4_be(const char *ip_str) {
+    struct in_addr a;
+    TEST_ASSERT(inet_pton(AF_INET, ip_str, &a) == 1);
+    return a.s_addr;
+}
+
+static void test_ip_ranges(void) {
+    engine_set_ip_ranges("10.0.0.0/8\n192.168.1.0/24\n162.159.128.0/20\n");
+
+    TEST_ASSERT(ip_range_contains(ipv4_be("10.12.34.56")) == 1);
+    TEST_ASSERT(ip_range_contains(ipv4_be("192.168.1.1")) == 1);
+    TEST_ASSERT(ip_range_contains(ipv4_be("192.168.2.1")) == 0);
+    TEST_ASSERT(ip_range_contains(ipv4_be("162.159.130.5")) == 1);
+    TEST_ASSERT(ip_range_contains(ipv4_be("8.8.8.8")) == 0);
+
+    engine_set_ip_ranges("");
+    /* Пустой пользовательский список переключается на встроенный g_default_ip_ranges */
+    TEST_ASSERT(ip_range_contains(ipv4_be("192.168.1.1")) == 0);
+    TEST_ASSERT(ip_range_contains(ipv4_be("162.159.130.5")) == 1);
+}
+
+static void test_multisplit_cuts(void) {
+    UINT cuts[64];
+    int n = compute_multisplit_cuts(200, 100, 12, 8, cuts, 64);
+    TEST_ASSERT(n >= 4);
+    TEST_ASSERT(cuts[0] == 0);
+    TEST_ASSERT(cuts[n - 1] == 200);
+    int has_sni_mid = 0;
+    for (int i = 0; i < n; ++i) {
+        if (i > 0) TEST_ASSERT(cuts[i] > cuts[i - 1]);
+        if (cuts[i] == 106) has_sni_mid = 1;
+    }
+    TEST_ASSERT(has_sni_mid == 1);
+
+    int n_no_sni = compute_multisplit_cuts(120, 0, 0, 6, cuts, 64);
+    TEST_ASSERT(n_no_sni >= 3);
+    TEST_ASSERT(cuts[0] == 0);
+    TEST_ASSERT(cuts[n_no_sni - 1] == 120);
+    for (int i = 1; i < n_no_sni; ++i) {
+        TEST_ASSERT(cuts[i] > cuts[i - 1]);
+    }
+}
+
+static void build_ipv4_tcp_template(uint8_t *buf, UINT payload_len) {
+    memset(buf, 0, 40 + payload_len);
+    WINDIVERT_IPHDR *ip = (WINDIVERT_IPHDR *)buf;
+    WINDIVERT_TCPHDR *tcp = (WINDIVERT_TCPHDR *)(buf + 20);
+
+    ip->Version = 4;
+    ip->HdrLength = 5;
+    ip->Length = htons((uint16_t)(40 + payload_len));
+    ip->TTL = 64;
+    ip->Protocol = IPPROTO_TCP;
+    ip->SrcAddr = ipv4_be("192.168.1.10");
+    ip->DstAddr = ipv4_be("1.1.1.1");
+
+    tcp->SrcPort = htons(54321);
+    tcp->DstPort = htons(443);
+    tcp->SeqNum = htonl(100000);
+    tcp->AckNum = htonl(200000);
+    tcp->HdrLength = 5;
+    tcp->Ack = 1;
+    tcp->Psh = 1;
+    tcp->Window = htons(65535);
+}
+
+static void build_ipv6_tcp_template(uint8_t *buf, UINT payload_len) {
+    memset(buf, 0, 60 + payload_len);
+    WINDIVERT_IPV6HDR *ip6 = (WINDIVERT_IPV6HDR *)buf;
+    WINDIVERT_TCPHDR *tcp = (WINDIVERT_TCPHDR *)(buf + 40);
+
+    ip6->Version = 6;
+    ip6->Length = htons((uint16_t)(20 + payload_len));
+    ip6->HopLimit = 64;
+    ip6->NextHdr = IPPROTO_TCP;
+    ip6->SrcAddr[3] = htonl(1);
+    ip6->DstAddr[0] = htonl(0x26064700);
+
+    tcp->SrcPort = htons(54321);
+    tcp->DstPort = htons(443);
+    tcp->SeqNum = htonl(500000);
+    tcp->AckNum = htonl(600000);
+    tcp->HdrLength = 5;
+    tcp->Ack = 1;
+    tcp->Psh = 1;
+    tcp->Window = htons(65535);
+}
+
+static void test_fake_ttl_and_fooling(void) {
+    uint8_t orig4[128];
+    uint8_t out4[512];
+    uint8_t fake_payload[32];
+    memset(fake_payload, 0xAA, sizeof(fake_payload));
+
+    build_ipv4_tcp_template(orig4, 20);
+    WINDIVERT_ADDRESS addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.Outbound = 1;
+
+    UINT out_len = 0;
+    TEST_ASSERT(build_fake_tcp_packet(
+        orig4, 40, 100000, fake_payload, sizeof(fake_payload),
+        5, (fooling_flags_t)(FOOL_BADSEQ | FOOL_DATANOACK), 0,
+        out4, &out_len, &addr) == 1);
+
+    TEST_ASSERT(out_len == 40 + sizeof(fake_payload));
+    WINDIVERT_IPHDR *fip = (WINDIVERT_IPHDR *)out4;
+    WINDIVERT_TCPHDR *ftcp = (WINDIVERT_TCPHDR *)(out4 + 20);
+    TEST_ASSERT(fip->TTL == 5);
+    TEST_ASSERT(ftcp->SeqNum != htonl(100000));
+    TEST_ASSERT(ftcp->Ack == 0);
+
+    /* Проверка BADSUM: контрольная сумма TCP должна отличаться от валидной */
+    uint8_t out_valid[512], out_badsum[512];
+    UINT len_valid = 0, len_badsum = 0;
+    TEST_ASSERT(build_fake_tcp_packet(
+        orig4, 40, 100000, fake_payload, sizeof(fake_payload),
+        4, FOOL_NONE, 0, out_valid, &len_valid, &addr) == 1);
+    TEST_ASSERT(build_fake_tcp_packet(
+        orig4, 40, 100000, fake_payload, sizeof(fake_payload),
+        4, FOOL_BADSUM, 0, out_badsum, &len_badsum, &addr) == 1);
+    WINDIVERT_TCPHDR *tv = (WINDIVERT_TCPHDR *)(out_valid + 20);
+    WINDIVERT_TCPHDR *tb = (WINDIVERT_TCPHDR *)(out_badsum + 20);
+    TEST_ASSERT(tb->Checksum == (uint16_t)(tv->Checksum ^ 0xFFFFu));
+
+    /* Проверка IPv6 HopLimit */
+    uint8_t orig6[128];
+    uint8_t out6[512];
+    build_ipv6_tcp_template(orig6, 20);
+    UINT out6_len = 0;
+    TEST_ASSERT(build_fake_tcp_packet(
+        orig6, 60, 500000, fake_payload, sizeof(fake_payload),
+        7, FOOL_BADSEQ, 0, out6, &out6_len, &addr) == 1);
+    WINDIVERT_IPV6HDR *fip6 = (WINDIVERT_IPV6HDR *)out6;
+    TEST_ASSERT(fip6->HopLimit == 7);
+    TEST_ASSERT(out6_len == 60 + sizeof(fake_payload));
+}
+
+static uint16_t compute_ipv4_hdr_checksum(const uint8_t *hdr, UINT len) {
+    uint32_t sum = 0;
+    for (UINT i = 0; i + 1 < len; i += 2) {
+        if (i == 10) continue; /* пропускаем поле Checksum */
+        sum += ((uint16_t)hdr[i] << 8) | hdr[i + 1];
+    }
+    while (sum >> 16) sum = (sum & 0xFFFFu) + (sum >> 16);
+    return (uint16_t)(~sum & 0xFFFFu);
+}
+
+static void test_udp_fragmentation_checksum(void) {
+    uint8_t pkt[256];
+    uint8_t scratch[MAX_PACKET];
+    uint8_t frag1[MAX_PACKET];
+    uint8_t frag2[MAX_PACKET];
+
+    UINT udp_payload_len = 120;
+    UINT total_len = 20 + 8 + udp_payload_len;
+    memset(pkt, 0, total_len);
+
+    WINDIVERT_IPHDR *ip = (WINDIVERT_IPHDR *)pkt;
+    ip->Version = 4;
+    ip->HdrLength = 5;
+    ip->Length = htons((uint16_t)total_len);
+    ip->Id = htons(0x1234);
+    ip->TTL = 64;
+    ip->Protocol = IPPROTO_UDP;
+    ip->SrcAddr = ipv4_be("192.168.1.10");
+    ip->DstAddr = ipv4_be("162.159.135.42");
+
+    WINDIVERT_UDPHDR *udp = (WINDIVERT_UDPHDR *)(pkt + 20);
+    udp->SrcPort = htons(51000);
+    udp->DstPort = htons(443);
+    udp->Length = htons((uint16_t)(8 + udp_payload_len));
+    memset(pkt + 28, 0xC3, udp_payload_len);
+
+    WINDIVERT_ADDRESS addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.Outbound = 1;
+
+    UINT len1 = 0, len2 = 0;
+    TEST_ASSERT(build_udp_ip_fragments(pkt, total_len, 20, scratch, frag1, &len1, frag2, &len2, &addr) == 1);
+    TEST_ASSERT(len1 > 20 && len2 > 20);
+
+    WINDIVERT_IPHDR *ip1 = (WINDIVERT_IPHDR *)frag1;
+    WINDIVERT_IPHDR *ip2 = (WINDIVERT_IPHDR *)frag2;
+    uint16_t foff1 = ntohs(ip1->FragOff0);
+    uint16_t foff2 = ntohs(ip2->FragOff0);
+
+    TEST_ASSERT((foff1 & 0x2000u) != 0); /* MF = 1 на первом фрагменте */
+    TEST_ASSERT((foff1 & 0x1FFFu) == 0); /* offset = 0 */
+    TEST_ASSERT((foff2 & 0x2000u) == 0); /* MF = 0 на втором фрагменте */
+    TEST_ASSERT((foff2 & 0x1FFFu) == ((len1 - 20) / 8));
+
+    TEST_ASSERT(ntohs(ip1->Checksum) == compute_ipv4_hdr_checksum(frag1, 20));
+    TEST_ASSERT(ntohs(ip2->Checksum) == compute_ipv4_hdr_checksum(frag2, 20));
+}
+
+static void test_diagnostics_and_start_sync(void) {
+    diagnostics_result_t diag;
+    memset(&diag, 0, sizeof(diag));
+    engine_run_diagnostics(&diag);
+    TEST_ASSERT(diag.is_admin == 0 || diag.is_admin == 1);
+    TEST_ASSERT(diag.windivert_ok == 0 || diag.windivert_ok == 1);
+
+    /* Без прав администратора engine_start должен синхронно вернуть ошибку, а не ENGINE_OK */
+    if (!diag.is_admin) {
+        strategy_t s = strategy_preset_fake_multidisorder();
+        engine_result_t res = engine_start(&s);
+        TEST_ASSERT(res == ENGINE_ERR_NOT_ADMIN || res == ENGINE_ERR_WINDIVERT_OPEN);
+        TEST_ASSERT(engine_is_running() == 0);
+    }
+}
+
+static void test_fast_bridge_loaded_and_env_toggle(void) {
+    fast_bridge_ensure_init();
+    TEST_ASSERT(fast_bridge_is_loaded() == 1);
+    TEST_ASSERT(fast_bridge_is_active() == 1);
+
+    /* FAST_ANYTHING_DISABLE=1 должен мгновенно переключать выполнение на C11 */
+    TEST_ASSERT(_putenv_s("FAST_ANYTHING_DISABLE", "1") == 0);
+    fast_bridge_reload_from_env();
+    TEST_ASSERT(fast_bridge_is_active() == 0);
+
+    engine_set_hostlist("discord.com\nyoutube.com\n");
+    TEST_ASSERT(hostlist_contains("gateway.discord.com") == 1);
+    TEST_ASSERT(hostlist_contains("example.org") == 0);
+
+    /* Возврат FAST_ANYTHING_DISABLE=0 снова включает Rust-ускорение */
+    TEST_ASSERT(_putenv_s("FAST_ANYTHING_DISABLE", "0") == 0);
+    fast_bridge_reload_from_env();
+    TEST_ASSERT(fast_bridge_is_active() == 1);
+    TEST_ASSERT(hostlist_contains("gateway.discord.com") == 1);
+    TEST_ASSERT(hostlist_contains("example.org") == 0);
+
+    engine_set_hostlist("");
+}
+
+static void test_fast_anything_parity_corpus(void) {
+    TEST_ASSERT(fast_bridge_is_loaded() == 1);
+    int parity_checks = 0;
+
+    /* 1. Hostlist parity: 250 domains + 160+ lookups (exact, subdomain, case, traps, long >256, comments) */
+    char hl_buf[14000];
+    size_t pos = 0;
+    const char *extra_domains[] = {
+        "youtube.com", "googlevideo.com", "discord.com", "steamcommunity.com", "github.com"
+    };
+    for (int i = 0; i < 5; ++i) {
+        int w = _snprintf_s(hl_buf + pos, sizeof(hl_buf) - pos, _TRUNCATE, "  %s  \n", extra_domains[i]);
+        TEST_ASSERT(w > 0);
+        pos += (size_t)w;
+    }
+    pos += (size_t)_snprintf_s(hl_buf + pos, sizeof(hl_buf) - pos, _TRUNCATE, "# comment line\n\n");
+    for (int i = 0; i < 245; ++i) {
+        int w = _snprintf_s(hl_buf + pos, sizeof(hl_buf) - pos, _TRUNCATE, "domain%03d.example.net\n", i);
+        TEST_ASSERT(w > 0);
+        pos += (size_t)w;
+    }
+    engine_set_hostlist(hl_buf);
+
+    for (int i = 0; i < 60; ++i) {
+        char q[128];
+        if (i % 4 == 0) {
+            _snprintf_s(q, sizeof(q), _TRUNCATE, "domain%03d.example.net", i * 4);
+        } else if (i % 4 == 1) {
+            _snprintf_s(q, sizeof(q), _TRUNCATE, "CDN.Edge.Domain%03d.Example.NET", i * 4);
+        } else if (i % 4 == 2) {
+            _snprintf_s(q, sizeof(q), _TRUNCATE, "xdomain%03d.example.net", i * 4);
+        } else {
+            _snprintf_s(q, sizeof(q), _TRUNCATE, "domain%03d.example.org", i * 4);
+        }
+        fast_bridge_set_enabled(0);
+        int c_res = hostlist_contains(q);
+        fast_bridge_set_enabled(1);
+        int r_res = hostlist_contains(q);
+        TEST_ASSERT(c_res == r_res);
+        parity_checks++;
+    }
+
+    char long_hit[320];
+    memset(long_hit, 'a', 260);
+    long_hit[260] = '.';
+    _snprintf_s(long_hit + 261, sizeof(long_hit) - 261, _TRUNCATE, "youtube.com");
+
+    char long_miss[320];
+    memset(long_miss, 'a', 260);
+    long_miss[260] = '.';
+    _snprintf_s(long_miss + 261, sizeof(long_miss) - 261, _TRUNCATE, "notyoutube.com");
+
+    const char *hl_edge_queries[] = {
+        "", "com", "youtube.com", "YOUTUBE.COM", "r2---sn.googlevideo.com",
+        "notyoutube.com", "bad-discord.com", "youtube.com.", ".youtube.com",
+        "a..youtube.com", "a.b.c.d.github.com", "steamcommunity.com",
+        "steamcommun1ty.com", "discord.com", "sub.discord.com", "localhost",
+        long_hit, long_miss
+    };
+    for (size_t i = 0; i < sizeof(hl_edge_queries) / sizeof(hl_edge_queries[0]); ++i) {
+        fast_bridge_set_enabled(0);
+        int c_res = hostlist_contains(hl_edge_queries[i]);
+        fast_bridge_set_enabled(1);
+        int r_res = hostlist_contains(hl_edge_queries[i]);
+        TEST_ASSERT(c_res == r_res);
+        parity_checks++;
+    }
+
+    /* Проверка сброса и comment-only hostlist */
+    engine_set_hostlist("# only a comment\n   \n");
+    const char *default_queries[] = { "discord.com", "cdn.discord.com", "unknown.test", "" };
+    for (size_t i = 0; i < sizeof(default_queries) / sizeof(default_queries[0]); ++i) {
+        fast_bridge_set_enabled(0);
+        int c_res = hostlist_contains(default_queries[i]);
+        fast_bridge_set_enabled(1);
+        int r_res = hostlist_contains(default_queries[i]);
+        TEST_ASSERT(c_res == r_res);
+        parity_checks++;
+    }
+
+    /* 2. IPv4 CIDR range parity: 150 ranges (overlaps, adjacent, /31, /32, /0) + 180 IPs */
+    char ip_buf[8192];
+    pos = 0;
+    const char *edge_cidrs[] = {
+        "10.0.0.0/8", "192.168.1.0/24", "192.168.2.0/24",
+        "172.16.0.0/12", "172.20.0.0/16", "162.159.128.0/17",
+        "1.2.3.4/32", "255.255.255.254/31"
+    };
+    for (size_t i = 0; i < sizeof(edge_cidrs) / sizeof(edge_cidrs[0]); ++i) {
+        int w = _snprintf_s(ip_buf + pos, sizeof(ip_buf) - pos, _TRUNCATE, "%s\n", edge_cidrs[i]);
+        TEST_ASSERT(w > 0);
+        pos += (size_t)w;
+    }
+    for (int i = 0; i < 142; ++i) {
+        int oct1 = 20 + (i * 3) % 220;
+        int oct2 = (i * 17) & 0xFF;
+        int oct3 = (i * 16) & 0xF0;
+        int w = _snprintf_s(ip_buf + pos, sizeof(ip_buf) - pos, _TRUNCATE, "%d.%d.%d.0/20\n", oct1, oct2, oct3);
+        TEST_ASSERT(w > 0);
+        pos += (size_t)w;
+    }
+    engine_set_ip_ranges(ip_buf);
+
+    uint32_t probe_ips_be[180];
+    int n_probes = 0;
+    const char *fixed_ips[] = {
+        "0.0.0.0", "1.2.3.3", "1.2.3.4", "1.2.3.5",
+        "9.255.255.255", "10.0.0.0", "10.255.255.255", "11.0.0.0",
+        "162.159.127.255", "162.159.128.0", "162.159.255.255", "162.160.0.0",
+        "172.15.255.255", "172.16.0.0", "172.20.10.5", "172.31.255.255", "172.32.0.0",
+        "192.168.0.255", "192.168.1.0", "192.168.1.255", "192.168.2.0", "192.168.2.255", "192.168.3.0",
+        "255.255.255.253", "255.255.255.254", "255.255.255.255"
+    };
+    for (size_t i = 0; i < sizeof(fixed_ips) / sizeof(fixed_ips[0]); ++i) {
+        probe_ips_be[n_probes++] = ipv4_be(fixed_ips[i]);
+    }
+    uint32_t rng = 0x12345678u;
+    while (n_probes < 180) {
+        rng = rng * 1664525u + 1013904223u;
+        probe_ips_be[n_probes++] = htonl(rng);
+    }
+    for (int i = 0; i < n_probes; ++i) {
+        fast_bridge_set_enabled(0);
+        int c_res = ip_range_contains(probe_ips_be[i]);
+        fast_bridge_set_enabled(1);
+        int r_res = ip_range_contains(probe_ips_be[i]);
+        TEST_ASSERT(c_res == r_res);
+        parity_checks++;
+    }
+
+    /* Тест /0 full-range CIDR (проверка отсутствия переполнения u32) */
+    engine_set_ip_ranges("0.0.0.0/0\n");
+    for (int i = 0; i < 6; ++i) {
+        fast_bridge_set_enabled(0);
+        int c_res = ip_range_contains(probe_ips_be[i]);
+        fast_bridge_set_enabled(1);
+        int r_res = ip_range_contains(probe_ips_be[i]);
+        TEST_ASSERT(c_res == 1 && r_res == 1);
+        parity_checks++;
+    }
+
+    engine_set_ip_ranges("# empty ipset\n");
+    for (int i = 0; i < 12; ++i) {
+        fast_bridge_set_enabled(0);
+        int c_res = ip_range_contains(probe_ips_be[i]);
+        fast_bridge_set_enabled(1);
+        int r_res = ip_range_contains(probe_ips_be[i]);
+        TEST_ASSERT(c_res == r_res);
+        parity_checks++;
+    }
+
+    /* 3. TLS SNI & Fused ClientHello parity (140+ cases) */
+    engine_set_hostlist("youtube.com\ndiscord.com\ndl.google.com\n");
+    /* Усечённые и полный срезы g_real_google_clienthello */
+    UINT ch_total = (UINT)sizeof(g_real_google_clienthello);
+    for (UINT len = 0; len <= ch_total; len += (len < 64 ? 1 : 9)) {
+        UINT c_off = 0, c_len = 0, r_off = 0, r_len = 0;
+        int c_ok = c_find_sni(g_real_google_clienthello, len, &c_off, &c_len);
+        int r_ok = g_fast_bridge.find_sni(g_real_google_clienthello, len, &r_off, &r_len);
+        TEST_ASSERT(c_ok == r_ok);
+        if (c_ok) {
+            TEST_ASSERT(c_off == r_off && c_len == r_len);
+        }
+
+        UINT f_off = 0, f_len = 0;
+        uint32_t flags = g_fast_bridge.inspect_tls_client_hello(
+            g_real_google_clienthello, len, 0, &f_off, &f_len);
+        int expected_ch = is_tls_client_hello(g_real_google_clienthello, len);
+        TEST_ASSERT(((flags & FA_TLS_IS_CLIENT_HELLO) != 0) == (expected_ch != 0));
+        if (expected_ch) {
+            TEST_ASSERT(((flags & FA_TLS_HAS_SNI) != 0) == (c_ok != 0));
+            if (c_ok) {
+                TEST_ASSERT(f_off == c_off && f_len == c_len);
+                TEST_ASSERT((flags & FA_TLS_DOMAIN_MATCHED) != 0);
+            }
+        }
+        parity_checks++;
+    }
+
+    char sni_126[127], sni_127[128], sni_140[141];
+    memset(sni_126, 'x', 126); memcpy(sni_126 + 115, "discord.com", 11); sni_126[126] = '\0';
+    memset(sni_127, 'y', 127); memcpy(sni_127 + 116, "discord.com", 11); sni_127[127] = '\0';
+    memset(sni_140, 'z', 140); memcpy(sni_140 + 129, "discord.com", 11); sni_140[140] = '\0';
+
+    const char *custom_snis[] = {
+        "youtube.com", "WWW.YOUTUBE.COM", "gateway.discord.com", "notdiscord.com",
+        "example.org", "a", "sub.dl.google.com", sni_126, sni_127, sni_140
+    };
+    uint8_t custom_pkt[512];
+    for (size_t i = 0; i < sizeof(custom_snis) / sizeof(custom_snis[0]); ++i) {
+        UINT plen = build_sample_client_hello(custom_pkt, sizeof(custom_pkt), custom_snis[i]);
+        for (int all_dom = 0; all_dom <= 1; ++all_dom) {
+            UINT c_off = 0, c_len = 0, f_off = 0, f_len = 0;
+            int c_sni = c_find_sni(custom_pkt, plen, &c_off, &c_len);
+            int c_match = 0;
+            if (c_sni) {
+                if (all_dom) {
+                    c_match = 1;
+                } else {
+                    char hn[128];
+                    UINT cl = (c_len < sizeof(hn) - 1) ? c_len : sizeof(hn) - 1;
+                    memcpy(hn, custom_pkt + c_off, cl);
+                    hn[cl] = '\0';
+                    c_match = c_hostlist_contains(hn);
+                }
+            }
+            uint32_t flags = g_fast_bridge.inspect_tls_client_hello(
+                custom_pkt, plen, all_dom, &f_off, &f_len);
+            TEST_ASSERT((flags & FA_TLS_IS_CLIENT_HELLO) != 0);
+            TEST_ASSERT((flags & FA_TLS_HAS_SNI) != 0);
+            TEST_ASSERT(f_off == c_off && f_len == c_len);
+            TEST_ASSERT(((flags & FA_TLS_DOMAIN_MATCHED) != 0) == (c_match != 0));
+            parity_checks++;
+        }
+    }
+
+    /* NUL-байт внутри SNI (проверка совпадения семантики char hostname[128]) */
+    UINT nul_plen = build_sample_client_hello(custom_pkt, sizeof(custom_pkt), "youtube.com");
+    UINT nul_off = 0, nul_len = 0;
+    TEST_ASSERT(c_find_sni(custom_pkt, nul_plen, &nul_off, &nul_len) == 1);
+    custom_pkt[nul_off + 7] = '\0'; /* превращает строку в "youtube" */
+    uint32_t nul_flags = g_fast_bridge.inspect_tls_client_hello(custom_pkt, nul_plen, 0, &nul_off, &nul_len);
+    TEST_ASSERT((nul_flags & FA_TLS_HAS_SNI) != 0);
+    TEST_ASSERT((nul_flags & FA_TLS_DOMAIN_MATCHED) == 0);
+    parity_checks++;
+
+    /* 4. AutoTTL Hop Cache parity (all TTL boundary points) */
+    const uint8_t ttls[] = { 0, 1, 2, 32, 56, 63, 64, 65, 100, 127, 128, 129, 200, 254, 255 };
+    for (size_t i = 0; i < sizeof(ttls) / sizeof(ttls[0]); ++i) {
+        uint32_t ip_be = htonl(0x01020300u + (uint32_t)i);
+        c_hop_cache_record(ip_be, ttls[i]);
+        g_fast_bridge.hop_cache_record(ip_be, ttls[i]);
+
+        uint8_t c_hops = 0, r_hops = 0;
+        int c_found = c_hop_cache_lookup(ip_be, &c_hops);
+        int r_found = g_fast_bridge.hop_cache_lookup(ip_be, &r_hops);
+        TEST_ASSERT(c_found == 1 && r_found == 1);
+        TEST_ASSERT(c_hops == r_hops);
+        parity_checks++;
+    }
+
+    /* 5. Multisplit cuts parity (150+ combinations across divisors 2..=64) */
+    const UINT plens[] = { 1, 2, 3, 15, 64, 120, 200, 517, 1460 };
+    const uint8_t frags[] = { 1, 2, 3, 7, 16, 31, 64, 100 };
+    const int max_cut_caps[] = { 2, 3, 8, 66 };
+    for (size_t pi = 0; pi < sizeof(plens) / sizeof(plens[0]); ++pi) {
+        for (size_t fi = 0; fi < sizeof(frags) / sizeof(frags[0]); ++fi) {
+            for (size_t mi = 0; mi < sizeof(max_cut_caps) / sizeof(max_cut_caps[0]); ++mi) {
+                UINT s_off = (plens[pi] > 40) ? (plens[pi] / 3) : 0;
+                UINT s_len = (plens[pi] > 40) ? 14 : 0;
+                UINT c_cuts[66] = {0};
+                UINT r_cuts[66] = {0};
+                int cn = c_compute_multisplit_cuts(plens[pi], s_off, s_len, frags[fi], c_cuts, max_cut_caps[mi]);
+                int rn = g_fast_bridge.compute_multisplit_cuts(
+                    plens[pi], s_off, s_len, frags[fi], (uint32_t *)r_cuts, max_cut_caps[mi]);
+                TEST_ASSERT(cn == rn);
+                if (cn > 0) {
+                    TEST_ASSERT(memcmp(c_cuts, r_cuts, (size_t)cn * sizeof(UINT)) == 0);
+                }
+                parity_checks++;
+            }
+        }
+    }
+
+    TEST_ASSERT(parity_checks >= 600);
+    printf("(%d parity checks) ", parity_checks);
+
+    engine_set_hostlist("");
+    engine_set_ip_ranges("");
+    fast_bridge_set_enabled(1);
+}
+
+int main(void) {
+    RUN_TEST(test_sni_extraction);
+    RUN_TEST(test_hostlist);
+    RUN_TEST(test_ip_ranges);
+    RUN_TEST(test_multisplit_cuts);
+    RUN_TEST(test_fake_ttl_and_fooling);
+    RUN_TEST(test_udp_fragmentation_checksum);
+    RUN_TEST(test_diagnostics_and_start_sync);
+    RUN_TEST(test_fast_bridge_loaded_and_env_toggle);
+    RUN_TEST(test_fast_anything_parity_corpus);
+    printf("All %d core unit tests passed.\n", g_tests_passed);
+    return 0;
+}

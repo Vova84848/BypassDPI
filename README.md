@@ -1,91 +1,81 @@
-# BypassDPI 🛡️
+# BypassDPI 2.0
 
-[![GitHub release](https://shields.io)](https://github.com)
-[![Language](https://shields.io)](https://github.com)
-[![Platform](https://shields.io)](https://github.com)
+Лёгкое Windows-приложение для обхода DPI (Deep Packet Inspection) на уровне драйвера **WinDivert** с ядром на чистом C11 и интерфейсом на Qt 6.
 
-**BypassDPI** — это легковесное Windows-приложение на базе **Qt 6**, предназначенное для обхода систем глубокого анализа пакетов (DPI) методом модификации сетевого трафика. Программа осуществляет перехват пакетов через драйвер WinDivert и применяет продвинутые стратегии обхода для восстановления доступа к заблокированным ресурсам.
+[English](#english) | [Русский](#русский)
 
 ---
 
-## 📖 Навигация / Navigation
-* [🇷🇺 Описание на русском](#-описание-проекта)
-  * [Возможности](#-возможности)
-  * [Требования и запуск](#-системные-требования-и-запуск)
-  * [Сборка из исходников](#%EF%B8%8F-сборка-проекта)
-* [🇬🇧 English Description](#-english-description)
-  * [Features](#-features)
-  * [Requirements](#-system-requirements)
+<a name="русский"></a>
+## Возможности
 
----
+- **Ядро на чистом C11 + WinDivert**: низкие накладные расходы, поддержка IPv4 и IPv6, фрагментация и обход без установки системных прокси или VPN.
+- **Методы десинхронизации TCP (в духе zapret2 / ByeByeDPI)**:
+  - `Split`, `Disorder`, `Multisplit` (настраиваемое число фрагментов и позиция разреза, включая `midsld`)
+  - `Fake`, `Fake+Split`, `Fake+Disorder`, `Fake+Multisplit`, `Fake+Multidisorder`
+  - Фулинг пакетов: `BADSUM`, `BADSEQ`, `DATANOACK`, `MD5SIG`
+  - **AutoTTL** (`autottl=delta:min-max`) — автоматический подбор TTL фейковых пакетов по входящему SYN-ACK
+  - **Syndata** — отправка ранней фейковой полезной нагрузки на этапе TCP SYN
+- **Обработка QUIC / UDP**: режимы `Pass`, `Fragment` и `Block`.
+- **Автоподбор стратегии (Strategy Finder)**: проверка кандидатов против целевых доменов и сохранение рабочей конфигурации.
+- **Профили и командная строка**: импорт и экспорт стратегий в формате `cmdline` (совместимом с ключевыми флагами ByeByeDPI / zapret2) и JSON-профилей (`.json` / `.txt`).
+- **Диагностика и журналы**: фоновая проверка драйвера WinDivert, прав администратора и системного DNS (`127.0.0.1` / `1.1.1.1`), а также просмотр логов движка в реальном времени.
+- **Двуязычный интерфейс**: мгновенное переключение `RU / EN`.
 
-## 🇷🇺 Описание проекта
+## Требования
 
-### 🚀 Возможности
-* **Современный интерфейс:** Графическая оболочка, написанная на актуальном фреймворке **Qt 6**.
-* **Эффективный перехват:** Анализ и перехват трафика на порту TCP/443 с помощью библиотеки WinDivert.
-* **Глубокий анализ:** Разбор пакетов TLS ClientHello и точное извлечение SNI.
-* **Гибкие стратегии:** Реализация эффективной стратегии фрагментации пакетов (`SPLIT`) для целевых доменов.
-* **Списки доменов:** Полноценная поддержка пользовательских списков `hostlist`.
-* **Контроль и стабильность:** Встроенная система логирования, страница диагностики и модуль автотестирования соединения.
-* **Экспериментальные функции:** Обнаружение и обработка пакетов протоколов QUIC / HTTP3.
+- Windows 10 / 11 (x64)
+- Права администратора (необходимы для загрузки драйвера WinDivert)
+- Установленные зависимости для сборки (если собираете из исходников): Visual Studio 2022 Build Tools (MSVC), CMake, Ninja, Qt 6 через `vcpkg`
 
-### 🛠 Системные требования и запуск
-1. **ОС:** Windows 10 / 11 (64-bit).
-2. **Права:** Запуск строго от **имени Администратора** (требуется для работы драйвера WinDivert).
-3. **Зависимости:** Скачайте актуальный релиз во вкладке [Releases](https://github.com), распакуйте в отдельную папку и запустите исполняемый файл.
+## Быстрый старт
 
-⚠️ **Известные ограничения:** Стратегии обхода для протоколов QUIC/HTTP3 находятся в стадии активной доработки. Стабильность их работы может зависеть от вашего интернет-провайдера, используемого браузера или конкретного приложения.
+1. Скачайте последний релиз со страницы [Releases](https://github.com/Vova84848/BypassDPI/releases) и распакуйте архив.
+2. Запустите `BypassDPI.exe` (приложение запросит права администратора через UAC).
+3. Выберите пресет или запустите **Подбор стратегии**, затем нажмите **Подключиться**.
 
-### ⚙️ Сборка проекта
+## Сборка из исходников
 
-Если вы хотите собрать проект самостоятельно из исходного кода:
+```powershell
+cmake -B build -G Ninja `
+  -DCMAKE_BUILD_TYPE=Release `
+  -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
 
-**Вам понадобятся:**
-* Компилятор с поддержкой C++17/C++20 (MSVC v143 или GCC/MinGW)
-* CMake 3.16 или выше
-* Фреймворк Qt 6 (компоненты Core, Widgets)
-* Библиотека и драйвер WinDivert (подключенные в CMakeLists.txt)
-
-**Команды для сборки:**
-```bash
-# Клонировать репозиторий
-git clone https://github.com.git
-cd BypassDPI
-
-# Создать директорию сборки
-mkdir build
-cd build
-
-# Сконфигурировать и собрать проект
-cmake ..
-cmake --build . --config Release
+cmake --build build --config Release
+ctest --test-dir build --output-on-failure
 ```
 
 ---
 
-## 🇬🇧 English Description
+<a name="english"></a>
+## Features
 
-### 🚀 Features
-* **Modern GUI:** Graphical user interface powered by **Qt 6**.
-* **Efficient Interception:** TCP/443 traffic interception utilizing the WinDivert library.
-* **Deep Analysis:** Disassembly of TLS ClientHello packets and precise SNI extraction.
-* **Flexible Evasion:** Implementation of an effective packet fragmentation (`SPLIT`) strategy for target domains.
-* **Domain Lists:** Comprehensive `hostlist` support.
-* **Monitoring & Diagnostics:** Built-in logging, dedicated diagnostic page, and connection auto-test engine.
-* **Experimental Engine:** Detection and handling of QUIC / HTTP3 protocols.
+- **Pure C11 + WinDivert Core**: low overhead, IPv4 & IPv6 support, packet-level DPI desynchronization without system proxies or VPN adapters.
+- **TCP Desync Methods (zapret2 / ByeByeDPI style)**:
+  - `Split`, `Disorder`, `Multisplit` (configurable fragment count and split position, including `midsld`)
+  - `Fake`, `Fake+Split`, `Fake+Disorder`, `Fake+Multisplit`, `Fake+Multidisorder`
+  - Packet fooling: `BADSUM`, `BADSEQ`, `DATANOACK`, `MD5SIG`
+  - **AutoTTL** (`autottl=delta:min-max`) based on incoming SYN-ACK TTL
+  - **Syndata** injection on TCP SYN
+- **QUIC / UDP Modes**: `Pass`, `Fragment`, and `Block`.
+- **Strategy Finder**: automated probing against target domains to locate a working bypass strategy.
+- **Profiles & Command Line**: import/export `cmdline` strings and JSON/text profiles (`.json` / `.txt`).
+- **Diagnostics & Live Logs**: background WinDivert/admin/DNS diagnostics and real-time engine logs.
+- **Bilingual UI**: instant `RU / EN` language switch.
 
-### 🛠 System Requirements
-1. **OS:** Windows 10 / 11 (64-bit).
-2. **Privileges:** **Administrator access** is strictly required (needed for the WinDivert driver).
-3. **Installation:** Download the latest compiled package from the [Releases](https://github.com) section, extract the archive, and run the executable.
+## Quick Start
 
-⚠️ **Known Limitations:** QUIC/HTTP3 bypass strategies are currently under active development. Performance may vary or be unstable depending on your ISP, web browser, or destination application.
+1. Download the latest archive from [Releases](https://github.com/Vova84848/BypassDPI/releases) and extract it.
+2. Run `BypassDPI.exe` (requires Administrator privileges for WinDivert).
+3. Pick a preset or run **Strategy Finder**, then click **Connect**.
 
----
+## Building from Source
 
-## 👥 Благодарности / Acknowledgments
+```powershell
+cmake -B build -G Ninja `
+  -DCMAKE_BUILD_TYPE=Release `
+  -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
 
-Спасибо всем, кто участвовал в тестировании приложения, присылал логи, оформлял багрепорты и делился идеями по улучшению архитектуры проекта!
-
-Thanks to everyone who tested the application, provided execution logs, submitted bug reports, and shared ideas for improving the project architecture!
+cmake --build build --config Release
+ctest --test-dir build --output-on-failure
+```

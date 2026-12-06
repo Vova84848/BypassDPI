@@ -3,24 +3,51 @@
 
 #include <QWidget>
 #include <QLabel>
+#include <QPushButton>
+#include <QThread>
+#include <QStringList>
+
+struct DiagnosticsSnapshot {
+    bool hasData = false;
+    int isAdmin = 0;
+    int windivertOk = 0;
+    int windivertErrorCode = 0;
+    bool dnsSuspicious = false;
+    QString dnsSummary;
+};
 
 class DiagnosticsPage : public QWidget {
     Q_OBJECT
 
 public:
     explicit DiagnosticsPage(QWidget *parent = nullptr);
+    ~DiagnosticsPage() override;
 
 private slots:
     void runChecks();
+    void onChecksFinished(DiagnosticsSnapshot snapshot);
+    void retranslateUi();
 
 private:
-    QWidget* buildCard(const QString &title, QWidget *content);
-    QWidget* buildCheckRow(const QString &label, QLabel **statusOut, QLabel **detailOut);
+    QWidget* buildCard(const QString &title, QWidget *content, QLabel **titleOut = nullptr);
+    QWidget* buildCheckRow(QLabel **nameOut, QLabel **statusOut, QLabel **detailOut);
+    void renderSnapshot();
 
+    QLabel *m_cardTitle = nullptr;
+    QLabel *m_adminName = nullptr;
     QLabel *m_adminStatus;
     QLabel *m_adminDetail;
+    QLabel *m_windivertName = nullptr;
     QLabel *m_windivertStatus;
     QLabel *m_windivertDetail;
+    QLabel *m_dnsName = nullptr;
+    QLabel *m_dnsStatus;
+    QLabel *m_dnsDetail;
+    QPushButton *m_rerunBtn = nullptr;
+
+    QThread *m_workerThread = nullptr;
+    bool m_checking = false;
+    DiagnosticsSnapshot m_snapshot;
 };
 
 #endif // DIAGNOSTICSPAGE_H

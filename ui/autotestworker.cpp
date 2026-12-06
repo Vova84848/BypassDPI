@@ -1,76 +1,110 @@
 ﻿#include "autotestworker.h"
+#include "i18n.h"
+#include "strategycmdline.h"
 #include "engine.h"
 #include "logger.h"
 #include <QThread>
 
-struct PresetInfo {
-    desync_method_t method;
-    const char *name;
-};
-
 AutoTestWorker::AutoTestWorker(QObject *parent) : QObject(parent) {}
 
-void AutoTestWorker::runFullTest(QStringList hosts, int fakeTtl, int repeats, int fragmentCount) {
+QList<AutoTestCandidate> AutoTestWorker::defaultCandidates() {
+    return {
+        { "Split (midsld)",
+          "--dpi-desync=split --dpi-desync-split-pos=midsld --quic=fragment" },
+        { "Disorder (midsld)",
+          "--dpi-desync=disorder --dpi-desync-split-pos=midsld --quic=fragment" },
+        { "Multisplit (16 frags)",
+          "--dpi-desync=multisplit --dpi-desync-fragments=16 --quic=fragment" },
+        { "Fake (AutoTTL + BadSum)",
+          "--dpi-desync=fake --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=4 --dpi-desync-fooling=badseq,badsum --dpi-desync-repeats=3 --quic=fragment" },
+        { "Fake + Split (AutoTTL + BadSeq)",
+          "--dpi-desync=fake,split --dpi-desync-split-pos=1 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=4 --dpi-desync-fooling=badseq --dpi-desync-repeats=3 --quic=fragment" },
+        { "Fake + Split (TTL=6 + BadSum + DataNoAck)",
+          "--dpi-desync=fake,split --dpi-desync-split-pos=midsld --dpi-desync-ttl=6 --dpi-desync-fooling=badsum,datanoack --dpi-desync-repeats=4 --quic=block" },
+        { "Fake + Disorder (AutoTTL + BadSum)",
+          "--dpi-desync=fake,disorder --dpi-desync-split-pos=midsld --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=4 --dpi-desync-fooling=badseq,badsum --dpi-desync-repeats=3 --quic=fragment" },
+        { "Fake + Disorder (TTL=6 + BadSum + DataNoAck)",
+          "--dpi-desync=fake,disorder --dpi-desync-split-pos=midsld --dpi-desync-ttl=6 --dpi-desync-fooling=badsum,datanoack --dpi-desync-repeats=4 --quic=block" },
+        { "Fake + Multisplit (AutoTTL + BadSum)",
+          "--dpi-desync=fake,multisplit --dpi-desync-fragments=16 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=4 --dpi-desync-fooling=badseq,badsum --dpi-desync-repeats=3 --quic=fragment" },
+        { "Fake + Multidisorder (AutoTTL + BadSum)",
+          "--dpi-desync=fake,multidisorder --dpi-desync-fragments=16 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=4 --dpi-desync-fooling=badseq,badsum --dpi-desync-repeats=3 --quic=block" },
+        { "Fake + Multidisorder (TTL=6 + BadSum + DataNoAck)",
+          "--dpi-desync=fake,multidisorder --dpi-desync-fragments=16 --dpi-desync-ttl=6 --dpi-desync-fooling=badsum,datanoack --dpi-desync-repeats=4 --quic=block" },
+        { "Fake + Multidisorder + Syndata (Discord/YT)",
+          "--dpi-desync=fake,multidisorder --dpi-desync-fragments=16 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=4 --dpi-desync-fooling=badseq,badsum --dpi-desync-repeats=3 --syndata --quic=block" },
+        { "Syndata + Split (TTL=6 + BadSum)",
+          "--dpi-desync=syndata --dpi-desync-ttl=6 --dpi-desync-fooling=badsum --dpi-desync-repeats=2 --quic=block" },
+    };
+}
+
+void AutoTestWorker::requestCancel() {
+    m_cancelRequested.store(true);
+}
+
+void AutoTestWorker::runFullTest(QStringList hosts, QString savedHostlist) {
+    m_cancelRequested.store(false);
+
     if (engine_is_running()) {
-        emit testAborted("Сначала выключи защиту на Dashboard — автотест не может "
-                          "работать одновременно с активным движком.");
+        emit testAborted(L("Сначала выключи защиту на Главной — автоподбор не может "
+                           "работать одновременно с активным движком.",
+                           "Disable protection on Dashboard first — Strategy Finder cannot "
+                           "run while the engine is active."));
         return;
     }
 
-    // Быстрая проверка перед тестом: example.com нигде не блокируется, поэтому
-    // если он не открывается даже без всякой стратегии - дело не в DPI, а в
-    // сети/DNS/прокси вообще, и гонять все 4 стратегии по мёртвому интернету
-    // бессмысленно (и только путает, выглядя так же, как "DPI победил везде").
     int baselineLatencyMs = 0;
     int baselineOk = engine_test_host_https("example.com", 4000, &baselineLatencyMs);
     if (!baselineOk) {
-        emit testAborted("example.com не открылся даже без стратегии обхода — "
-                          "похоже, дело не в DPI, а в сети вообще (нет интернета, "
-                          "упал DNS, или мешает антивирус/прокси). Проверь "
-                          "соединение и попробуй снова.");
+        emit testAborted(L("example.com не открылся даже без стратегии обхода — "
+                           "похоже, дело не в DPI, а в сети вообще (нет интернета, "
+                           "упал DNS, или мешает антивирус/прокси).",
+                           "example.com failed to open even without DPI bypass — "
+                           "it looks like a general network/DNS/proxy issue rather than DPI."));
         return;
     }
 
-    static const PresetInfo presets[] = {
-        { DESYNC_SPLIT,      "Split" },
-        { DESYNC_FAKE_SPLIT, "Fake + Split" },
-        { DESYNC_DISORDER,   "Disorder" },
-        { DESYNC_MULTISPLIT, "Multisplit" },
-    };
-    const int presetCount = 4;
+    QByteArray testHostlistUtf8 = hosts.join("\n").toUtf8();
+    engine_set_hostlist(testHostlistUtf8.constData());
 
-    for (int p = 0; p < presetCount; ++p) {
-        emit presetStarted(p, QString::fromUtf8(presets[p].name));
+    const auto candidates = defaultCandidates();
+    bool cancelled = false;
+
+    for (int p = 0; p < candidates.size(); ++p) {
+        if (m_cancelRequested.load()) {
+            cancelled = true;
+            break;
+        }
+
+        const auto &cand = candidates[p];
+        emit presetStarted(p, cand.name);
 
         strategy_t strat;
-        switch (presets[p].method) {
-            case DESYNC_SPLIT:      strat = strategy_preset_split(); break;
-            case DESYNC_FAKE_SPLIT: strat = strategy_preset_fake_split(); break;
-            case DESYNC_DISORDER:   strat = strategy_preset_disorder(); break;
-            case DESYNC_MULTISPLIT: strat = strategy_preset_multisplit(); break;
-            default:                strat = strategy_preset_split(); break;
+        if (!StrategyCmdline::parse(cand.cmdline, &strat, nullptr)) {
+            continue;
         }
-        strat.fake_ttl = static_cast<uint8_t>(fakeTtl);
-        strat.repeats = static_cast<uint8_t>(repeats);
-        strat.fragment_count = static_cast<uint8_t>(fragmentCount);
 
         engine_result_t res = engine_start(&strat);
         if (res != ENGINE_OK) {
-            emit testAborted(QString("Не удалось запустить движок для стратегии %1")
-                              .arg(presets[p].name));
+            QByteArray savedUtf8 = savedHostlist.toUtf8();
+            engine_set_hostlist(savedUtf8.constData());
+            emit testAborted(QString("Не удалось запустить движок для стратегии %1").arg(cand.name));
             return;
         }
 
-        // Даём WinDivert время открыть хендл перед первым запросом
-        QThread::msleep(400);
+        QThread::msleep(30);
 
         int successCount = 0;
         double totalLatency = 0;
 
         for (const QString &host : hosts) {
+            if (m_cancelRequested.load()) {
+                cancelled = true;
+                break;
+            }
             QByteArray hostUtf8 = host.toUtf8();
             int latencyMs = 0;
-            int ok = engine_test_host_https(hostUtf8.constData(), 4000, &latencyMs);
+            int ok = engine_test_host_https(hostUtf8.constData(), 3500, &latencyMs);
 
             emit hostTested(p, host, ok != 0, latencyMs);
 
@@ -85,10 +119,14 @@ void AutoTestWorker::runFullTest(QStringList hosts, int fakeTtl, int repeats, in
         double successRate = hosts.isEmpty() ? 0.0 : (100.0 * successCount / hosts.size());
         double avgLatency = successCount > 0 ? (totalLatency / successCount) : 0.0;
 
-        emit presetFinished(p, successRate, avgLatency);
+        emit presetFinished(p, cand.cmdline, successRate, avgLatency);
 
-        QThread::msleep(200);
+        if (cancelled) break;
+        QThread::msleep(20);
     }
 
-    emit testCompleted();
+    QByteArray savedUtf8 = savedHostlist.toUtf8();
+    engine_set_hostlist(savedUtf8.constData());
+
+    emit testCompleted(cancelled);
 }

@@ -1,15 +1,19 @@
 ﻿#include "dashboardpage.h"
+#include "../i18n.h"
 #include "../widgets/statusindicator.h"
 #include "../worker.h"
+#include "../strategycmdline.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QFrame>
 #include <QGraphicsDropShadowEffect>
 #include <QStyle>
-#include <QTextCursor>
-#include <QTextCharFormat>
 #include <QScrollBar>
 #include <QDateTime>
+#include <QSettings>
+#include <QSignalBlocker>
+#include <QFileDialog>
+#include <QMessageBox>
 
 DashboardPage::DashboardPage(QWidget *parent, EngineWorker *worker)
     : QWidget(parent), m_worker(worker)
@@ -26,19 +30,19 @@ DashboardPage::DashboardPage(QWidget *parent, EngineWorker *worker)
     statusLayout->setSpacing(10);
     m_statusIndicator = new StatusIndicator(nullptr, 60);
     statusLayout->addWidget(m_statusIndicator, 0, Qt::AlignHCenter);
-    m_statusLabel = new QLabel("DISABLED");
+    m_statusLabel = new QLabel();
     m_statusLabel->setObjectName("StatRowLabel");
     m_statusLabel->setAlignment(Qt::AlignCenter);
     statusLayout->addWidget(m_statusLabel);
-    topRow->addWidget(buildCard("Status", statusContent), 1);
+    topRow->addWidget(buildCard("STATUS", statusContent, &m_statusCardTitle), 1);
 
     auto *statsContent = new QWidget();
     auto *statsLayout = new QVBoxLayout(statsContent);
-    statsLayout->setSpacing(14);
+    statsLayout->setSpacing(12);
 
-    auto makeStatRow = [&](const QString &label, const QString &initialValue) -> QLabel* {
+    auto makeStatRow = [&](const QString &initialValue, QLabel **titleOut) -> QLabel* {
         auto *row = new QHBoxLayout();
-        auto *l = new QLabel(label);
+        auto *l = new QLabel();
         l->setObjectName("StatRowLabel");
         auto *v = new QLabel(initialValue);
         v->setObjectName("StatRowValue");
@@ -46,17 +50,19 @@ DashboardPage::DashboardPage(QWidget *parent, EngineWorker *worker)
         row->addStretch();
         row->addWidget(v);
         statsLayout->addLayout(row);
+        *titleOut = l;
         return v;
     };
 
-    m_packetsLabel = makeStatRow("Packets processed", "0");
-    m_bytesLabel = makeStatRow("Bytes processed", "0");
+    m_packetsLabel = makeStatRow("0", &m_packetsTitleLabel);
+    m_modifiedLabel = makeStatRow("0", &m_modifiedTitleLabel);
+    m_bytesLabel = makeStatRow("0", &m_bytesTitleLabel);
     statsLayout->addStretch();
-    topRow->addWidget(buildCard("Live Statistics", statsContent), 2);
+    topRow->addWidget(buildCard("LIVE STATISTICS", statsContent, &m_statsCardTitle), 2);
 
     outer->addLayout(topRow);
 
-    m_toggleButton = new QPushButton("Enable");
+    m_toggleButton = new QPushButton();
     m_toggleButton->setObjectName("ToggleButton");
     m_toggleButton->setMinimumHeight(52);
     m_toggleButton->setCursor(Qt::PointingHandCursor);
@@ -71,10 +77,10 @@ DashboardPage::DashboardPage(QWidget *parent, EngineWorker *worker)
     profileLayout->setSpacing(10);
 
     m_profileCombo = new QComboBox();
-    m_profileCombo->addItem("Split");
-    m_profileCombo->addItem("Fake + Split");
-    m_profileCombo->addItem("Disorder");
-    m_profileCombo->addItem("Multisplit");
+    for (const auto &p : StrategyCmdline::presets()) {
+        m_profileCombo->addItem(p.name);
+    }
+    m_profileCombo->addItem("");
     m_profileCombo->setStyleSheet(
         "QComboBox { background-color:#1A2130; color:#E8ECF1; border:none; "
         "border-radius:8px; padding:8px 10px; font-size:13px; }"
@@ -83,11 +89,57 @@ DashboardPage::DashboardPage(QWidget *parent, EngineWorker *worker)
     );
     profileLayout->addWidget(m_profileCombo);
 
-    auto *versionLabel = new QLabel("Version: 1.0.0");
-    versionLabel->setStyleSheet("color:#B4BBC9; font-size:13px;");
-    profileLayout->addWidget(versionLabel);
+    m_allDomainsCheck = new QCheckBox();
+    m_allDomainsCheck->setStyleSheet(
+        "QCheckBox { color:#9FB4D4; font-size:11px; spacing:6px; }"
+        "QCheckBox::indicator { width:15px; height:15px; border-radius:4px; "
+        "background:#1A2130; border:1px solid #2D384F; }"
+        "QCheckBox::indicator:checked { background:#39FF88; border:1px solid #39FF88; }"
+    );
+    profileLayout->addWidget(m_allDomainsCheck);
+
+    auto *cmdRow = new QHBoxLayout();
+    cmdRow->setSpacing(6);
+    m_cmdlineEdit = new QLineEdit();
+    m_cmdlineEdit->setPlaceholderText("--dpi-desync=fake,multidisorder ...");
+    m_cmdlineEdit->setStyleSheet(
+        "QLineEdit { background-color:#0D111A; color:#9FB4D4; border:1px solid #1E2738; "
+        "border-radius:6px; padding:6px 8px; font-family:Consolas,monospace; font-size:11px; }"
+    );
+    cmdRow->addWidget(m_cmdlineEdit, 1);
+
+    auto makeSmallBtn = []() -> QPushButton* {
+        auto *b = new QPushButton();
+        b->setCursor(Qt::PointingHandCursor);
+        b->setStyleSheet(
+            "QPushButton { background-color:#1A2130; color:#C7CEDA; border:none; "
+            "border-radius:6px; padding:6px 10px; font-size:11px; font-weight:600; }"
+            "QPushButton:hover:enabled { background-color:#253047; color:#FFFFFF; }"
+            "QPushButton:disabled { color:#4A5468; }"
+        );
+        return b;
+    };
+
+    m_applyCmdBtn = makeSmallBtn();
+    connect(m_applyCmdBtn, &QPushButton::clicked, this, &DashboardPage::onApplyCmdlineClicked);
+    cmdRow->addWidget(m_applyCmdBtn);
+    profileLayout->addLayout(cmdRow);
+
+    auto *ioRow = new QHBoxLayout();
+    ioRow->setSpacing(8);
+    m_importBtn = makeSmallBtn();
+    m_exportBtn = makeSmallBtn();
+    connect(m_importBtn, &QPushButton::clicked, this, &DashboardPage::onImportClicked);
+    connect(m_exportBtn, &QPushButton::clicked, this, &DashboardPage::onExportClicked);
+    ioRow->addWidget(m_importBtn, 1);
+    ioRow->addWidget(m_exportBtn, 1);
+    profileLayout->addLayout(ioRow);
+
+    m_versionLabel = new QLabel();
+    m_versionLabel->setStyleSheet("color:#6B7488; font-size:11px;");
+    profileLayout->addWidget(m_versionLabel);
     profileLayout->addStretch();
-    bottomRow->addWidget(buildCard("Profile", profileContent), 1);
+    bottomRow->addWidget(buildCard("PROFILE", profileContent, &m_profileCardTitle), 1);
 
     auto *logsContent = new QWidget();
     auto *logsLayout = new QVBoxLayout(logsContent);
@@ -100,26 +152,98 @@ DashboardPage::DashboardPage(QWidget *parent, EngineWorker *worker)
         "QPlainTextEdit { background-color:#0D111A; color:#8992A3; border:none; "
         "font-family:Consolas,monospace; font-size:12px; }"
     );
-    m_logsView->setPlainText("Waiting for events...");
     logsLayout->addWidget(m_logsView);
-    bottomRow->addWidget(buildCard("Logs", logsContent), 2);
+    bottomRow->addWidget(buildCard("LOGS", logsContent, &m_logsCardTitle), 2);
 
     outer->addLayout(bottomRow);
 
     connect(this, &DashboardPage::requestStart, m_worker, &EngineWorker::start);
     connect(this, &DashboardPage::requestStop, m_worker, &EngineWorker::stop);
     connect(this, &DashboardPage::requestSetStrategy, m_worker, &EngineWorker::setStrategy);
+    connect(this, &DashboardPage::requestSetCustomCmdline, m_worker, &EngineWorker::setCustomCmdline);
+    connect(this, &DashboardPage::requestSetAllDomains, m_worker, &EngineWorker::setAllDomains);
     connect(m_worker, &EngineWorker::statsUpdated, this, &DashboardPage::onStatsUpdated);
     connect(m_worker, &EngineWorker::stateChanged, this, &DashboardPage::onStateChanged);
+    connect(m_worker, &EngineWorker::strategyChanged, this, &DashboardPage::onStrategyChanged);
     connect(m_worker, &EngineWorker::logMessage, this, &DashboardPage::onLogMessage);
+    connect(&I18n::instance(), &I18n::languageChanged, this, &DashboardPage::retranslateUi);
+
+    QSettings settings("BypassDPI", "BypassDPI");
+    const int customIdx = StrategyCmdline::presets().size();
+    int savedPreset = qBound(0, settings.value("activePreset", 8).toInt(), customIdx);
+    QString savedCmd = settings.value("customCmdline", "").toString();
+    bool savedAllDomains = settings.value("allDomains", false).toBool();
+
+    {
+        QSignalBlocker blocker(m_profileCombo);
+        m_profileCombo->setCurrentIndex(savedPreset);
+        QSignalBlocker chkBlocker(m_allDomainsCheck);
+        m_allDomainsCheck->setChecked(savedAllDomains);
+    }
+
+    connect(m_allDomainsCheck, &QCheckBox::toggled, this, [this](bool checked) {
+        QSettings s("BypassDPI", "BypassDPI");
+        s.setValue("allDomains", checked);
+        emit requestSetAllDomains(checked);
+        emit profileImported();
+    });
 
     connect(m_profileCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this, [this](int index) { emit requestSetStrategy(index); });
+            this, [this](int index) {
+        QSettings s("BypassDPI", "BypassDPI");
+        s.setValue("activePreset", index);
+        const int cIdx = StrategyCmdline::presets().size();
+        if (index >= cIdx) {
+            QString cmd = m_cmdlineEdit->text().trimmed();
+            if (!cmd.isEmpty()) {
+                s.setValue("customCmdline", cmd);
+                emit requestSetCustomCmdline(cmd);
+            }
+        } else {
+            emit requestSetStrategy(index);
+        }
+    });
 
-    emit requestSetStrategy(m_profileCombo->currentIndex());
+    retranslateUi();
+
+    if (savedPreset >= customIdx && !savedCmd.isEmpty()) {
+        m_cmdlineEdit->setText(savedCmd);
+        emit requestSetCustomCmdline(savedCmd);
+    } else {
+        emit requestSetStrategy(savedPreset);
+    }
 }
 
-QWidget* DashboardPage::buildCard(const QString &title, QWidget *content) {
+void DashboardPage::retranslateUi() {
+    if (m_statusCardTitle) m_statusCardTitle->setText(L("СТАТУС", "STATUS"));
+    if (m_statsCardTitle) m_statsCardTitle->setText(L("ЖИВАЯ СТАТИСТИКА", "LIVE STATISTICS"));
+    if (m_profileCardTitle) m_profileCardTitle->setText(L("ПРОФИЛЬ ОБХОДА", "PROFILE"));
+    if (m_logsCardTitle) m_logsCardTitle->setText(L("ЛОГИ", "LOGS"));
+
+    if (m_packetsTitleLabel) m_packetsTitleLabel->setText(L("Обработано пакетов", "Packets processed"));
+    if (m_modifiedTitleLabel) m_modifiedTitleLabel->setText(L("Модифицировано пакетов", "Packets modified"));
+    if (m_bytesTitleLabel) m_bytesTitleLabel->setText(L("Обработано байт", "Bytes processed"));
+
+    m_statusLabel->setText(m_enabled ? L("ВКЛЮЧЕНО", "ENABLED") : L("ОТКЛЮЧЕНО", "DISABLED"));
+    m_toggleButton->setText(m_enabled ? L("Выключить", "Disable") : L("Включить", "Enable"));
+
+    const int customIdx = StrategyCmdline::presets().size();
+    if (m_profileCombo->count() > customIdx) {
+        m_profileCombo->setItemText(customIdx, L("Свой профиль (cmdline)", "Custom (cmdline)"));
+    }
+
+    m_allDomainsCheck->setText(L("Обходить все домены (для Discord Desktop)", "Bypass all domains (helps with Discord Desktop)"));
+    m_applyCmdBtn->setText(L("Применить", "Apply"));
+    m_importBtn->setText(L("Импорт профиля...", "Import Profile..."));
+    m_exportBtn->setText(L("Экспорт профиля...", "Export Profile..."));
+    m_versionLabel->setText(L("Версия: 2.0.0  •  стиль zapret2 / ByeByeDPI", "Version: 2.0.0  •  zapret2 / ByeByeDPI style"));
+
+    if (!m_hasLogs) {
+        m_logsView->setPlainText(L("Ожидание событий...", "Waiting for events..."));
+    }
+}
+
+QWidget* DashboardPage::buildCard(const QString &title, QWidget *content, QLabel **titleOut) {
     auto *card = new QFrame();
     card->setObjectName("Card");
 
@@ -137,6 +261,7 @@ QWidget* DashboardPage::buildCard(const QString &title, QWidget *content) {
         auto *titleLabel = new QLabel(title.toUpper());
         titleLabel->setObjectName("CardTitle");
         layout->addWidget(titleLabel);
+        if (titleOut) *titleOut = titleLabel;
     }
     layout->addWidget(content);
 
@@ -144,44 +269,151 @@ QWidget* DashboardPage::buildCard(const QString &title, QWidget *content) {
 }
 
 void DashboardPage::onToggleClicked() {
-    m_enabled = !m_enabled;
-    if (m_enabled) {
+    m_toggleButton->setEnabled(false);
+    if (!m_enabled) {
         emit requestStart();
     } else {
         emit requestStop();
     }
 }
 
+void DashboardPage::onApplyCmdlineClicked() {
+    const QString cmd = m_cmdlineEdit->text().trimmed();
+    strategy_t test;
+    QString err;
+    if (!StrategyCmdline::parse(cmd, &test, &err)) {
+        QMessageBox::warning(this, L("Ошибка в строке параметров", "Invalid command line"), err);
+        return;
+    }
+
+    QSettings s("BypassDPI", "BypassDPI");
+    s.setValue("activePreset", StrategyCmdline::presets().size());
+    s.setValue("customCmdline", StrategyCmdline::format(test));
+    s.setValue("allDomains", test.all_domains != 0);
+    emit requestSetCustomCmdline(cmd);
+    emit profileImported();
+}
+
+void DashboardPage::onImportClicked() {
+    QString path = QFileDialog::getOpenFileName(
+        this, L("Импорт профиля обхода", "Import bypass profile"), "profiles",
+        L("Профили (*.json *.txt);;Все файлы (*)", "Profiles (*.json *.txt);;All Files (*)")
+    );
+    if (path.isEmpty()) return;
+
+    ProfileDocument doc;
+    QString err;
+    if (!StrategyCmdline::loadProfileFile(path, &doc, &err)) {
+        QMessageBox::warning(this, L("Ошибка импорта", "Import error"), err);
+        return;
+    }
+
+    strategy_t parsed;
+    if (StrategyCmdline::parse(doc.cmdline, &parsed, nullptr)) {
+        QSettings s("BypassDPI", "BypassDPI");
+        s.setValue("activePreset", StrategyCmdline::presets().size());
+        s.setValue("customCmdline", StrategyCmdline::format(parsed));
+        s.setValue("fakeTtl", static_cast<int>(parsed.fake_ttl));
+        s.setValue("autoTtlDelta", static_cast<int>(parsed.autottl_delta));
+        s.setValue("splitPos", static_cast<int>(parsed.split_pos));
+        s.setValue("repeats", static_cast<int>(parsed.repeats));
+        s.setValue("fragmentCount", static_cast<int>(parsed.fragment_count));
+        s.setValue("quicMode", static_cast<int>(parsed.quic_mode));
+        s.setValue("allDomains", parsed.all_domains != 0);
+        s.setValue("syndataOnSyn", parsed.syndata_on_syn != 0);
+        if (!doc.hostlist.isEmpty()) s.setValue("hostlist", doc.hostlist);
+        if (!doc.ipRanges.isEmpty()) s.setValue("ipRanges", doc.ipRanges);
+    }
+
+    emit requestSetCustomCmdline(doc.cmdline);
+    emit profileImported();
+
+    QMessageBox::information(this, L("Профиль загружен", "Profile imported"),
+        L("Профиль \"%1\" применён.\nКоманда: %2", "Profile \"%1\" applied.\nCmdline: %2")
+            .arg(doc.name, doc.cmdline));
+}
+
+void DashboardPage::onExportClicked() {
+    QString path = QFileDialog::getSaveFileName(
+        this, L("Экспорт профиля обхода", "Export bypass profile"), "profiles/my-profile.json",
+        L("JSON профиль (*.json);;Текстовый cmdline (*.txt)", "JSON Profile (*.json);;Cmdline Text (*.txt)")
+    );
+    if (path.isEmpty()) return;
+
+    QSettings s("BypassDPI", "BypassDPI");
+    ProfileDocument doc;
+    doc.name = "Exported Profile";
+    doc.cmdline = m_cmdlineEdit->text().trimmed();
+    doc.hostlist = s.value("hostlist", "").toString();
+    doc.ipRanges = s.value("ipRanges", "").toString();
+
+    QString err;
+    if (!StrategyCmdline::saveProfileFile(path, doc, &err)) {
+        QMessageBox::warning(this, L("Ошибка экспорта", "Export error"), err);
+        return;
+    }
+    QMessageBox::information(this, L("Профиль сохранён", "Profile exported"),
+                             L("Настройки успешно экспортированы.", "Settings exported successfully."));
+}
+
 void DashboardPage::onStatsUpdated(quint64 packetsProcessed, quint64 packetsModified, quint64 bytesProcessed) {
-    Q_UNUSED(packetsModified);
     m_packetsLabel->setText(QString::number(packetsProcessed));
+    m_modifiedLabel->setText(QString::number(packetsModified));
     m_bytesLabel->setText(QString::number(bytesProcessed));
 }
 
 void DashboardPage::onStateChanged(bool running) {
+    m_enabled = running;
+    m_toggleButton->setEnabled(true);
     m_statusIndicator->setEnabled(running);
-    m_statusLabel->setText(running ? "ENABLED" : "DISABLED");
-    m_toggleButton->setText(running ? "Disable" : "Enable");
+    m_statusLabel->setText(running ? L("ВКЛЮЧЕНО", "ENABLED") : L("ОТКЛЮЧЕНО", "DISABLED"));
+    m_toggleButton->setText(running ? L("Выключить", "Disable") : L("Включить", "Enable"));
     m_profileCombo->setEnabled(!running);
+    m_allDomainsCheck->setEnabled(!running);
+    m_cmdlineEdit->setEnabled(!running);
+    m_applyCmdBtn->setEnabled(!running);
+    m_importBtn->setEnabled(!running);
 
     m_toggleButton->setProperty("enabled_state", running ? "true" : "false");
     m_toggleButton->style()->unpolish(m_toggleButton);
     m_toggleButton->style()->polish(m_toggleButton);
 }
 
+void DashboardPage::onStrategyChanged(int presetIndex, QString cmdline) {
+    if (presetIndex >= 0 && presetIndex < m_profileCombo->count()) {
+        QSignalBlocker blocker(m_profileCombo);
+        m_profileCombo->setCurrentIndex(presetIndex);
+    }
+    m_cmdlineEdit->setText(cmdline);
+    m_cmdlineEdit->setCursorPosition(0);
+
+    strategy_t parsed;
+    if (StrategyCmdline::parse(cmdline, &parsed, nullptr)) {
+        QSignalBlocker chkBlocker(m_allDomainsCheck);
+        m_allDomainsCheck->setChecked(parsed.all_domains != 0);
+    }
+
+    QSettings s("BypassDPI", "BypassDPI");
+    s.setValue("activePreset", presetIndex);
+    if (presetIndex >= StrategyCmdline::presets().size()) {
+        s.setValue("customCmdline", cmdline);
+    }
+}
+
 void DashboardPage::onLogMessage(int level, QString message) {
-    if (m_logsView->toPlainText() == "Waiting for events...") {
+    if (!m_hasLogs) {
         m_logsView->clear();
+        m_hasLogs = true;
     }
 
     QString color;
     QString prefix;
     switch (level) {
-        case 0: color = "#6B7488"; prefix = "DEBUG"; break;   // LOG_DEBUG
-        case 1: color = "#8DA9C4"; prefix = "INFO"; break;    // LOG_INFO
-        case 2: color = "#39FF88"; prefix = "OK"; break;      // LOG_SUCCESS
-        case 3: color = "#FFD400"; prefix = "WARN"; break;    // LOG_WARNING
-        case 4: color = "#FF5C5C"; prefix = "ERROR"; break;   // LOG_ERROR
+        case 0: color = "#6B7488"; prefix = "DEBUG"; break;
+        case 1: color = "#8DA9C4"; prefix = "INFO"; break;
+        case 2: color = "#39FF88"; prefix = "OK"; break;
+        case 3: color = "#FFD400"; prefix = "WARN"; break;
+        case 4: color = "#FF5C5C"; prefix = "ERROR"; break;
         default: color = "#8992A3"; prefix = "LOG"; break;
     }
 

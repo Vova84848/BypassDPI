@@ -1,4 +1,5 @@
 ﻿#include "logspage.h"
+#include "../i18n.h"
 #include "../worker.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -8,9 +9,8 @@
 #include <QLabel>
 #include <QTime>
 #include <QScrollBar>
+#include <QTextDocument>
 
-// Порядок уровней должен совпадать с log_level_t в core/logger.h:
-// LOG_DEBUG=0, LOG_INFO=1, LOG_SUCCESS=2, LOG_WARNING=3, LOG_ERROR=4
 static const char *kLevelNames[]  = { "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR" };
 static const char *kLevelColors[] = { "#6B7488", "#8FA3C7", "#39FF88", "#FFD400", "#FF5C5C" };
 
@@ -33,6 +33,7 @@ LogsPage::LogsPage(QWidget *parent, EngineWorker *worker) : QWidget(parent) {
 
     m_logView = new QTextEdit();
     m_logView->setReadOnly(true);
+    m_logView->document()->setMaximumBlockCount(1000);
     m_logView->setStyleSheet(
         "QTextEdit { background-color:#0D111A; color:#C7CEDA; border:none; "
         "font-family:Consolas,monospace; font-size:12px; }" + kScrollbarStyle
@@ -41,29 +42,37 @@ LogsPage::LogsPage(QWidget *parent, EngineWorker *worker) : QWidget(parent) {
     contentLayout->addWidget(m_logView);
 
     auto *btnRow = new QHBoxLayout();
-    auto *clearBtn = new QPushButton("Clear");
-    clearBtn->setStyleSheet(
+    m_clearBtn = new QPushButton();
+    m_clearBtn->setStyleSheet(
         "QPushButton { background-color:#1A2130; color:#C7CEDA; border:none; "
         "border-radius:10px; font-size:13px; font-weight:600; padding:10px 20px; }"
         "QPushButton:hover { background-color:#212A3D; }"
     );
-    clearBtn->setCursor(Qt::PointingHandCursor);
-    connect(clearBtn, &QPushButton::clicked, this, &LogsPage::onClearClicked);
+    m_clearBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_clearBtn, &QPushButton::clicked, this, &LogsPage::onClearClicked);
     btnRow->addStretch();
-    btnRow->addWidget(clearBtn);
+    btnRow->addWidget(m_clearBtn);
     contentLayout->addLayout(btnRow);
 
-    outer->addWidget(buildCard("Live Logs", content), 1);
+    outer->addWidget(buildCard("LOGS", content, &m_cardTitle), 1);
 
     connect(worker, &EngineWorker::logMessage, this, &LogsPage::onLogMessage);
+    connect(&I18n::instance(), &I18n::languageChanged, this, &LogsPage::retranslateUi);
 
+    retranslateUi();
     m_logView->append(
-        QString("<span style='color:#6B7488;'>[%1] [INFO] Logs ready. Waiting for engine events...</span>")
-            .arg(QTime::currentTime().toString("HH:mm:ss"))
+        QString("<span style='color:#6B7488;'>[%1] [INFO] %2</span>")
+            .arg(QTime::currentTime().toString("HH:mm:ss"),
+                 L("Журнал готов. Ожидание событий движка...", "Logs ready. Waiting for engine events..."))
     );
 }
 
-QWidget* LogsPage::buildCard(const QString &title, QWidget *content) {
+void LogsPage::retranslateUi() {
+    if (m_cardTitle) m_cardTitle->setText(L("ЖИВЫЕ ЛОГИ", "LIVE LOGS"));
+    if (m_clearBtn) m_clearBtn->setText(L("Очистить", "Clear"));
+}
+
+QWidget* LogsPage::buildCard(const QString &title, QWidget *content, QLabel **titleOut) {
     auto *card = new QFrame();
     card->setObjectName("Card");
 
@@ -81,6 +90,7 @@ QWidget* LogsPage::buildCard(const QString &title, QWidget *content) {
         auto *titleLabel = new QLabel(title.toUpper());
         titleLabel->setObjectName("CardTitle");
         layout->addWidget(titleLabel);
+        if (titleOut) *titleOut = titleLabel;
     }
     layout->addWidget(content);
 

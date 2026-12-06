@@ -1,18 +1,22 @@
 ﻿#include "mainwindow.h"
+#include "i18n.h"
 #include "pages/dashboardpage.h"
 #include "pages/settingspage.h"
-#include "pages/autotestpage.h"
 #include "pages/autotestpage.h"
 #include "pages/logspage.h"
 #include "pages/diagnosticspage.h"
 #include "widgets/statusindicator.h"
+#include "widgets/langtoggle.h"
 #include "worker.h"
 #include <QListWidget>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
+#include <QFrame>
+#include <QGraphicsDropShadowEffect>
 #include <QLabel>
 #include <QPushButton>
 #include <QFont>
+#include <QIcon>
 #include <QMouseEvent>
 #include <QEvent>
 
@@ -145,9 +149,33 @@ QPushButton#ToggleButton[enabled_state="true"]:hover {
 }
 )";
 
+static QFrame* makeStyledCard(const QString &title, QWidget *content, QLabel **titleOut = nullptr) {
+    auto *card = new QFrame();
+    card->setObjectName("Card");
+
+    auto *shadow = new QGraphicsDropShadowEffect(card);
+    shadow->setBlurRadius(18);
+    shadow->setColor(QColor(0, 0, 0, 100));
+    shadow->setOffset(0, 3);
+    card->setGraphicsEffect(shadow);
+
+    auto *layout = new QVBoxLayout(card);
+    layout->setContentsMargins(20, 18, 20, 18);
+    layout->setSpacing(14);
+
+    if (!title.isEmpty()) {
+        auto *titleLabel = new QLabel(title.toUpper());
+        titleLabel->setObjectName("CardTitle");
+        layout->addWidget(titleLabel);
+        if (titleOut) *titleOut = titleLabel;
+    }
+    layout->addWidget(content);
+    return card;
+}
+
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     setWindowTitle("BypassDPI");
-    resize(1100, 700);
+    resize(1100, 720);
     setStyleSheet(kStyleSheet);
 
     setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
@@ -160,6 +188,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     m_worker = new EngineWorker();
     m_worker->moveToThread(m_workerThread);
     connect(m_worker, &EngineWorker::stateChanged, this, &MainWindow::onGlobalStateChanged);
+    connect(m_worker, &EngineWorker::detailedStatsUpdated, this, &MainWindow::onDetailedStatsUpdated);
     m_workerThread->start();
 
     auto *root = new QWidget(this);
@@ -176,20 +205,27 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
 
     contentRow->addWidget(buildSidebar());
 
-    // Порядок ДОЛЖЕН совпадать с порядком addItem() в buildSidebar()
     m_pages = new QStackedWidget(root);
-    m_pages->addWidget(new DashboardPage(nullptr, m_worker));
-    m_pages->addWidget(new AutoTestPage(nullptr, m_worker));
-    m_pages->addWidget(new QLabel("Statistics (скоро)"));
+    auto *dashPage = new DashboardPage(nullptr, m_worker);
+    auto *autoTestPage = new AutoTestPage(nullptr, m_worker);
+    auto *settingsPage = new SettingsPage(nullptr, m_worker);
+    connect(dashPage, &DashboardPage::profileImported, settingsPage, &SettingsPage::reloadFromQSettings);
+
+    m_pages->addWidget(dashPage);
+    m_pages->addWidget(autoTestPage);
+    m_pages->addWidget(buildStatisticsPage());
     m_pages->addWidget(new LogsPage(nullptr, m_worker));
-    m_pages->addWidget(new SettingsPage(nullptr, m_worker));
+    m_pages->addWidget(settingsPage);
     m_pages->addWidget(new DiagnosticsPage());
-    m_pages->addWidget(new QLabel("About (скоро)"));
+    m_pages->addWidget(buildAboutPage());
 
     contentRow->addWidget(m_pages, 1);
     rootOuterLayout->addLayout(contentRow, 1);
 
     setCentralWidget(root);
+
+    connect(&I18n::instance(), &I18n::languageChanged, this, &MainWindow::retranslateUi);
+    retranslateUi();
 }
 
 MainWindow::~MainWindow() {
@@ -217,6 +253,15 @@ QWidget* MainWindow::buildTitleBar() {
 
     layout->addStretch();
 
+    m_langToggle = new LangToggle();
+    m_langToggle->setRussian(I18n::instance().isRussian(), false);
+    m_langToggle->setToolTip("Переключить язык / Switch language (EN / RU)");
+    connect(m_langToggle, &LangToggle::toggled, this, [](bool russian) {
+        I18n::instance().setLanguage(russian ? AppLang::Russian : AppLang::English);
+    });
+    layout->addWidget(m_langToggle);
+    layout->addSpacing(8);
+
     auto *minBtn = new QPushButton("—");
     minBtn->setObjectName("WinBtn");
     connect(minBtn, &QPushButton::clicked, this, &QMainWindow::showMinimized);
@@ -233,6 +278,137 @@ QWidget* MainWindow::buildTitleBar() {
     layout->addWidget(closeBtn);
 
     return m_titleBar;
+}
+
+QWidget* MainWindow::buildStatisticsPage() {
+    auto *page = new QWidget();
+    auto *outer = new QVBoxLayout(page);
+    outer->setContentsMargins(28, 24, 28, 24);
+    outer->setSpacing(16);
+
+    auto *content = new QWidget();
+    auto *layout = new QVBoxLayout(content);
+    layout->setSpacing(16);
+
+    auto makeRow = [&](const QString &initial, QLabel **lblOut) -> QLabel* {
+        auto *row = new QHBoxLayout();
+        auto *l = new QLabel();
+        l->setObjectName("StatRowLabel");
+        auto *v = new QLabel(initial);
+        v->setObjectName("StatRowValue");
+        row->addWidget(l);
+        row->addStretch();
+        row->addWidget(v);
+        layout->addLayout(row);
+        *lblOut = l;
+        return v;
+    };
+
+    m_statState = makeRow("DISABLED", &m_statStateLbl);
+    m_statProcessed = makeRow("0", &m_statProcessedLbl);
+    m_statModified = makeRow("0", &m_statModifiedLbl);
+    m_statBytes = makeRow("0", &m_statBytesLbl);
+    m_statQuicBlocked = makeRow("0", &m_statQuicLbl);
+    layout->addStretch();
+
+    outer->addWidget(makeStyledCard("STATISTICS", content, &m_statCardTitle), 1);
+    return page;
+}
+
+QWidget* MainWindow::buildAboutPage() {
+    auto *page = new QWidget();
+    auto *outer = new QVBoxLayout(page);
+    outer->setContentsMargins(28, 24, 28, 24);
+    outer->setSpacing(16);
+
+    auto *content = new QWidget();
+    auto *layout = new QVBoxLayout(content);
+    layout->setSpacing(12);
+
+    auto *title = new QLabel("BypassDPI 2.0");
+    title->setStyleSheet("color:#F2F5F8; font-size:20px; font-weight:700;");
+    layout->addWidget(title);
+
+    m_aboutDesc = new QLabel();
+    m_aboutDesc->setWordWrap(true);
+    m_aboutDesc->setStyleSheet("color:#8992A3; font-size:13px;");
+    layout->addWidget(m_aboutDesc);
+
+    m_aboutFeatures = new QLabel();
+    m_aboutFeatures->setWordWrap(true);
+    m_aboutFeatures->setStyleSheet("color:#C7CEDA; font-size:13px; line-height:1.5;");
+    layout->addWidget(m_aboutFeatures);
+    layout->addStretch();
+
+    outer->addWidget(makeStyledCard("ABOUT", content, &m_aboutCardTitle), 1);
+    return page;
+}
+
+void MainWindow::retranslateUi() {
+    if (m_langToggle) {
+        m_langToggle->setRussian(I18n::instance().isRussian(), true);
+    }
+
+    if (m_sidebar) {
+        const QStringList labels = {
+            L("Главная", "Dashboard"),
+            L("Автоподбор", "Auto Test"),
+            L("Статистика", "Statistics"),
+            L("Логи", "Logs"),
+            L("Настройки", "Settings"),
+            L("Диагностика", "Diagnostics"),
+            L("О программе", "About"),
+        };
+        for (int i = 0; i < m_sidebar->count() && i < labels.size(); ++i) {
+            m_sidebar->item(i)->setText("  " + labels[i]);
+        }
+    }
+
+    if (m_statCardTitle) m_statCardTitle->setText(L("СТАТИСТИКА ТРАФИКА И ДВИЖКА", "TRAFFIC & ENGINE STATISTICS"));
+    if (m_statStateLbl) m_statStateLbl->setText(L("Состояние движка", "Engine state"));
+    if (m_statProcessedLbl) m_statProcessedLbl->setText(L("Обработано пакетов", "Packets processed"));
+    if (m_statModifiedLbl) m_statModifiedLbl->setText(L("Модифицировано пакетов (обход / фрагментация)", "Packets modified (desync / fragmented)"));
+    if (m_statBytesLbl) m_statBytesLbl->setText(L("Обработано байт", "Bytes processed"));
+    if (m_statQuicLbl) m_statQuicLbl->setText(L("Заблокировано QUIC-пакетов", "QUIC packets blocked"));
+    if (m_statState) {
+        m_statState->setText(m_engineRunning ? L("ВКЛЮЧЕНО", "ENABLED") : L("ОТКЛЮЧЕНО", "DISABLED"));
+    }
+
+    if (m_aboutCardTitle) m_aboutCardTitle->setText(L("О ПРОГРАММЕ BYPASSDPI", "ABOUT BYPASSDPI"));
+    if (m_aboutDesc) {
+        m_aboutDesc->setText(L(
+            "Легковесное Windows-приложение на базе Qt 6 и нативного C-движка "
+            "поверх драйвера WinDivert. Архитектура стратегий десинхронизации "
+            "вдохновлена проектами zapret 2 и ByeByeDPI.",
+            "Lightweight Windows application built on Qt 6 and a native C engine "
+            "on top of WinDivert. Desynchronization strategies and auto-finder "
+            "are inspired by zapret 2 and ByeByeDPI."
+        ));
+    }
+    if (m_aboutFeatures) {
+        m_aboutFeatures->setText(L(
+            "Поддерживаемые возможности:\n"
+            "• Split / Disorder — разрезание TLS ClientHello по SNI (или позиции)\n"
+            "• Multisplit / Fake + Multidisorder — многофрагментное разбиение (в т.ч. в обратном порядке)\n"
+            "• Fake + Split / Fake + Disorder — поддельный Chrome ClientHello с AutoTTL и fooling\n"
+            "• Syndata — фейковые данные на стадии SYN по CIDR-диапазонам (ipset)\n"
+            "• AutoTTL — автоматический расчёт TTL до DPI по входящему SYN-ACK\n"
+            "• Fooling — BadSeq, BadSum, DataNoAck\n"
+            "• Автоподбор — тестирование стратегий по списку доменов\n"
+            "• Профили и cmdline — строка аргументов + Импорт / Экспорт (.json / .txt)\n\n"
+            "GitHub: https://github.com/Vova84848/BypassDPI",
+            "Supported features:\n"
+            "• Split / Disorder — split TLS ClientHello at SNI or custom offset\n"
+            "• Multisplit / Fake + Multidisorder — multi-fragment split (and reverse order)\n"
+            "• Fake + Split / Fake + Disorder — fake Chrome ClientHello with AutoTTL and fooling\n"
+            "• Syndata — fake payload on SYN packets for ipset CIDR ranges\n"
+            "• AutoTTL — automatic DPI hop-distance detection via incoming SYN-ACK\n"
+            "• Fooling — BadSeq, BadSum, DataNoAck\n"
+            "• Strategy Finder — automatic strategy benchmarking over custom domains\n"
+            "• Profiles & cmdline — command-line arguments + Import / Export (.json / .txt)\n\n"
+            "GitHub: https://github.com/Vova84848/BypassDPI"
+        ));
+    }
 }
 
 void MainWindow::onMaxRestoreClicked() {
@@ -300,10 +476,10 @@ bool MainWindow::nativeEvent(const QByteArray &eventType, void *message, qintptr
         if (right && top)     { *result = HTTOPRIGHT; return true; }
         if (left && bottom)   { *result = HTBOTTOMLEFT; return true; }
         if (right && bottom)  { *result = HTBOTTOMRIGHT; return true; }
-        if (left)              { *result = HTLEFT; return true; }
-        if (right)             { *result = HTRIGHT; return true; }
-        if (top)                { *result = HTTOP; return true; }
-        if (bottom)             { *result = HTBOTTOM; return true; }
+        if (left)             { *result = HTLEFT; return true; }
+        if (right)            { *result = HTRIGHT; return true; }
+        if (top)              { *result = HTTOP; return true; }
+        if (bottom)           { *result = HTBOTTOM; return true; }
     }
 
     return QMainWindow::nativeEvent(eventType, message, result);
@@ -311,26 +487,56 @@ bool MainWindow::nativeEvent(const QByteArray &eventType, void *message, qintptr
 #endif
 
 QWidget* MainWindow::buildSidebar() {
-    auto *list = new QListWidget();
-    list->setObjectName("Sidebar");
-    list->setFixedWidth(220);
-    list->addItem("  Dashboard");
-    list->addItem("  Auto Test");
-    list->addItem("  Statistics");
-    list->addItem("  Logs");
-    list->addItem("  Settings");
-    list->addItem("  Diagnostics");
-    list->addItem("  About");
-    list->setCurrentRow(0);
+    m_sidebar = new QListWidget();
+    m_sidebar->setObjectName("Sidebar");
+    m_sidebar->setFixedWidth(220);
+    m_sidebar->setIconSize(QSize(18, 18));
 
-    connect(list, &QListWidget::currentRowChanged, this, &MainWindow::onNavChanged);
-    return list;
+    for (int i = 0; i < 7; ++i) {
+        m_sidebar->addItem(new QListWidgetItem(""));
+    }
+
+    m_sidebar->setCurrentRow(0);
+    updateSidebarIcons(0);
+
+    connect(m_sidebar, &QListWidget::currentRowChanged, this, &MainWindow::onNavChanged);
+    return m_sidebar;
+}
+
+void MainWindow::updateSidebarIcons(int activeRow) {
+    if (!m_sidebar) return;
+
+    static const char *kIconsGray[] = {
+        ":/icons/dashboard.svg", ":/icons/profiles.svg", ":/icons/statistics.svg",
+        ":/icons/logs.svg", ":/icons/settings.svg", ":/icons/profiles.svg", ":/icons/about.svg"
+    };
+    static const char *kIconsActive[] = {
+        ":/icons/dashboard-active.svg", ":/icons/profiles-active.svg", ":/icons/statistics-active.svg",
+        ":/icons/logs-active.svg", ":/icons/settings-active.svg", ":/icons/profiles-active.svg", ":/icons/about-active.svg"
+    };
+
+    for (int i = 0; i < m_sidebar->count(); ++i) {
+        m_sidebar->item(i)->setIcon(QIcon(i == activeRow ? kIconsActive[i] : kIconsGray[i]));
+    }
 }
 
 void MainWindow::onNavChanged(int row) {
     m_pages->setCurrentIndex(row);
+    updateSidebarIcons(row);
 }
 
 void MainWindow::onGlobalStateChanged(bool running) {
+    m_engineRunning = running;
     m_topBarIndicator->setEnabled(running);
+    if (m_statState) {
+        m_statState->setText(running ? L("ВКЛЮЧЕНО", "ENABLED") : L("ОТКЛЮЧЕНО", "DISABLED"));
+    }
+}
+
+void MainWindow::onDetailedStatsUpdated(quint64 processed, quint64 modified,
+                                        quint64 bytes, quint64 quicBlocked) {
+    if (m_statProcessed) m_statProcessed->setText(QString::number(processed));
+    if (m_statModified) m_statModified->setText(QString::number(modified));
+    if (m_statBytes) m_statBytes->setText(QString::number(bytes));
+    if (m_statQuicBlocked) m_statQuicBlocked->setText(QString::number(quicBlocked));
 }

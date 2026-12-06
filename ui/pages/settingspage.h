@@ -3,11 +3,14 @@
 
 #include <QWidget>
 #include <QSpinBox>
+#include <QComboBox>
+#include <QCheckBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QLabel>
 
 class EngineWorker;
+class LangToggle;
 
 class SettingsPage : public QWidget {
     Q_OBJECT
@@ -15,23 +18,61 @@ class SettingsPage : public QWidget {
 public:
     explicit SettingsPage(QWidget *parent, EngineWorker *worker);
 
+public slots:
+    void reloadFromQSettings();
+
 signals:
-    void requestApplySettings(int fakeTtl, int repeats, int fragmentCount, QString hostlist);
+    void requestApplySettings(int fakeTtl, int repeats, int fragmentCount,
+                              int foolingMode, int quicMode,
+                              int autoTtlDelta, int splitPos,
+                              bool allDomains, bool syndataOnSyn,
+                              QString hostlist, QString ipRanges);
 
 private slots:
     void onSaveClicked();
     void onResetClicked();
+    void retranslateUi();
 
 private:
-    QWidget* buildCard(const QString &title, QWidget *content);
+    QWidget* buildCard(const QString &title, QWidget *content, QLabel **titleOut = nullptr);
     void loadFromQSettings();
     void saveToQSettings();
     void applyDefaults();
 
+    QLabel *m_langCardTitle = nullptr;
+    QLabel *m_langRowLabel = nullptr;
+    LangToggle *m_langToggle = nullptr;
+
+    QLabel *m_paramsCardTitle = nullptr;
+    QLabel *m_fakeTtlLbl = nullptr;
+    QLabel *m_autoTtlLbl = nullptr;
+    QLabel *m_splitPosLbl = nullptr;
+    QLabel *m_repeatsLbl = nullptr;
+    QLabel *m_fragsLbl = nullptr;
+    QLabel *m_foolingLbl = nullptr;
+    QLabel *m_quicLbl = nullptr;
+    QLabel *m_paramsHint = nullptr;
+
     QSpinBox *m_fakeTtlSpin;
+    QSpinBox *m_autoTtlSpin;
+    QSpinBox *m_splitPosSpin;
     QSpinBox *m_repeatsSpin;
     QSpinBox *m_fragmentCountSpin;
+    QComboBox *m_foolingCombo;
+    QComboBox *m_quicCombo;
+    QCheckBox *m_allDomainsCheck;
+    QCheckBox *m_syndataCheck;
+
+    QLabel *m_hostlistCardTitle = nullptr;
+    QLabel *m_hostlistHint = nullptr;
     QPlainTextEdit *m_hostlistEdit;
+
+    QLabel *m_ipCardTitle = nullptr;
+    QLabel *m_ipHint = nullptr;
+    QPlainTextEdit *m_ipRangesEdit;
+
+    QPushButton *m_saveBtn = nullptr;
+    QPushButton *m_resetBtn = nullptr;
     QLabel *m_statusLabel;
 
     EngineWorker *m_worker;

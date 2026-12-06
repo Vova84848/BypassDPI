@@ -3,6 +3,12 @@
 
 #include <QObject>
 #include <QStringList>
+#include <atomic>
+
+struct AutoTestCandidate {
+    QString name;
+    QString cmdline;
+};
 
 class AutoTestWorker : public QObject {
     Q_OBJECT
@@ -10,15 +16,21 @@ class AutoTestWorker : public QObject {
 public:
     explicit AutoTestWorker(QObject *parent = nullptr);
 
+    static QList<AutoTestCandidate> defaultCandidates();
+    void requestCancel();
+
 public slots:
-    void runFullTest(QStringList hosts, int fakeTtl, int repeats, int fragmentCount);
+    void runFullTest(QStringList hosts, QString savedHostlist);
 
 signals:
-    void presetStarted(int presetIndex, QString presetName);
-    void hostTested(int presetIndex, QString host, bool success, int latencyMs);
-    void presetFinished(int presetIndex, double successRate, double avgLatencyMs);
-    void testCompleted();
+    void presetStarted(int rowIndex, QString presetName);
+    void hostTested(int rowIndex, QString host, bool success, int latencyMs);
+    void presetFinished(int rowIndex, QString cmdline, double successRate, double avgLatencyMs);
+    void testCompleted(bool cancelled);
     void testAborted(QString reason);
+
+private:
+    std::atomic<bool> m_cancelRequested{false};
 };
 
 #endif // AUTOTESTWORKER_H

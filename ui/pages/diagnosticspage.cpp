@@ -1,12 +1,18 @@
 ﻿#include "diagnosticspage.h"
+#include "../i18n.h"
 #include "engine.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QFrame>
 #include <QGraphicsDropShadowEffect>
 #include <QPushButton>
+#include <QMetaObject>
+
+Q_DECLARE_METATYPE(DiagnosticsSnapshot)
 
 DiagnosticsPage::DiagnosticsPage(QWidget *parent) : QWidget(parent) {
+    qRegisterMetaType<DiagnosticsSnapshot>("DiagnosticsSnapshot");
+
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(28, 24, 28, 24);
     outer->setSpacing(16);
@@ -15,23 +21,44 @@ DiagnosticsPage::DiagnosticsPage(QWidget *parent) : QWidget(parent) {
     auto *checksLayout = new QVBoxLayout(checksContent);
     checksLayout->setSpacing(18);
 
-    checksLayout->addWidget(buildCheckRow("Administrator Rights", &m_adminStatus, &m_adminDetail));
-    checksLayout->addWidget(buildCheckRow("WinDivert Driver", &m_windivertStatus, &m_windivertDetail));
+    checksLayout->addWidget(buildCheckRow(&m_adminName, &m_adminStatus, &m_adminDetail));
+    checksLayout->addWidget(buildCheckRow(&m_windivertName, &m_windivertStatus, &m_windivertDetail));
+    checksLayout->addWidget(buildCheckRow(&m_dnsName, &m_dnsStatus, &m_dnsDetail));
     checksLayout->addStretch();
 
-    outer->addWidget(buildCard("System Diagnostics", checksContent), 1);
+    outer->addWidget(buildCard("DIAGNOSTICS", checksContent, &m_cardTitle), 1);
 
-    auto *rerunBtn = new QPushButton("Re-run Diagnostics");
-    rerunBtn->setObjectName("ToggleButton");
-    rerunBtn->setMinimumHeight(48);
-    rerunBtn->setCursor(Qt::PointingHandCursor);
-    connect(rerunBtn, &QPushButton::clicked, this, &DiagnosticsPage::runChecks);
-    outer->addWidget(rerunBtn);
+    m_rerunBtn = new QPushButton();
+    m_rerunBtn->setObjectName("ToggleButton");
+    m_rerunBtn->setMinimumHeight(48);
+    m_rerunBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_rerunBtn, &QPushButton::clicked, this, &DiagnosticsPage::runChecks);
+    outer->addWidget(m_rerunBtn);
 
+    connect(&I18n::instance(), &I18n::languageChanged, this, &DiagnosticsPage::retranslateUi);
+
+    retranslateUi();
     runChecks();
 }
 
-QWidget* DiagnosticsPage::buildCheckRow(const QString &label, QLabel **statusOut, QLabel **detailOut) {
+DiagnosticsPage::~DiagnosticsPage() {
+    if (m_workerThread) {
+        m_workerThread->wait();
+        delete m_workerThread;
+        m_workerThread = nullptr;
+    }
+}
+
+void DiagnosticsPage::retranslateUi() {
+    if (m_cardTitle) m_cardTitle->setText(L("СИСТЕМНАЯ ДИАГНОСТИКА", "SYSTEM DIAGNOSTICS"));
+    if (m_adminName) m_adminName->setText(L("Права администратора", "Administrator Rights"));
+    if (m_windivertName) m_windivertName->setText(L("Драйвер WinDivert", "WinDivert Driver"));
+    if (m_dnsName) m_dnsName->setText(L("Системный DNS (Discord Desktop / YouTube)", "System DNS (Discord Desktop / YouTube)"));
+    if (m_rerunBtn) m_rerunBtn->setText(L("Повторить проверку", "Re-run Diagnostics"));
+    renderSnapshot();
+}
+
+QWidget* DiagnosticsPage::buildCheckRow(QLabel **nameOut, QLabel **statusOut, QLabel **detailOut) {
     auto *frame = new QFrame();
     frame->setStyleSheet(
         "QFrame { background-color:#0D111A; border-radius:10px; }"
@@ -42,12 +69,12 @@ QWidget* DiagnosticsPage::buildCheckRow(const QString &label, QLabel **statusOut
     layout->setSpacing(6);
 
     auto *topRow = new QHBoxLayout();
-    auto *nameLabel = new QLabel(label);
+    auto *nameLabel = new QLabel();
     nameLabel->setStyleSheet("color:#E8ECF1; font-size:14px; font-weight:600;");
     topRow->addWidget(nameLabel);
     topRow->addStretch();
 
-    auto *statusLabel = new QLabel("Checking...");
+    auto *statusLabel = new QLabel("...");
     statusLabel->setStyleSheet("color:#8992A3; font-size:13px; font-weight:700;");
     topRow->addWidget(statusLabel);
     layout->addLayout(topRow);
@@ -57,13 +84,14 @@ QWidget* DiagnosticsPage::buildCheckRow(const QString &label, QLabel **statusOut
     detailLabel->setStyleSheet("color:#6B7488; font-size:11px;");
     layout->addWidget(detailLabel);
 
+    *nameOut = nameLabel;
     *statusOut = statusLabel;
     *detailOut = detailLabel;
 
     return frame;
 }
 
-QWidget* DiagnosticsPage::buildCard(const QString &title, QWidget *content) {
+QWidget* DiagnosticsPage::buildCard(const QString &title, QWidget *content, QLabel **titleOut) {
     auto *card = new QFrame();
     card->setObjectName("Card");
 
@@ -81,6 +109,7 @@ QWidget* DiagnosticsPage::buildCard(const QString &title, QWidget *content) {
         auto *titleLabel = new QLabel(title.toUpper());
         titleLabel->setObjectName("CardTitle");
         layout->addWidget(titleLabel);
+        if (titleOut) *titleOut = titleLabel;
     }
     layout->addWidget(content);
 
@@ -88,38 +117,125 @@ QWidget* DiagnosticsPage::buildCard(const QString &title, QWidget *content) {
 }
 
 void DiagnosticsPage::runChecks() {
-    diagnostics_result_t result;
-    engine_run_diagnostics(&result);
+    if (m_checking) return;
 
-    if (result.is_admin) {
-        m_adminStatus->setText("OK");
-        m_adminStatus->setStyleSheet("color:#39FF88; font-size:13px; font-weight:700;");
-        m_adminDetail->setText("Программа запущена с правами администратора.");
-    } else {
-        m_adminStatus->setText("FAILED");
-        m_adminStatus->setStyleSheet("color:#FF5C5C; font-size:13px; font-weight:700;");
-        m_adminDetail->setText(
-            "Нет прав администратора. WinDivert требует их для перехвата "
-            "трафика — запусти BypassDPI.exe от имени администратора."
-        );
+    if (m_workerThread) {
+        m_workerThread->wait();
+        delete m_workerThread;
+        m_workerThread = nullptr;
     }
 
-    if (result.windivert_ok) {
+    m_checking = true;
+    m_rerunBtn->setEnabled(false);
+
+    const QString checkingText = L("Проверка...", "Checking...");
+    m_adminStatus->setText(checkingText);
+    m_adminStatus->setStyleSheet("color:#8992A3; font-size:13px; font-weight:700;");
+    m_windivertStatus->setText(checkingText);
+    m_windivertStatus->setStyleSheet("color:#8992A3; font-size:13px; font-weight:700;");
+    m_dnsStatus->setText(checkingText);
+    m_dnsStatus->setStyleSheet("color:#8992A3; font-size:13px; font-weight:700;");
+    m_dnsDetail->setText(L("Выполняется проверка системного DNS...", "Checking system DNS..."));
+
+    m_workerThread = QThread::create([this]() {
+        DiagnosticsSnapshot snap;
+        snap.hasData = true;
+
+        diagnostics_result_t result;
+        engine_run_diagnostics(&result);
+        snap.isAdmin = result.is_admin;
+        snap.windivertOk = result.windivert_ok;
+        snap.windivertErrorCode = result.windivert_error_code;
+
+        const char *hosts[] = { "discord.com", "gateway.discord.gg", "updates.discord.com", "youtube.com" };
+        QStringList lines;
+        for (const char *h : hosts) {
+            char ip[64] = {0};
+            if (engine_resolve_host_ipv4(h, ip, sizeof(ip))) {
+                QString ipStr = QString::fromLatin1(ip);
+                bool fakeLocal = (ipStr == "127.0.0.1" || ipStr == "0.0.0.0" || ipStr.startsWith("10."));
+                if (fakeLocal) snap.dnsSuspicious = true;
+                lines << QString("%1 -> %2").arg(h, ipStr);
+            } else {
+                snap.dnsSuspicious = true;
+                lines << QString("%1 -> FAILED").arg(h);
+            }
+        }
+        snap.dnsSummary = lines.join("  |  ");
+
+        QMetaObject::invokeMethod(this, [this, snap]() {
+            onChecksFinished(snap);
+        }, Qt::QueuedConnection);
+    });
+    m_workerThread->start();
+}
+
+void DiagnosticsPage::onChecksFinished(DiagnosticsSnapshot snapshot) {
+    m_snapshot = snapshot;
+    m_checking = false;
+    m_rerunBtn->setEnabled(true);
+    renderSnapshot();
+}
+
+void DiagnosticsPage::renderSnapshot() {
+    if (!m_snapshot.hasData || m_checking) return;
+
+    if (m_snapshot.isAdmin) {
+        m_adminStatus->setText("OK");
+        m_adminStatus->setStyleSheet("color:#39FF88; font-size:13px; font-weight:700;");
+        m_adminDetail->setText(L("Программа запущена с правами администратора.",
+                                 "Running with administrator privileges."));
+    } else {
+        m_adminStatus->setText(L("ОШИБКА", "FAILED"));
+        m_adminStatus->setStyleSheet("color:#FF5C5C; font-size:13px; font-weight:700;");
+        m_adminDetail->setText(L(
+            "Нет прав администратора. WinDivert требует их для перехвата трафика — запусти BypassDPI.exe от имени администратора.",
+            "Missing administrator rights. WinDivert requires elevation — run BypassDPI.exe as Administrator."
+        ));
+    }
+
+    if (m_snapshot.windivertOk) {
         m_windivertStatus->setText("OK");
         m_windivertStatus->setStyleSheet("color:#39FF88; font-size:13px; font-weight:700;");
-        m_windivertDetail->setText("Драйвер WinDivert доступен и может быть открыт.");
+        m_windivertDetail->setText(L("Драйвер WinDivert доступен и может быть открыт.",
+                                     "WinDivert driver is available and can be opened."));
     } else {
-        m_windivertStatus->setText("FAILED");
+        m_windivertStatus->setText(L("ОШИБКА", "FAILED"));
         m_windivertStatus->setStyleSheet("color:#FF5C5C; font-size:13px; font-weight:700;");
 
         QString hint;
-        switch (result.windivert_error_code) {
-            case 5:   hint = "Отказано в доступе — проверь права администратора."; break;
-            case 740: hint = "Требуется повышение прав (запусти от администратора)."; break;
-            case 577: hint = "Проблема с цифровой подписью драйвера WinDivert64.sys."; break;
-            case 2:   hint = "Файл драйвера не найден рядом с exe."; break;
-            default:  hint = QString("Код ошибки Windows: %1").arg(result.windivert_error_code); break;
+        switch (m_snapshot.windivertErrorCode) {
+            case 5:   hint = L("Отказано в доступе — проверь права администратора.", "Access denied — check administrator rights."); break;
+            case 740: hint = L("Требуется повышение прав (запусти от администратора).", "Elevation required (run as Administrator)."); break;
+            case 577: hint = L("Проблема с цифровой подписью драйвера WinDivert64.sys.", "Driver signature issue with WinDivert64.sys."); break;
+            case 2:   hint = L("Файл драйвера не найден рядом с exe.", "Driver file not found next to the executable."); break;
+            default:  hint = L("Код ошибки Windows: %1", "Windows error code: %1").arg(m_snapshot.windivertErrorCode); break;
         }
         m_windivertDetail->setText(hint);
+    }
+
+    if (!m_snapshot.dnsSuspicious) {
+        m_dnsStatus->setText("OK");
+        m_dnsStatus->setStyleSheet("color:#39FF88; font-size:13px; font-weight:700;");
+        m_dnsDetail->setText(
+            m_snapshot.dnsSummary + "\n" + L(
+                "Если Discord Web работает, а Discord Desktop висит на логотипе — проверь, что в Windows "
+                "включён DoH (1.1.1.1 / 8.8.8.8), и попробуй включить «Обходить все домены» на Главной.",
+                "If Discord Web works while Discord Desktop hangs on loading, make sure DoH (1.1.1.1 / 8.8.8.8) "
+                "is enabled in Windows and try enabling «Bypass all domains» on Dashboard."
+            )
+        );
+    } else {
+        m_dnsStatus->setText(L("ВНИМАНИЕ", "WARNING"));
+        m_dnsStatus->setStyleSheet("color:#FFD400; font-size:13px; font-weight:700;");
+        m_dnsDetail->setText(
+            m_snapshot.dnsSummary + "\n" + L(
+                "Системный DNS вернул ошибку или локальную заглушку! В браузере Discord Web работает "
+                "через встроенный DoH, а Discord Desktop использует системный DNS Windows. "
+                "Включи DNS поверх HTTPS (1.1.1.1 или 8.8.8.8) в параметрах сети Windows 11.",
+                "System DNS returned an error or sinkhole IP! Browser works via built-in DoH, "
+                "while Discord Desktop uses Windows system DNS. Enable DNS-over-HTTPS (1.1.1.1 / 8.8.8.8) in Windows."
+            )
+        );
     }
 }

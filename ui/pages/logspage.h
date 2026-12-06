@@ -3,6 +3,8 @@
 
 #include <QWidget>
 #include <QTextEdit>
+#include <QPushButton>
+#include <QLabel>
 
 class EngineWorker;
 
@@ -15,10 +17,13 @@ public:
 private slots:
     void onLogMessage(int level, QString message);
     void onClearClicked();
+    void retranslateUi();
 
 private:
-    QWidget* buildCard(const QString &title, QWidget *content);
+    QWidget* buildCard(const QString &title, QWidget *content, QLabel **titleOut = nullptr);
 
+    QLabel *m_cardTitle = nullptr;
+    QPushButton *m_clearBtn = nullptr;
     QTextEdit *m_logView;
 };
 
