@@ -39,7 +39,7 @@ static void assertStrategyEqual(const strategy_t &a, const strategy_t &b) {
 
 static void test_presets_parse_and_roundtrip(void) {
     const auto presets = StrategyCmdline::presets();
-    TEST_ASSERT(!presets.isEmpty());
+    TEST_ASSERT(presets.size() == 10);
 
     for (int i = 0; i < presets.size(); ++i) {
         const QString cmd = StrategyCmdline::presetCmdline(i);
@@ -50,11 +50,34 @@ static void test_presets_parse_and_roundtrip(void) {
         bool ok = StrategyCmdline::parse(cmd, &parsed, &err);
         TEST_ASSERT(ok);
 
+        /* BDP-008: presetStrategy(i) must match parse(presetCmdline(i)) for all presets */
+        strategy_t fromPreset = StrategyCmdline::presetStrategy(i);
+        assertStrategyEqual(parsed, fromPreset);
+
         const QString formatted = StrategyCmdline::format(parsed);
         strategy_t reparsed{};
         TEST_ASSERT(StrategyCmdline::parse(formatted, &reparsed, &err));
         assertStrategyEqual(parsed, reparsed);
     }
+
+    /* Default preset #8 (Universal) must keep Syndata OFF for mobile hotspot / CGNAT safety */
+    TEST_ASSERT(StrategyCmdline::presetStrategy(8).syndata_on_syn == 0);
+    /* Preset #9 (Hard ISP) explicitly enables Syndata */
+    TEST_ASSERT(StrategyCmdline::presetStrategy(9).syndata_on_syn == 1);
+
+    /* BDP-008: fakedsplit -> FAKE_SPLIT, multidisorder -> MULTIDISORDER (not FAKE_MULTIDISORDER) */
+    strategy_t fs{};
+    QString err;
+    TEST_ASSERT(StrategyCmdline::parse("--dpi-desync=fakedsplit", &fs, &err));
+    TEST_ASSERT(fs.method == DESYNC_FAKE_SPLIT);
+
+    strategy_t md{};
+    TEST_ASSERT(StrategyCmdline::parse("--dpi-desync=multidisorder --dpi-desync-fragments=10", &md, &err));
+    TEST_ASSERT(md.method == DESYNC_MULTIDISORDER);
+    TEST_ASSERT(md.fragment_count == 10);
+    strategy_t md2{};
+    TEST_ASSERT(StrategyCmdline::parse(StrategyCmdline::format(md), &md2, &err));
+    assertStrategyEqual(md, md2);
 }
 
 static void test_zapret2_cmdline_roundtrip(void) {
@@ -116,6 +139,19 @@ static void test_invalid_cmdline_rejected(void) {
     TEST_ASSERT(!StrategyCmdline::parse("--dpi-desync=multisplit --dpi-desync-fragments=100", &s, &err) && !err.isEmpty());
     err.clear();
     TEST_ASSERT(!StrategyCmdline::parse("--dpi-desync=fake --dpi-desync-fooling=bogus", &s, &err) && !err.isEmpty());
+    /* BDP-008 regression assertions */
+    err.clear();
+    TEST_ASSERT(!StrategyCmdline::parse("--dpi-desync=", &s, &err) && !err.isEmpty());
+    err.clear();
+    TEST_ASSERT(!StrategyCmdline::parse("--dpi-desync=,,,", &s, &err) && !err.isEmpty());
+    err.clear();
+    TEST_ASSERT(!StrategyCmdline::parse("--dpi-desync=split --unknown-flag=1", &s, &err) && !err.isEmpty());
+    err.clear();
+    TEST_ASSERT(!StrategyCmdline::parse("--dpi-desync=fake --dpi-desync-autottl=999999999999", &s, &err) && !err.isEmpty());
+    err.clear();
+    TEST_ASSERT(!StrategyCmdline::parse("--dpi-desync=fake --dpi-desync-autottl=2:25-10", &s, &err) && !err.isEmpty());
+    err.clear();
+    TEST_ASSERT(!StrategyCmdline::parse("-s notanumber", &s, &err) && !err.isEmpty());
 }
 
 static void test_profile_file_roundtrip(void) {

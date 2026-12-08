@@ -13,6 +13,8 @@ public:
     explicit EngineWorker(QObject *parent = nullptr);
     ~EngineWorker() override;
 
+    static int foolingModeFromFlags(fooling_flags_t flags);
+
 public slots:
     void start();
     void stop();
@@ -38,13 +40,14 @@ private slots:
 
 private:
     void rebuildFromPreset();
+    void applyParamsToStrategy(strategy_t &s) const;
 
     QTimer *m_pollTimer;
     strategy_t m_strategy;
-    int m_presetIndex = 0;
+    int m_presetIndex = 8;
     QString m_customCmdline;
 
-    int m_fakeTtl = 4;
+    int m_fakeTtl = 8;
     int m_repeats = 3;
     int m_fragmentCount = 16;
     int m_foolingMode = 0;
@@ -52,7 +55,7 @@ private:
     int m_autoTtlDelta = 2;
     int m_splitPos = 0;
     bool m_allDomains = false;
-    bool m_syndataOnSyn = true;
+    bool m_syndataOnSyn = false;
 };
 
 #endif // WORKER_H

@@ -6,10 +6,11 @@
 //! zero locks).
 
 use std::ffi::c_char;
-use std::ptr;
 use std::slice;
-use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicU8, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::RwLock;
+
+pub mod tg_proxy;
 
 pub const FA_ABI_VERSION: u32 = 1;
 
@@ -17,34 +18,6 @@ pub const FA_TLS_NONE: u32 = 0;
 pub const FA_TLS_IS_CLIENT_HELLO: u32 = 1 << 0;
 pub const FA_TLS_HAS_SNI: u32 = 1 << 1;
 pub const FA_TLS_DOMAIN_MATCHED: u32 = 1 << 2;
-
-const MAX_RETIRED_SNAPSHOTS: usize = 16;
-
-// ---------------------------------------------------------------------------
-// Wait-free RCU-style snapshot management for read-mostly hostlist / ipset
-// ---------------------------------------------------------------------------
-
-struct SnapshotRing<T> {
-    slots: [Option<Box<T>>; MAX_RETIRED_SNAPSHOTS],
-    cursor: usize,
-}
-
-impl<T> SnapshotRing<T> {
-    const fn new() -> Self {
-        Self {
-            slots: [const { None }; MAX_RETIRED_SNAPSHOTS],
-            cursor: 0,
-        }
-    }
-
-    fn retire(&mut self, old: Box<T>) {
-        // Keeping a ring of the last 16 retired snapshots prevents freeing an
-        // index while a concurrent reader thread is mid-lookup, without leaking
-        // unbounded memory across frequent config reloads.
-        self.slots[self.cursor] = Some(old);
-        self.cursor = (self.cursor + 1) % MAX_RETIRED_SNAPSHOTS;
-    }
-}
 
 // ---------------------------------------------------------------------------
 // 1. Hostlist suffix hash index (O(label_count) vs O(N * _stricmp))
@@ -237,8 +210,7 @@ impl HostlistIndex {
     }
 }
 
-static HOSTLIST_PTR: AtomicPtr<HostlistIndex> = AtomicPtr::new(ptr::null_mut());
-static HOSTLIST_WRITER: Mutex<SnapshotRing<HostlistIndex>> = Mutex::new(SnapshotRing::new());
+static HOSTLIST_INDEX: RwLock<Option<HostlistIndex>> = RwLock::new(None);
 
 #[inline]
 unsafe fn cstr_bytes_upto<'a>(ptr: *const u8, max_len: usize) -> &'a [u8] {
@@ -254,22 +226,18 @@ unsafe fn cstr_bytes_upto<'a>(ptr: *const u8, max_len: usize) -> &'a [u8] {
 
 #[inline]
 fn hostlist_lookup_bytes(raw: &[u8]) -> i32 {
-    let ptr = HOSTLIST_PTR.load(Ordering::Acquire);
-    if ptr.is_null() {
-        return 0;
-    }
-    let index = unsafe { &*ptr };
-    if index.contains_hostname_bytes(raw) {
-        1
-    } else {
-        0
+    let guard = HOSTLIST_INDEX.read().unwrap_or_else(|e| e.into_inner());
+    match guard.as_ref() {
+        Some(index) if index.contains_hostname_bytes(raw) => 1,
+        _ => 0,
     }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn fa_hostlist_set_entries(domains: *const *const c_char, count: u32) {
-    let mut entries: Vec<&[u8]> = Vec::with_capacity(count as usize);
+    let mut entries: Vec<&[u8]> = Vec::new();
     if !domains.is_null() && count > 0 {
+        entries.reserve((count as usize).min(65536));
         for i in 0..(count as usize) {
             let p = *domains.add(i);
             if !p.is_null() {
@@ -281,14 +249,12 @@ pub unsafe extern "C" fn fa_hostlist_set_entries(domains: *const *const c_char, 
         }
     }
 
-    let boxed = Box::new(HostlistIndex::from_slices(&entries));
-    let new_ptr = Box::into_raw(boxed);
-
-    let mut ring = HOSTLIST_WRITER.lock().unwrap_or_else(|e| e.into_inner());
-    let old_ptr = HOSTLIST_PTR.swap(new_ptr, Ordering::AcqRel);
-    if !old_ptr.is_null() {
-        ring.retire(Box::from_raw(old_ptr));
-    }
+    let new_index = HostlistIndex::from_slices(&entries);
+    let old = {
+        let mut guard = HOSTLIST_INDEX.write().unwrap_or_else(|e| e.into_inner());
+        guard.replace(new_index)
+    };
+    drop(old);
 }
 
 #[no_mangle]
@@ -319,12 +285,12 @@ struct IpInterval {
     end: u32,
 }
 
-const BUCKET_FULL: u16 = u16::MAX;
+const BUCKET_FULL: u32 = u32::MAX;
 
 struct IpRangeIndex {
     intervals: Vec<IpInterval>,
     // (lo, hi) slice into `intervals`. (0, 0) = empty, (BUCKET_FULL, BUCKET_FULL) = whole /8 covered.
-    buckets: [(u16, u16); 256],
+    buckets: [(u32, u32); 256],
 }
 
 impl IpRangeIndex {
@@ -365,7 +331,7 @@ impl IpRangeIndex {
             merged.push(iv);
         }
 
-        let mut buckets = [(0u16, 0u16); 256];
+        let mut buckets = [(0u32, 0u32); 256];
         for oct in 0..256u32 {
             let b_start = oct << 24;
             let b_end = b_start | 0x00FF_FFFF;
@@ -381,7 +347,7 @@ impl IpRangeIndex {
                 continue;
             }
             let hi = merged.partition_point(|iv| iv.start <= b_end);
-            buckets[oct as usize] = (lo as u16, hi as u16);
+            buckets[oct as usize] = (lo as u32, hi as u32);
         }
 
         Self {
@@ -416,8 +382,7 @@ impl IpRangeIndex {
     }
 }
 
-static IPRANGE_PTR: AtomicPtr<IpRangeIndex> = AtomicPtr::new(ptr::null_mut());
-static IPRANGE_WRITER: Mutex<SnapshotRing<IpRangeIndex>> = Mutex::new(SnapshotRing::new());
+static IPRANGE_INDEX: RwLock<Option<IpRangeIndex>> = RwLock::new(None);
 
 #[no_mangle]
 pub unsafe extern "C" fn fa_ip_ranges_set_raw(
@@ -433,26 +398,20 @@ pub unsafe extern "C" fn fa_ip_ranges_set_raw(
         IpRangeIndex::from_raw(nets, masks)
     };
 
-    let new_ptr = Box::into_raw(Box::new(idx));
-    let mut ring = IPRANGE_WRITER.lock().unwrap_or_else(|e| e.into_inner());
-    let old_ptr = IPRANGE_PTR.swap(new_ptr, Ordering::AcqRel);
-    if !old_ptr.is_null() {
-        ring.retire(Box::from_raw(old_ptr));
-    }
+    let old = {
+        let mut guard = IPRANGE_INDEX.write().unwrap_or_else(|e| e.into_inner());
+        guard.replace(idx)
+    };
+    drop(old);
 }
 
 #[no_mangle]
 pub extern "C" fn fa_ip_range_contains(ip_network_order: u32) -> i32 {
-    let ptr = IPRANGE_PTR.load(Ordering::Acquire);
-    if ptr.is_null() {
-        return 0;
-    }
-    let idx = unsafe { &*ptr };
+    let guard = IPRANGE_INDEX.read().unwrap_or_else(|e| e.into_inner());
     let ip_host = u32::from_be(ip_network_order);
-    if idx.contains_host(ip_host) {
-        1
-    } else {
-        0
+    match guard.as_ref() {
+        Some(idx) if idx.contains_host(ip_host) => 1,
+        _ => 0,
     }
 }
 
@@ -595,35 +554,41 @@ fn parse_sni_inner(payload: &[u8]) -> Option<(u32, u32)> {
         let ext_len = u16::from_be_bytes([payload[pos + 2], payload[pos + 3]]) as usize;
         let ext_data_start = pos + 4;
 
-        if ext_data_start + ext_len > len {
+        if ext_len > ext_end - ext_data_start {
             break;
         }
+        let sni_ext_end = ext_data_start + ext_len;
 
         if ext_type == 0x0000 {
             let mut sp = ext_data_start;
-            if sp + 2 > len {
+            if sp + 2 > sni_ext_end {
                 return None;
             }
+            let list_len = u16::from_be_bytes([payload[sp], payload[sp + 1]]) as usize;
             sp += 2;
+            if list_len > sni_ext_end - sp {
+                return None;
+            }
+            let list_end = sp + list_len;
 
-            if sp + 3 > len {
+            if sp + 3 > list_end {
                 return None;
             }
             let name_type = payload[sp];
             let name_len = u16::from_be_bytes([payload[sp + 1], payload[sp + 2]]) as usize;
             sp += 3;
 
-            if name_type != 0x00 {
+            if name_type != 0x00 || name_len == 0 {
                 return None;
             }
-            if sp + name_len > len {
+            if name_len > list_end - sp {
                 return None;
             }
 
             return Some((sp as u32, name_len as u32));
         }
 
-        pos = ext_data_start + ext_len;
+        pos = sni_ext_end;
     }
 
     None
@@ -687,8 +652,8 @@ pub unsafe extern "C" fn fa_inspect_tls_client_hello(
         return flags;
     }
 
-    // Match core/engine.c `char hostname[128]` semantics: cap at 127 bytes and stop at NUL.
-    let copy_len = (slen as usize).min(127);
+    // Match core/engine.c `char hostname[256]` (RFC 1035 max 253 bytes) and stop at NUL.
+    let copy_len = (slen as usize).min(255);
     let raw_slice = &s[off as usize..off as usize + copy_len];
     let effective_len = raw_slice
         .iter()

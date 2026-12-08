@@ -8,8 +8,9 @@
 #include <QCheckBox>
 #include <QLineEdit>
 #include <QPlainTextEdit>
+#include <QPointer>
 
-class StatusIndicator;
+class PowerOrbButton;
 class EngineWorker;
 
 class DashboardPage : public QWidget {
@@ -18,17 +19,27 @@ class DashboardPage : public QWidget {
 public:
     explicit DashboardPage(QWidget *parent, EngineWorker *worker);
 
+public slots:
+    void setAutoTestRunning(bool running);
+    void setProMode(bool proMode);
+    void setTelegramRunning(bool running);
+    void showQuickSetupBanner(bool success, const QString &strategyName);
+
 signals:
     void requestStart();
     void requestStop();
     void requestSetStrategy(int presetIndex);
     void requestSetCustomCmdline(QString cmdline);
     void requestSetAllDomains(bool allDomains);
+    void requestQuickAutoSetup();
+    void requestOpenTelegram();
     void profileImported();
+    void strategyParamsSynced();
 
 private slots:
     void onToggleClicked();
     void onApplyCmdlineClicked();
+    void onCopyCmdlineClicked();
     void onImportClicked();
     void onExportClicked();
     void onStatsUpdated(quint64 packetsProcessed, quint64 packetsModified, quint64 bytesProcessed);
@@ -39,33 +50,57 @@ private slots:
 
 private:
     QWidget* buildCard(const QString &title, QWidget *content, QLabel **titleOut = nullptr);
+    QWidget* buildMiniStat(QLabel **titleOut, QLabel **valueOut, const QString &initialValue);
+    static QString formatBytes(quint64 bytes);
 
-    StatusIndicator *m_statusIndicator;
-    QLabel *m_statusCardTitle = nullptr;
-    QLabel *m_statsCardTitle = nullptr;
-    QLabel *m_profileCardTitle = nullptr;
-    QLabel *m_logsCardTitle = nullptr;
+    /* Simple mode (Amnezia / WARP minimalist hero) */
+    QWidget *m_simpleContainer = nullptr;
+    PowerOrbButton *m_heroOrb = nullptr;
+    QLabel *m_heroStatusLabel = nullptr;
+    QLabel *m_heroModePill = nullptr;
+    QLabel *m_heroHintLabel = nullptr;
+    QLabel *m_miniBytesLbl = nullptr;
+    QLabel *m_miniBytesVal = nullptr;
+    QLabel *m_miniModLbl = nullptr;
+    QLabel *m_miniModVal = nullptr;
+    QLabel *m_miniTgLbl = nullptr;
+    QLabel *m_miniTgVal = nullptr;
+    QPushButton *m_quickAutoBtn = nullptr;
+    QPushButton *m_quickTgBtn = nullptr;
 
-    QLabel *m_statusLabel;
-    QPushButton *m_toggleButton;
+    /* Pro mode (compact header + full Profile & Logs workspace) */
+    QWidget *m_proContainer = nullptr;
+    PowerOrbButton *m_proOrb = nullptr;
+    QLabel *m_proStatusLabel = nullptr;
+    QPushButton *m_toggleButton = nullptr;
     QLabel *m_packetsTitleLabel = nullptr;
     QLabel *m_modifiedTitleLabel = nullptr;
     QLabel *m_bytesTitleLabel = nullptr;
-    QLabel *m_packetsLabel;
-    QLabel *m_modifiedLabel;
-    QLabel *m_bytesLabel;
-    QComboBox *m_profileCombo;
-    QCheckBox *m_allDomainsCheck;
-    QLineEdit *m_cmdlineEdit;
-    QPushButton *m_applyCmdBtn;
-    QPushButton *m_importBtn;
-    QPushButton *m_exportBtn;
+    QLabel *m_packetsLabel = nullptr;
+    QLabel *m_modifiedLabel = nullptr;
+    QLabel *m_bytesLabel = nullptr;
+    QLabel *m_profileCardTitle = nullptr;
+    QLabel *m_logsCardTitle = nullptr;
+    QComboBox *m_profileCombo = nullptr;
+    QCheckBox *m_allDomainsCheck = nullptr;
+    QLineEdit *m_cmdlineEdit = nullptr;
+    QPushButton *m_applyCmdBtn = nullptr;
+    QPushButton *m_copyCmdBtn = nullptr;
+    QPushButton *m_importBtn = nullptr;
+    QPushButton *m_exportBtn = nullptr;
     QLabel *m_versionLabel = nullptr;
-    QPlainTextEdit *m_logsView;
+    QPlainTextEdit *m_logsView = nullptr;
 
-    EngineWorker *m_worker;
+    QPointer<EngineWorker> m_worker;
     bool m_enabled = false;
+    bool m_autoTestRunning = false;
+    bool m_proMode = false;
+    bool m_tgRunning = false;
     bool m_hasLogs = false;
+    bool m_hasQuickSetupBanner = false;
+    bool m_quickBannerSuccess = false;
+    QString m_quickBannerName;
+    QString m_currentModeName;
 };
 
 #endif // DASHBOARDPAGE_H

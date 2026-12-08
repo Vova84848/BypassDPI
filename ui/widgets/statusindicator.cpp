@@ -3,17 +3,17 @@
 #include <QRadialGradient>
 
 StatusIndicator::StatusIndicator(QWidget *parent, int diameter)
-    : QWidget(parent), m_color(QColor("#FF3B30")), m_diameter(diameter)
+    : QWidget(parent), m_color(QColor("#475569")), m_diameter(diameter)
 {
     setFixedSize(m_diameter, m_diameter);
 
     m_colorAnim = new QPropertyAnimation(this, "color", this);
-    m_colorAnim->setDuration(350);
+    m_colorAnim->setDuration(300);
 
     m_pulseAnim = new QPropertyAnimation(this, "glowOpacity", this);
-    m_pulseAnim->setDuration(1400);
+    m_pulseAnim->setDuration(2000);
     m_pulseAnim->setStartValue(1.0);
-    m_pulseAnim->setKeyValueAt(0.5, 0.8);
+    m_pulseAnim->setKeyValueAt(0.5, 0.55);
     m_pulseAnim->setEndValue(1.0);
     m_pulseAnim->setLoopCount(-1);
 
@@ -30,17 +30,14 @@ void StatusIndicator::setEnabled(bool enabled) {
     m_pulseAnim->stop();
 
     if (enabled) {
-        m_colorAnim->setKeyValues({
-            {0.0, QColor("#FF3B30")},
-            {0.5, QColor("#FFD400")},
-            {1.0, QColor("#39FF88")}
-        });
+        m_colorAnim->setStartValue(m_color);
+        m_colorAnim->setEndValue(QColor("#34D399"));
         m_colorAnim->start();
     } else {
         m_colorAnim->setStartValue(m_color);
-        m_colorAnim->setEndValue(QColor("#FF3B30"));
+        m_colorAnim->setEndValue(QColor("#475569"));
         m_colorAnim->start();
-        setGlowOpacity(1.0);
+        setGlowOpacity(0.4);
     }
 }
 

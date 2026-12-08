@@ -2,6 +2,7 @@
 #include "../i18n.h"
 #include "../worker.h"
 #include "../widgets/langtoggle.h"
+#include "engine.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QFrame>
@@ -12,8 +13,9 @@
 #include <QScrollArea>
 #include <QToolButton>
 #include <QSignalBlocker>
+#include <QSet>
 
-static const int kDefaultFakeTtl = 4;
+static const int kDefaultFakeTtl = 8;
 static const int kDefaultAutoTtlDelta = 2;
 static const int kDefaultSplitPos = 0;
 static const int kDefaultRepeats = 3;
@@ -21,28 +23,15 @@ static const int kDefaultFragmentCount = 16;
 static const int kDefaultFoolingMode = 0;
 static const int kDefaultQuicMode = 1;
 static const bool kDefaultAllDomains = false;
-static const bool kDefaultSyndataOnSyn = true;
+static const bool kDefaultSyndataOnSyn = false;
 
-static const QString kDefaultHostlist =
-    "youtube.com\nyoutu.be\ngooglevideo.com\nytimg.com\nggpht.com\n"
-    "googleapis.com\nyoutube-nocookie.com\ngoogleusercontent.com\n"
-    "gstatic.com\ngoogle.com\n"
-    "discord.com\ndiscord.gg\ndiscordapp.com\ndiscordapp.net\n"
-    "discordcdn.com\ndiscord.media\ndis.gd\ndiscord.co\ndiscord.dev\n"
-    "discord.design\ndiscord.gift\ndiscord.gifts\ndiscord.new\n"
-    "discord.store\ndiscordmerch.com\ndiscordstatus.com\n"
-    "discord-activities.com\ndiscordpartygames.com\ndiscord.app\n"
-    "watchanimeattheoffice.com\nsentry.io\n"
-    "steampowered.com\nsteamcommunity.com\nsteamstatic.com\n"
-    "rutracker.org\nrutracker-net.ru\n"
-    "cloudflare.com\ngithub.com\ngithubusercontent.com\n"
-    "twitch.tv\nttvnw.net\nvimeo.com";
+static QString defaultHostlistFromCore() {
+    return QString::fromUtf8(engine_get_default_hostlist());
+}
 
-static const QString kDefaultIpRanges =
-    "162.159.128.0/17\n"
-    "104.16.0.0/13\n"
-    "172.64.0.0/13\n"
-    "131.0.72.0/22";
+static QString defaultIpRangesFromCore() {
+    return QString::fromUtf8(engine_get_default_ip_ranges());
+}
 
 static const QString kScrollbarStyle =
     "QScrollBar:vertical { background:transparent; width:10px; margin:0; }"
@@ -67,7 +56,8 @@ SettingsPage::SettingsPage(QWidget *parent, EngineWorker *worker)
     pageLayout->addWidget(scrollArea);
 
     auto *scrollContent = new QWidget();
-    scrollContent->setStyleSheet("background: transparent;");
+    scrollContent->setObjectName("SettingsScrollContent");
+    scrollContent->setStyleSheet("#SettingsScrollContent { background: transparent; }");
     scrollArea->setWidget(scrollContent);
 
     auto *outer = new QVBoxLayout(scrollContent);
@@ -272,6 +262,7 @@ SettingsPage::SettingsPage(QWidget *parent, EngineWorker *worker)
     outer->addWidget(m_statusLabel);
 
     connect(this, &SettingsPage::requestApplySettings, m_worker, &EngineWorker::applySettings);
+    connect(this, &SettingsPage::requestSetPreset, m_worker, &EngineWorker::setStrategy);
     connect(&I18n::instance(), &I18n::languageChanged, this, &SettingsPage::retranslateUi);
 
     retranslateUi();
@@ -314,16 +305,51 @@ void SettingsPage::retranslateUi() {
     }
 
     m_allDomainsCheck->setText(L("Обходить все HTTPS-домены (игнорировать hostlist)", "Bypass all HTTPS domains (ignore hostlist)"));
-    m_syndataCheck->setText(L("Включить Syndata на стадии SYN для ipset (помогает для Discord / Cloudflare)",
-                              "Enable Syndata on SYN for ipset (helps with Discord / Cloudflare)"));
+    m_syndataCheck->setText(L("Включить Syndata на стадии SYN для ipset (НЕ включай на раздаче с телефона!)",
+                              "Enable Syndata on SYN for ipset (keep OFF on mobile hotspot / CGNAT!)"));
+
+    m_fakeTtlSpin->setToolTip(L(
+        "Время жизни фейкового пакета (хопы), если AutoTTL отключён или сервер не ответил SYN-ACK. Обычно 4–8.",
+        "TTL (hops) for fake packets when AutoTTL is disabled or SYN-ACK was not seen. Typically 4–8."
+    ));
+    m_autoTtlSpin->setToolTip(L(
+        "Автоматически вычисляет TTL = (хопы до сервера − дельта). Значение 2 подходит большинству провайдеров; 0 — отключить.",
+        "Automatically sets TTL = (hops to server − delta). 2 works for most ISPs; 0 disables AutoTTL."
+    ));
+    m_splitPosSpin->setToolTip(L(
+        "Позиция разреза TLS ClientHello в байтах. 0 = автоматически резать ровно по середине имени сайта (midsld).",
+        "Byte offset to split TLS ClientHello. 0 = automatically split in the middle of the domain name (midsld)."
+    ));
+    m_repeatsSpin->setToolTip(L(
+        "Сколько копий фейкового пакета отправлять перед реальным (обычно 2–4).",
+        "How many copies of the fake packet to send before the real one (typically 2–4)."
+    ));
+    m_fragmentCountSpin->setToolTip(L(
+        "Количество фрагментов для Multisplit / Multidisorder (обычно 8–16).",
+        "Number of TCP fragments for Multisplit / Multidisorder (typically 8–16)."
+    ));
+    m_foolingCombo->setToolTip(L(
+        "Как сделать так, чтобы фейковый пакет обманул ТСПУ, но был отброшен конечным сервером (BadSeq / BadSum / DataNoAck).",
+        "How fake packets trick DPI while being safely dropped by the destination server (BadSeq / BadSum / DataNoAck)."
+    ));
+    m_quicCombo->setToolTip(L(
+        "Блокировка QUIC (HTTP/3) заставляет браузер перейти на обычный TCP+TLS, где обход работает стабильнее всего.",
+        "Blocking QUIC (HTTP/3) forces browsers to fall back to TCP+TLS where DPI bypass is most reliable."
+    ));
+    m_allDomainsCheck->setToolTip(L(
+        "Применяет TLS-обход ко всем сайтам без проверки hostlist. Безопасно: Syndata всё равно работает только для ipset.",
+        "Applies TLS bypass to all HTTPS domains without checking hostlist. Safe: Syndata still only targets ipset."
+    ));
+    m_syndataCheck->setToolTip(L(
+        "Шлёт фейковые данные в TCP SYN для IP из ipset (Cloudflare/Discord). Помогает на жёстком ТСПУ, но может ломать соединения через раздачу с телефона.",
+        "Sends fake payload on TCP SYN for ipset CIDRs (Cloudflare/Discord). Helps on strict DPI, but may break connections on mobile hotspot / CGNAT."
+    ));
 
     m_paramsHint->setText(L(
-        "AutoTTL автоматически измеряет дистанцию до сервера по входящему SYN-ACK. "
-        "Опция «Обходить все HTTPS-домены» полезна для Discord Desktop и программ на "
-        "Electron, если какой-то служебный домен не попал в hostlist.",
-        "AutoTTL measures hop distance from incoming SYN-ACK packets automatically. "
-        "«Bypass all HTTPS domains» helps with Discord Desktop and Electron apps "
-        "when auxiliary subdomains are missing from hostlist."
+        "Совет: на раздаче с телефона держи Syndata выключенной — NAT телефона часто блокирует SYN с данными. "
+        "Опция «Обходить все HTTPS-домены» безопасна и помогает, если у Discord/приложений есть домены вне hostlist.",
+        "Tip: keep Syndata disabled on mobile hotspot tethering — phone NAT / CGNAT often drops SYN+data. "
+        "«Bypass all HTTPS domains» is safe and helps when Discord or apps use domains outside hostlist."
     ));
 
     if (m_hostlistCardTitle) m_hostlistCardTitle->setText(L("ЦЕЛЕВЫЕ ДОМЕНЫ (HOSTLIST)", "TARGET DOMAINS (HOSTLIST)"));
@@ -375,8 +401,20 @@ void SettingsPage::reloadFromQSettings() {
     loadFromQSettings();
 }
 
-void SettingsPage::loadFromQSettings() {
+void SettingsPage::syncControlsFromQSettings() {
     QSettings settings("BypassDPI", "BypassDPI");
+
+    QSignalBlocker b1(m_fakeTtlSpin);
+    QSignalBlocker b2(m_autoTtlSpin);
+    QSignalBlocker b3(m_splitPosSpin);
+    QSignalBlocker b4(m_repeatsSpin);
+    QSignalBlocker b5(m_fragmentCountSpin);
+    QSignalBlocker b6(m_foolingCombo);
+    QSignalBlocker b7(m_quicCombo);
+    QSignalBlocker b8(m_allDomainsCheck);
+    QSignalBlocker b9(m_syndataCheck);
+    QSignalBlocker b10(m_hostlistEdit);
+    QSignalBlocker b11(m_ipRangesEdit);
 
     m_fakeTtlSpin->setValue(settings.value("fakeTtl", kDefaultFakeTtl).toInt());
     m_autoTtlSpin->setValue(settings.value("autoTtlDelta", kDefaultAutoTtlDelta).toInt());
@@ -387,8 +425,36 @@ void SettingsPage::loadFromQSettings() {
     m_quicCombo->setCurrentIndex(qBound(0, settings.value("quicMode", kDefaultQuicMode).toInt(), 2));
     m_allDomainsCheck->setChecked(settings.value("allDomains", kDefaultAllDomains).toBool());
     m_syndataCheck->setChecked(settings.value("syndataOnSyn", kDefaultSyndataOnSyn).toBool());
-    m_hostlistEdit->setPlainText(settings.value("hostlist", kDefaultHostlist).toString());
-    m_ipRangesEdit->setPlainText(settings.value("ipRanges", kDefaultIpRanges).toString());
+    QString savedHostlist = settings.value("hostlist", defaultHostlistFromCore()).toString();
+    /* Авто-миграция: добавляем новые стандартные домены из ядра в сохранённый hostlist, не удаляя пользовательские */
+    if (settings.value("hostlistSchemaVersion", 0).toInt() < 3) {
+        QSet<QString> existing;
+        for (const QString &line : savedHostlist.split('\n', Qt::SkipEmptyParts)) {
+            existing.insert(line.trimmed().toLower());
+        }
+        QStringList toAppend;
+        for (const QString &d : defaultHostlistFromCore().split('\n', Qt::SkipEmptyParts)) {
+            const QString clean = d.trimmed().toLower();
+            if (!clean.isEmpty() && !existing.contains(clean)) {
+                existing.insert(clean);
+                toAppend << clean;
+            }
+        }
+        if (!toAppend.isEmpty()) {
+            if (!savedHostlist.isEmpty() && !savedHostlist.endsWith('\n')) {
+                savedHostlist.append('\n');
+            }
+            savedHostlist.append(toAppend.join('\n'));
+            settings.setValue("hostlist", savedHostlist);
+        }
+        settings.setValue("hostlistSchemaVersion", 3);
+    }
+    m_hostlistEdit->setPlainText(savedHostlist);
+    m_ipRangesEdit->setPlainText(settings.value("ipRanges", defaultIpRangesFromCore()).toString());
+}
+
+void SettingsPage::loadFromQSettings() {
+    syncControlsFromQSettings();
 
     emit requestApplySettings(m_fakeTtlSpin->value(), m_repeatsSpin->value(),
                               m_fragmentCountSpin->value(),
@@ -427,8 +493,8 @@ void SettingsPage::applyDefaults() {
     m_quicCombo->setCurrentIndex(kDefaultQuicMode);
     m_allDomainsCheck->setChecked(kDefaultAllDomains);
     m_syndataCheck->setChecked(kDefaultSyndataOnSyn);
-    m_hostlistEdit->setPlainText(kDefaultHostlist);
-    m_ipRangesEdit->setPlainText(kDefaultIpRanges);
+    m_hostlistEdit->setPlainText(defaultHostlistFromCore());
+    m_ipRangesEdit->setPlainText(defaultIpRangesFromCore());
 }
 
 void SettingsPage::onSaveClicked() {
@@ -458,6 +524,12 @@ void SettingsPage::onResetClicked() {
 
     applyDefaults();
     saveToQSettings();
+    {
+        QSettings settings("BypassDPI", "BypassDPI");
+        settings.setValue("activePreset", 8);
+        settings.setValue("customCmdline", "");
+    }
+    emit requestSetPreset(8);
     emit requestApplySettings(m_fakeTtlSpin->value(), m_repeatsSpin->value(),
                               m_fragmentCountSpin->value(),
                               m_foolingCombo->currentIndex(),

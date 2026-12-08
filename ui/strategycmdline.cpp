@@ -1,9 +1,11 @@
 #include "strategycmdline.h"
+#include "i18n.h"
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QStringList>
 
 QList<PresetDefinition> StrategyCmdline::presets() {
@@ -11,37 +13,32 @@ QList<PresetDefinition> StrategyCmdline::presets() {
         { 0, "Split (midsld)",
           "--dpi-desync=split --dpi-desync-split-pos=midsld --quic=block" },
         { 1, "Fake + Split (AutoTTL)",
-          "--dpi-desync=fake,split --dpi-desync-split-pos=1 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=4 --dpi-desync-fooling=badseq --dpi-desync-repeats=2 --quic=block" },
+          "--dpi-desync=fake,split --dpi-desync-split-pos=1 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq --dpi-desync-repeats=2 --quic=block" },
         { 2, "Disorder (midsld)",
           "--dpi-desync=disorder --dpi-desync-split-pos=midsld --quic=block" },
         { 3, "Multisplit (16 frags)",
           "--dpi-desync=multisplit --dpi-desync-fragments=16 --quic=block" },
         { 4, "Fake (AutoTTL + BadSum)",
-          "--dpi-desync=fake --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=4 --dpi-desync-fooling=badseq,badsum --dpi-desync-repeats=3 --quic=block" },
+          "--dpi-desync=fake --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq,badsum --dpi-desync-repeats=3 --quic=block" },
         { 5, "Syndata (ipset)",
-          "--dpi-desync=syndata --dpi-desync-ttl=6 --dpi-desync-fooling=badsum --dpi-desync-repeats=2 --quic=block" },
+          "--dpi-desync=syndata --dpi-desync-ttl=8 --dpi-desync-fooling=badsum --dpi-desync-repeats=2 --quic=block" },
         { 6, "Fake + Disorder (AutoTTL + BadSum)",
-          "--dpi-desync=fake,disorder --dpi-desync-split-pos=midsld --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=4 --dpi-desync-fooling=badseq,badsum --dpi-desync-repeats=3 --quic=block" },
+          "--dpi-desync=fake,disorder --dpi-desync-split-pos=midsld --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq,badsum --dpi-desync-repeats=3 --quic=block" },
         { 7, "Fake + Multisplit (AutoTTL + BadSum)",
-          "--dpi-desync=fake,multisplit --dpi-desync-fragments=16 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=4 --dpi-desync-fooling=badseq,badsum --dpi-desync-repeats=3 --quic=block" },
-        { 8, "Fake + Multidisorder + Syndata (Discord/YT)",
-          "--dpi-desync=fake,multidisorder --dpi-desync-fragments=16 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=4 --dpi-desync-fooling=badseq,badsum --dpi-desync-repeats=3 --syndata --quic=block" },
+          "--dpi-desync=fake,multisplit --dpi-desync-fragments=16 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq,badsum --dpi-desync-repeats=3 --quic=block" },
+        { 8, "Universal (YouTube / Discord / Mobile)",
+          "--dpi-desync=fake,multidisorder --dpi-desync-fragments=16 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq,badsum --dpi-desync-repeats=3 --quic=block" },
+        { 9, "Hard ISP — Multidisorder + Syndata",
+          "--dpi-desync=fake,multidisorder --dpi-desync-fragments=16 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq --dpi-desync-repeats=3 --syndata --quic=block" },
     };
 }
 
 strategy_t StrategyCmdline::presetStrategy(int presetIndex) {
-    switch (presetIndex) {
-        case 0: return strategy_preset_split();
-        case 1: return strategy_preset_fake_split();
-        case 2: return strategy_preset_disorder();
-        case 3: return strategy_preset_multisplit();
-        case 4: return strategy_preset_fake();
-        case 5: return strategy_preset_syndata();
-        case 6: return strategy_preset_fake_disorder();
-        case 7: return strategy_preset_fake_multisplit();
-        case 8: return strategy_preset_fake_multidisorder();
-        default: return strategy_preset_fake_multidisorder();
+    strategy_t parsed{};
+    if (parse(presetCmdline(presetIndex), &parsed, nullptr)) {
+        return parsed;
     }
+    return strategy_preset_fake_multidisorder();
 }
 
 QString StrategyCmdline::presetCmdline(int presetIndex) {
@@ -89,12 +86,12 @@ bool StrategyCmdline::parse(const QString &cmdline, strategy_t *outStrategy, QSt
 
     const QString trimmed = cmdline.trimmed();
     if (trimmed.isEmpty()) {
-        if (outError) *outError = "Пустая строка параметров.";
+        if (outError) *outError = L("Пустая строка параметров.", "Empty command line.");
         return false;
     }
 
     strategy_t s = strategy_preset_split();
-    s.fake_ttl = 4;
+    s.fake_ttl = 8;
     s.repeats = 2;
     s.fragment_count = 16;
     s.split_pos = 0;
@@ -138,10 +135,16 @@ bool StrategyCmdline::parse(const QString &cmdline, strategy_t *outStrategy, QSt
         val = val.trimmed();
 
         if (key == "--dpi-desync") {
-            hasDesync = true;
             const QStringList parts = val.toLower().split(',', Qt::SkipEmptyParts);
+            if (parts.isEmpty()) {
+                if (outError) *outError = L("Не указан метод в --dpi-desync.", "Missing method in --dpi-desync.");
+                return false;
+            }
+            hasDesync = true;
             for (const QString &p : parts) {
-                if (p == "fake" || p == "fakedsplit") hasFake = true;
+                if (p == "fake") hasFake = true;
+                else if (p == "fakedsplit") { hasFake = true; hasSplit = true; }
+                else if (p == "fakeddisorder") { hasFake = true; hasDisorder = true; }
                 else if (p == "split" || p == "split2") hasSplit = true;
                 else if (p == "disorder" || p == "disorder2") hasDisorder = true;
                 else if (p == "multisplit") { hasSplit = true; hasMulti = true; }
@@ -150,7 +153,7 @@ bool StrategyCmdline::parse(const QString &cmdline, strategy_t *outStrategy, QSt
                 else if (p == "none") {
                     s.method = DESYNC_NONE;
                 } else {
-                    if (outError) *outError = QString("Неизвестный метод desync: %1").arg(p);
+                    if (outError) *outError = L("Неизвестный метод desync: %1", "Unknown desync method: %1").arg(p);
                     return false;
                 }
             }
@@ -164,7 +167,11 @@ bool StrategyCmdline::parse(const QString &cmdline, strategy_t *outStrategy, QSt
             if (!val.isEmpty()) {
                 bool ok = false;
                 int pos = val.toInt(&ok);
-                if (ok && pos >= 0) s.split_pos = static_cast<uint32_t>(pos);
+                if (!ok || pos < 0) {
+                    if (outError) *outError = L("Некорректная позиция split: %1", "Invalid split position: %1").arg(val);
+                    return false;
+                }
+                s.split_pos = static_cast<uint32_t>(pos);
             }
         } else if (key == "-d" || key == "--disorder") {
             hasDesync = true;
@@ -172,7 +179,11 @@ bool StrategyCmdline::parse(const QString &cmdline, strategy_t *outStrategy, QSt
             if (!val.isEmpty()) {
                 bool ok = false;
                 int pos = val.toInt(&ok);
-                if (ok && pos >= 0) s.split_pos = static_cast<uint32_t>(pos);
+                if (!ok || pos < 0) {
+                    if (outError) *outError = L("Некорректная позиция disorder: %1", "Invalid disorder position: %1").arg(val);
+                    return false;
+                }
+                s.split_pos = static_cast<uint32_t>(pos);
             }
         } else if (key == "-f" || key == "--fake") {
             hasDesync = true;
@@ -181,7 +192,7 @@ bool StrategyCmdline::parse(const QString &cmdline, strategy_t *outStrategy, QSt
             bool ok = false;
             int ttl = val.toInt(&ok);
             if (!ok || ttl < 0 || ttl > 255) {
-                if (outError) *outError = QString("Некорректный TTL: %1").arg(val);
+                if (outError) *outError = L("Некорректный TTL: %1", "Invalid TTL: %1").arg(val);
                 return false;
             }
             s.fake_ttl = static_cast<uint8_t>(ttl);
@@ -192,25 +203,45 @@ bool StrategyCmdline::parse(const QString &cmdline, strategy_t *outStrategy, QSt
                 static const QRegularExpression re(QStringLiteral(R"(^-?(\d+)(?:[:,](\d+)-(\d+))?$)"));
                 auto m = re.match(val);
                 if (!m.hasMatch()) {
-                    if (outError) *outError = QString("Некорректный autottl: %1 (пример: 2:3-20)").arg(val);
+                    if (outError) *outError = L("Некорректный autottl: %1 (пример: 2:3-20)",
+                                                "Invalid autottl: %1 (example: 2:3-20)").arg(val);
                     return false;
                 }
-                s.autottl_delta = static_cast<uint8_t>(qBound(1, m.captured(1).toInt(), 30));
+                bool okDelta = false;
+                int delta = m.captured(1).toInt(&okDelta);
+                if (!okDelta || delta < 1 || delta > 30) {
+                    if (outError) *outError = L("Некорректный шаг autottl (1..30): %1",
+                                                "Invalid autottl delta (1..30): %1").arg(val);
+                    return false;
+                }
+                s.autottl_delta = static_cast<uint8_t>(delta);
                 if (!m.captured(2).isEmpty()) {
-                    s.autottl_min = static_cast<uint8_t>(qBound(1, m.captured(2).toInt(), 255));
-                    s.autottl_max = static_cast<uint8_t>(qBound(static_cast<int>(s.autottl_min), m.captured(3).toInt(), 255));
+                    bool okMin = false, okMax = false;
+                    int minV = m.captured(2).toInt(&okMin);
+                    int maxV = m.captured(3).toInt(&okMax);
+                    if (!okMin || !okMax || minV < 1 || minV > 255 || maxV < minV || maxV > 255) {
+                        if (outError) *outError = L("Некорректный диапазон autottl (min<=max, 1..255): %1",
+                                                    "Invalid autottl range (min<=max, 1..255): %1").arg(val);
+                        return false;
+                    }
+                    s.autottl_min = static_cast<uint8_t>(minV);
+                    s.autottl_max = static_cast<uint8_t>(maxV);
                 }
             }
         } else if (key == "--dpi-desync-fooling") {
             int flags = FOOL_NONE;
             const QStringList parts = val.toLower().split(',', Qt::SkipEmptyParts);
+            if (parts.isEmpty()) {
+                if (outError) *outError = L("Пустое значение --dpi-desync-fooling.", "Empty --dpi-desync-fooling value.");
+                return false;
+            }
             for (const QString &f : parts) {
                 if (f == "badseq") flags |= FOOL_BADSEQ;
                 else if (f == "badsum") flags |= FOOL_BADSUM;
                 else if (f == "datanoack") flags |= FOOL_DATANOACK;
                 else if (f == "none") flags = FOOL_NONE;
                 else {
-                    if (outError) *outError = QString("Неизвестный fooling: %1").arg(f);
+                    if (outError) *outError = L("Неизвестный fooling: %1", "Unknown fooling: %1").arg(f);
                     return false;
                 }
             }
@@ -223,7 +254,7 @@ bool StrategyCmdline::parse(const QString &cmdline, strategy_t *outStrategy, QSt
                 bool ok = false;
                 int pos = val.toInt(&ok);
                 if (!ok || pos < 0) {
-                    if (outError) *outError = QString("Некорректный split-pos: %1").arg(val);
+                    if (outError) *outError = L("Некорректный split-pos: %1", "Invalid split-pos: %1").arg(val);
                     return false;
                 }
                 s.split_pos = static_cast<uint32_t>(pos);
@@ -232,7 +263,7 @@ bool StrategyCmdline::parse(const QString &cmdline, strategy_t *outStrategy, QSt
             bool ok = false;
             int reps = val.toInt(&ok);
             if (!ok || reps < 1 || reps > 20) {
-                if (outError) *outError = QString("Некорректный repeats (1..20): %1").arg(val);
+                if (outError) *outError = L("Некорректный repeats (1..20): %1", "Invalid repeats (1..20): %1").arg(val);
                 return false;
             }
             s.repeats = static_cast<uint8_t>(reps);
@@ -240,7 +271,7 @@ bool StrategyCmdline::parse(const QString &cmdline, strategy_t *outStrategy, QSt
             bool ok = false;
             int frags = val.toInt(&ok);
             if (!ok || frags < 2 || frags > 64) {
-                if (outError) *outError = QString("Некорректный fragments (2..64): %1").arg(val);
+                if (outError) *outError = L("Некорректный fragments (2..64): %1", "Invalid fragments (2..64): %1").arg(val);
                 return false;
             }
             s.fragment_count = static_cast<uint8_t>(frags);
@@ -250,14 +281,18 @@ bool StrategyCmdline::parse(const QString &cmdline, strategy_t *outStrategy, QSt
             else if (qv == "block" || qv == "drop") s.quic_mode = QUIC_BLOCK;
             else if (qv == "pass" || qv == "off") s.quic_mode = QUIC_PASS;
             else {
-                if (outError) *outError = QString("Некорректный --quic: %1").arg(val);
+                if (outError) *outError = L("Некорректный --quic: %1", "Invalid --quic: %1").arg(val);
                 return false;
             }
+        } else {
+            if (outError) *outError = L("Неизвестный параметр: %1", "Unknown option: %1").arg(tok);
+            return false;
         }
     }
 
     if (!hasDesync) {
-        if (outError) *outError = "Укажи хотя бы --dpi-desync=... (или --split / --disorder / --fake).";
+        if (outError) *outError = L("Укажи хотя бы --dpi-desync=... (или --split / --disorder / --fake).",
+                                    "Specify at least --dpi-desync=... (or --split / --disorder / --fake).");
         return false;
     }
 
@@ -270,7 +305,7 @@ bool StrategyCmdline::parse(const QString &cmdline, strategy_t *outStrategy, QSt
     } else if (hasFake && hasSplit) {
         s.method = DESYNC_FAKE_SPLIT;
     } else if (hasMulti && hasDisorder) {
-        s.method = DESYNC_FAKE_MULTIDISORDER;
+        s.method = DESYNC_MULTIDISORDER;
     } else if (hasMulti) {
         s.method = DESYNC_MULTISPLIT;
     } else if (hasDisorder) {
@@ -298,6 +333,7 @@ QString StrategyCmdline::format(const strategy_t &s) {
         case DESYNC_FAKE:               methodStr = "fake"; break;
         case DESYNC_FAKE_SPLIT:         methodStr = "fake,split"; break;
         case DESYNC_MULTISPLIT:         methodStr = "multisplit"; break;
+        case DESYNC_MULTIDISORDER:      methodStr = "multidisorder"; break;
         case DESYNC_SYNDATA:            methodStr = "syndata"; break;
         case DESYNC_FAKE_DISORDER:      methodStr = "fake,disorder"; break;
         case DESYNC_FAKE_MULTISPLIT:    methodStr = "fake,multisplit"; break;
@@ -312,8 +348,8 @@ QString StrategyCmdline::format(const strategy_t &s) {
                   : QString("--dpi-desync-split-pos=%1").arg(s.split_pos));
     }
 
-    if (s.method == DESYNC_MULTISPLIT || s.method == DESYNC_FAKE_MULTISPLIT ||
-        s.method == DESYNC_FAKE_MULTIDISORDER) {
+    if (s.method == DESYNC_MULTISPLIT || s.method == DESYNC_MULTIDISORDER ||
+        s.method == DESYNC_FAKE_MULTISPLIT || s.method == DESYNC_FAKE_MULTIDISORDER) {
         parts << QString("--dpi-desync-fragments=%1").arg(qBound(2, static_cast<int>(s.fragment_count), 64));
     }
 
@@ -354,7 +390,7 @@ QString StrategyCmdline::format(const strategy_t &s) {
 }
 
 bool StrategyCmdline::saveProfileFile(const QString &filePath, const ProfileDocument &doc, QString *outError) {
-    QFile file(filePath);
+    QSaveFile file(filePath);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         if (outError) *outError = file.errorString();
         return false;
@@ -363,30 +399,49 @@ bool StrategyCmdline::saveProfileFile(const QString &filePath, const ProfileDocu
     if (filePath.endsWith(".txt", Qt::CaseInsensitive)) {
         file.write(doc.cmdline.toUtf8());
         file.write("\n");
+        if (!file.commit()) {
+            if (outError) *outError = file.errorString();
+            return false;
+        }
         return true;
     }
 
     QJsonObject obj;
     obj["name"] = doc.name.isEmpty() ? QFileInfo(filePath).baseName() : doc.name;
-    obj["version"] = "2.0.0";
+    obj["version"] = "2.1.0";
     obj["cmdline"] = doc.cmdline;
     obj["hostlist"] = doc.hostlist;
     obj["ipRanges"] = doc.ipRanges;
 
     file.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
+    if (!file.commit()) {
+        if (outError) *outError = file.errorString();
+        return false;
+    }
     return true;
 }
 
 bool StrategyCmdline::loadProfileFile(const QString &filePath, ProfileDocument *outDoc, QString *outError) {
     if (!outDoc) return false;
 
+    static constexpr qint64 kMaxProfileFileBytes = 1024 * 1024; /* 1 MiB safety cap */
     QFile file(filePath);
     if (!file.open(QIODevice::ReadOnly)) {
         if (outError) *outError = file.errorString();
         return false;
     }
+    if (file.size() > kMaxProfileFileBytes) {
+        if (outError) *outError = L("Файл профиля превышает допустимый размер (1 МБ).",
+                                    "Profile file exceeds maximum allowed size (1 MB).");
+        return false;
+    }
 
-    const QByteArray raw = file.readAll();
+    const QByteArray raw = file.read(kMaxProfileFileBytes + 1);
+    if (raw.size() > kMaxProfileFileBytes) {
+        if (outError) *outError = L("Файл профиля превышает допустимый размер (1 МБ).",
+                                    "Profile file exceeds maximum allowed size (1 MB).");
+        return false;
+    }
     const QString text = QString::fromUtf8(raw).trimmed();
 
     QJsonParseError jsonErr;
@@ -399,7 +454,8 @@ bool StrategyCmdline::loadProfileFile(const QString &filePath, ProfileDocument *
         outDoc->ipRanges = obj.value("ipRanges").toString();
 
         if (outDoc->cmdline.isEmpty()) {
-            if (outError) *outError = "В JSON-профиле нет поля \"cmdline\".";
+            if (outError) *outError = L("В JSON-профиле нет поля \"cmdline\".",
+                                        "JSON profile is missing the \"cmdline\" field.");
             return false;
         }
         strategy_t check;

@@ -8,6 +8,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QLabel>
+#include <QPointer>
 
 class EngineWorker;
 class LangToggle;
@@ -20,6 +21,7 @@ public:
 
 public slots:
     void reloadFromQSettings();
+    void syncControlsFromQSettings();
 
 signals:
     void requestApplySettings(int fakeTtl, int repeats, int fragmentCount,
@@ -27,6 +29,7 @@ signals:
                               int autoTtlDelta, int splitPos,
                               bool allDomains, bool syndataOnSyn,
                               QString hostlist, QString ipRanges);
+    void requestSetPreset(int presetIndex);
 
 private slots:
     void onSaveClicked();
@@ -75,7 +78,7 @@ private:
     QPushButton *m_resetBtn = nullptr;
     QLabel *m_statusLabel;
 
-    EngineWorker *m_worker;
+    QPointer<EngineWorker> m_worker;
 };
 
 #endif // SETTINGSPAGE_H

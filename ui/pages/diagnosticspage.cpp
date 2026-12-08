@@ -7,6 +7,8 @@
 #include <QGraphicsDropShadowEffect>
 #include <QPushButton>
 #include <QMetaObject>
+#include <QFile>
+#include <QTextStream>
 
 Q_DECLARE_METATYPE(DiagnosticsSnapshot)
 
@@ -24,6 +26,7 @@ DiagnosticsPage::DiagnosticsPage(QWidget *parent) : QWidget(parent) {
     checksLayout->addWidget(buildCheckRow(&m_adminName, &m_adminStatus, &m_adminDetail));
     checksLayout->addWidget(buildCheckRow(&m_windivertName, &m_windivertStatus, &m_windivertDetail));
     checksLayout->addWidget(buildCheckRow(&m_dnsName, &m_dnsStatus, &m_dnsDetail));
+    checksLayout->addWidget(buildCheckRow(&m_hostsName, &m_hostsStatus, &m_hostsDetail));
     checksLayout->addStretch();
 
     outer->addWidget(buildCard("DIAGNOSTICS", checksContent, &m_cardTitle), 1);
@@ -42,11 +45,8 @@ DiagnosticsPage::DiagnosticsPage(QWidget *parent) : QWidget(parent) {
 }
 
 DiagnosticsPage::~DiagnosticsPage() {
-    if (m_workerThread) {
-        m_workerThread->wait();
-        delete m_workerThread;
-        m_workerThread = nullptr;
-    }
+    /* Не блокируем GUI-поток на 10–40с во время DNS-таймаутов: поток сам завершится и освободит себя */
+    m_alive->store(false);
 }
 
 void DiagnosticsPage::retranslateUi() {
@@ -54,6 +54,7 @@ void DiagnosticsPage::retranslateUi() {
     if (m_adminName) m_adminName->setText(L("Права администратора", "Administrator Rights"));
     if (m_windivertName) m_windivertName->setText(L("Драйвер WinDivert", "WinDivert Driver"));
     if (m_dnsName) m_dnsName->setText(L("Системный DNS (Discord Desktop / YouTube)", "System DNS (Discord Desktop / YouTube)"));
+    if (m_hostsName) m_hostsName->setText(L("Файл hosts (конфликты YouTube / Discord)", "Windows hosts file (YouTube / Discord conflicts)"));
     if (m_rerunBtn) m_rerunBtn->setText(L("Повторить проверку", "Re-run Diagnostics"));
     renderSnapshot();
 }
@@ -119,12 +120,6 @@ QWidget* DiagnosticsPage::buildCard(const QString &title, QWidget *content, QLab
 void DiagnosticsPage::runChecks() {
     if (m_checking) return;
 
-    if (m_workerThread) {
-        m_workerThread->wait();
-        delete m_workerThread;
-        m_workerThread = nullptr;
-    }
-
     m_checking = true;
     m_rerunBtn->setEnabled(false);
 
@@ -136,8 +131,20 @@ void DiagnosticsPage::runChecks() {
     m_dnsStatus->setText(checkingText);
     m_dnsStatus->setStyleSheet("color:#8992A3; font-size:13px; font-weight:700;");
     m_dnsDetail->setText(L("Выполняется проверка системного DNS...", "Checking system DNS..."));
+    if (m_hostsStatus) {
+        m_hostsStatus->setText(checkingText);
+        m_hostsStatus->setStyleSheet("color:#8992A3; font-size:13px; font-weight:700;");
+    }
+    if (m_hostsDetail) {
+        m_hostsDetail->setText(L("Проверка C:\\Windows\\System32\\drivers\\etc\\hosts...", "Checking Windows hosts file..."));
+    }
 
-    m_workerThread = QThread::create([this]() {
+    QPointer<DiagnosticsPage> self(this);
+    auto alive = m_alive;
+
+    QThread *thread = QThread::create([self, alive]() {
+        if (!alive->load()) return;
+
         DiagnosticsSnapshot snap;
         snap.hasData = true;
 
@@ -147,13 +154,23 @@ void DiagnosticsPage::runChecks() {
         snap.windivertOk = result.windivert_ok;
         snap.windivertErrorCode = result.windivert_error_code;
 
-        const char *hosts[] = { "discord.com", "gateway.discord.gg", "updates.discord.com", "youtube.com" };
+        const char *hosts[] = { "discord.com", "gateway.discord.gg", "updates.discord.com", "www.youtube.com" };
         QStringList lines;
         for (const char *h : hosts) {
+            if (!alive->load()) return;
             char ip[64] = {0};
             if (engine_resolve_host_ipv4(h, ip, sizeof(ip))) {
                 QString ipStr = QString::fromLatin1(ip);
-                bool fakeLocal = (ipStr == "127.0.0.1" || ipStr == "0.0.0.0" || ipStr.startsWith("10."));
+                bool fakeLocal = (ipStr == "0.0.0.0" || ipStr.startsWith("127.") ||
+                                  ipStr.startsWith("10.") || ipStr.startsWith("192.168.") ||
+                                  ipStr.startsWith("198.18.") || ipStr.startsWith("198.19."));
+                if (!fakeLocal && ipStr.startsWith("172.")) {
+                    const QStringList octs = ipStr.split('.');
+                    if (octs.size() == 4) {
+                        int second = octs[1].toInt();
+                        if (second >= 16 && second <= 31) fakeLocal = true;
+                    }
+                }
                 if (fakeLocal) snap.dnsSuspicious = true;
                 lines << QString("%1 -> %2").arg(h, ipStr);
             } else {
@@ -163,11 +180,43 @@ void DiagnosticsPage::runChecks() {
         }
         snap.dnsSummary = lines.join("  |  ");
 
-        QMetaObject::invokeMethod(this, [this, snap]() {
-            onChecksFinished(snap);
-        }, Qt::QueuedConnection);
+        /* Проверка C:\Windows\System32\drivers\etc\hosts на старые конфликтующие записи */
+        QFile hostsFile("C:/Windows/System32/drivers/etc/hosts");
+        if (hostsFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            static const QStringList watched = {
+                "youtube.com", "googlevideo.com", "ytimg.com", "discord.com", "discordapp.com"
+            };
+            QTextStream in(&hostsFile);
+            while (!in.atEnd()) {
+                QString line = in.readLine().trimmed();
+                if (line.isEmpty() || line.startsWith('#')) continue;
+                int hash = line.indexOf('#');
+                if (hash >= 0) line = line.left(hash).trimmed();
+                const QString lower = line.toLower();
+                for (const QString &w : watched) {
+                    if (lower.contains(w)) {
+                        snap.hostsSuspicious = true;
+                        if (snap.hostsConflicts.size() < 5) {
+                            snap.hostsConflicts << line;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (!alive->load()) return;
+        if (auto *target = self.data()) {
+            QMetaObject::invokeMethod(target, [self, snap]() {
+                if (self) {
+                    self->onChecksFinished(snap);
+                }
+            }, Qt::QueuedConnection);
+        }
     });
-    m_workerThread->start();
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    m_workerThread = thread;
+    thread->start();
 }
 
 void DiagnosticsPage::onChecksFinished(DiagnosticsSnapshot snapshot) {
@@ -230,12 +279,30 @@ void DiagnosticsPage::renderSnapshot() {
         m_dnsStatus->setStyleSheet("color:#FFD400; font-size:13px; font-weight:700;");
         m_dnsDetail->setText(
             m_snapshot.dnsSummary + "\n" + L(
-                "Системный DNS вернул ошибку или локальную заглушку! В браузере Discord Web работает "
-                "через встроенный DoH, а Discord Desktop использует системный DNS Windows. "
-                "Включи DNS поверх HTTPS (1.1.1.1 или 8.8.8.8) в параметрах сети Windows 11.",
-                "System DNS returned an error or sinkhole IP! Browser works via built-in DoH, "
-                "while Discord Desktop uses Windows system DNS. Enable DNS-over-HTTPS (1.1.1.1 / 8.8.8.8) in Windows."
+                "Системный DNS вернул ошибку или локальную заглушку! Включи DNS поверх HTTPS (1.1.1.1 или 8.8.8.8) "
+                "в браузере и параметрах сети Windows. При раздаче с телефона также попробуй отключить IPv6 в свойствах Wi-Fi.",
+                "System DNS returned an error or sinkhole IP! Enable DNS-over-HTTPS (1.1.1.1 / 8.8.8.8) in browser "
+                "and Windows network settings. On mobile hotspot, try disabling IPv6 on the Wi-Fi adapter as well."
             )
         );
+    }
+
+    if (m_hostsStatus && m_hostsDetail) {
+        if (!m_snapshot.hostsSuspicious) {
+            m_hostsStatus->setText("OK");
+            m_hostsStatus->setStyleSheet("color:#39FF88; font-size:13px; font-weight:700;");
+            m_hostsDetail->setText(L(
+                "Конфликтующих записей для YouTube / Discord в файле hosts не найдено.",
+                "No conflicting YouTube / Discord entries found in the Windows hosts file."
+            ));
+        } else {
+            m_hostsStatus->setText(L("ВНИМАНИЕ", "WARNING"));
+            m_hostsStatus->setStyleSheet("color:#FFD400; font-size:13px; font-weight:700;");
+            m_hostsDetail->setText(
+                L("Найдены записи в C:\\Windows\\System32\\drivers\\etc\\hosts, которые могут ломать YouTube/Discord:\n",
+                  "Found entries in C:\\Windows\\System32\\drivers\\etc\\hosts that may break YouTube/Discord:\n")
+                + m_snapshot.hostsConflicts.join("\n")
+            );
+        }
     }
 }

@@ -23,9 +23,11 @@ public slots:
     void runFullTest(QStringList hosts, QString savedHostlist);
 
 signals:
+    void baselineCompleted(int openCount, int totalCount, QStringList blockedHosts);
     void presetStarted(int rowIndex, QString presetName);
     void hostTested(int rowIndex, QString host, bool success, int latencyMs);
-    void presetFinished(int rowIndex, QString cmdline, double successRate, double avgLatencyMs);
+    void presetFinished(int rowIndex, QString cmdline, int passedCount, int totalCount,
+                        double avgLatencyMs, QStringList failedHosts);
     void testCompleted(bool cancelled);
     void testAborted(QString reason);
 

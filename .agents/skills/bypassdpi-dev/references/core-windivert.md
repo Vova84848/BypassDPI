@@ -7,20 +7,20 @@
 ### Глобальное состояние и блокировки
 - `static volatile LONG g_running` — флаг активности (чтение через `InterlockedCompareExchange(&g_running, 0, 0)`, запись через `InterlockedExchange`).
 - `static SRWLOCK g_lock` защищает:
-  - `g_stats` (`packets_processed`, `packets_modified`, `bytes_processed`, `quic_packets_blocked`);
   - `g_hostlist_buf` / `g_hostlist_ptrs` / `g_hostlist_count`;
   - `g_ip_ranges` / `g_ip_range_count`;
   - `g_hop_cache` / `g_hop_cache_cursor`.
+- Счётчики трафика (`g_stat_packets_processed`, `g_stat_packets_modified`, `g_stat_bytes_processed`, `g_stat_quic_packets_blocked`) ведутся lock-free через `InterlockedIncrement64` / `InterlockedAdd64` / `InterlockedCompareExchange64`.
+- `static SRWLOCK g_lifecycle_lock` сериализует `engine_start()` и `engine_stop()`.
 - `static SRWLOCK g_divert_lock` защищает хэндл `g_divert` между `engine_thread_proc` (открытие/закрытие) и `engine_stop()` (вызов `WinDivertShutdown(divert, WINDIVERT_SHUTDOWN_BOTH)`).
 - `static SRWLOCK g_callback_lock` в `core/logger.c` защищает `g_callback`. Копируй указатель под shared-локом и вызывай `callback(...)` уже **после** `ReleaseSRWLockShared`.
 
 ### Правила безопасной работы с локами и памятью
 1. **Не вкладывай `g_divert_lock` и `g_lock` друг в друга** без необходимости — сейчас они независимы.
-2. **Не держи `g_lock` на время парсинга сети или `WinDivertSend`**. Снимай shared/exclusive lock сразу после чтения/обновления структуры.
+2. **Не держи `g_lock` на время парсинга сети, `WinDivertSend` или `LOG_*`**. Снимай shared/exclusive lock сразу после чтения/обновления структуры.
 3. **Осторожно с размером стека:** `CreateThread` на Windows по умолчанию резервирует 1 МБ стека. В `engine.c` `MAX_PACKET = 65535`:
-   - `send_split()` держит на стеке `buf1[MAX_PACKET]` + `buf2[MAX_PACKET]` (~128 КБ);
-   - `send_udp_fragmented()` + `build_udp_ip_fragments()` вместе держат `buf1` + `buf2` + `full_copy` (~192 КБ).
-   **Правило:** при написании новых функций сборки пакетов не плоди по 2–3 новых массива `[MAX_PACKET]` вглубь стека — передавай буфер параметром или переиспользуй один рабочий буфер.
+   - Все крупные буферы пакетов (`g_rx_packet`, `g_work_buf1..3`) вынесены в `static uint8_t ...[MAX_PACKET]` в секции `.data` и переиспользуются в единственном потоке `engine_thread_proc`.
+   **Правило:** при написании новых функций сборки пакетов не клади локальные массивы `[MAX_PACKET]` на стек — переиспользуй рабочие буферы.
 4. **Осторожно с `static`-буферами:** `static uint8_t packet[MAX_PACKET]` в `engine_thread_proc` допустим **только** потому, что `g_running` гарантирует один поток движка. Если когда-либо появится multi-thread recv, `static`-буфер и неблокируемые `g_tls_slots` / `g_quic_warning_logged` придётся переводить в per-thread контекст.
 
 ## 2. Конвейер пакетов WinDivert

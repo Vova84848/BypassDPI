@@ -8,6 +8,15 @@ description = "fast-anything Rust hot-path ports for BypassDPI 2.0"
 name = "bypassdpi_fast"
 crate-type = ["cdylib"]
 
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
+tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
+tokio-native-tls = "0.3"
+native-tls = "0.2"
+futures-util = "0.3"
+aes = "0.8"
+ctr = "0.9"
+
 [profile.release]
 opt-level = 3
 lto = "fat"

@@ -347,6 +347,7 @@ static void test_diagnostics_and_start_sync(void) {
 
 static void test_fast_bridge_loaded_and_env_toggle(void) {
     fast_bridge_ensure_init();
+#ifdef HAVE_FAST_ANYTHING
     TEST_ASSERT(fast_bridge_is_loaded() == 1);
     TEST_ASSERT(fast_bridge_is_active() == 1);
 
@@ -367,9 +368,22 @@ static void test_fast_bridge_loaded_and_env_toggle(void) {
     TEST_ASSERT(hostlist_contains("example.org") == 0);
 
     engine_set_hostlist("");
+#else
+    /* Fallback C11-only build (-DENABLE_FAST_ANYTHING=OFF): DLL must not be required */
+    TEST_ASSERT(fast_bridge_is_loaded() == 0);
+    TEST_ASSERT(fast_bridge_is_active() == 0);
+    engine_set_hostlist("discord.com\nyoutube.com\n");
+    TEST_ASSERT(hostlist_contains("gateway.discord.com") == 1);
+    TEST_ASSERT(hostlist_contains("example.org") == 0);
+    engine_set_hostlist("");
+#endif
 }
 
 static void test_fast_anything_parity_corpus(void) {
+#ifndef HAVE_FAST_ANYTHING
+    printf("(C11-only fallback, Rust parity skipped) ");
+    return;
+#else
     TEST_ASSERT(fast_bridge_is_loaded() == 1);
     int parity_checks = 0;
 
@@ -639,6 +653,328 @@ static void test_fast_anything_parity_corpus(void) {
     engine_set_hostlist("");
     engine_set_ip_ranges("");
     fast_bridge_set_enabled(1);
+#endif
+}
+
+static void test_discord_voice_udp_and_vpn_bypass(void) {
+    /* 1. Discord IP Discovery (74 bytes) & STUN Binding Request (20 bytes) */
+    uint8_t ip_disc[74];
+    memset(ip_disc, 0, sizeof(ip_disc));
+    ip_disc[0] = 0x00; ip_disc[1] = 0x01;
+    ip_disc[2] = 0x00; ip_disc[3] = 0x46;
+    TEST_ASSERT(is_discord_voice_or_stun(ip_disc, sizeof(ip_disc)) == 1);
+
+    uint8_t stun_req[20];
+    memset(stun_req, 0, sizeof(stun_req));
+    stun_req[0] = 0x00; stun_req[1] = 0x01;
+    stun_req[4] = 0x21; stun_req[5] = 0x12; stun_req[6] = 0xA4; stun_req[7] = 0x42;
+    TEST_ASSERT(is_discord_voice_or_stun(stun_req, sizeof(stun_req)) == 1);
+
+    uint8_t rtp_audio[64];
+    memset(rtp_audio, 0, sizeof(rtp_audio));
+    rtp_audio[0] = 0x80; rtp_audio[1] = 0x78;
+    TEST_ASSERT(is_discord_voice_or_stun(rtp_audio, sizeof(rtp_audio)) == 0);
+    TEST_ASSERT(is_discord_voice_or_stun(stun_req, 10) == 0);
+
+    /* 1b. Discord Go Live DTLS 1.2 ClientHello, STUN Indication, and 70B legacy IP Discovery */
+    uint8_t dtls_ch[128];
+    memset(dtls_ch, 0, sizeof(dtls_ch));
+    dtls_ch[0] = 0x16; dtls_ch[1] = 0xFE; dtls_ch[2] = 0xFD;
+    dtls_ch[3] = 0x00; dtls_ch[4] = 0x00; /* epoch 0 */
+    dtls_ch[13] = 0x01; /* ClientHello */
+    TEST_ASSERT(is_discord_voice_or_stun(dtls_ch, sizeof(dtls_ch)) == 1);
+    dtls_ch[0] = 0x17; /* DTLS AppData must NOT match */
+    TEST_ASSERT(is_discord_voice_or_stun(dtls_ch, sizeof(dtls_ch)) == 0);
+
+    uint8_t stun_ind[20];
+    memset(stun_ind, 0, sizeof(stun_ind));
+    stun_ind[0] = 0x00; stun_ind[1] = 0x11;
+    stun_ind[4] = 0x21; stun_ind[5] = 0x12; stun_ind[6] = 0xA4; stun_ind[7] = 0x42;
+    TEST_ASSERT(is_discord_voice_or_stun(stun_ind, sizeof(stun_ind)) == 1);
+
+    uint8_t ip_disc70[70];
+    memset(ip_disc70, 0, sizeof(ip_disc70));
+    ip_disc70[0] = 0x00; ip_disc70[1] = 0x01;
+    TEST_ASSERT(is_discord_voice_or_stun(ip_disc70, sizeof(ip_disc70)) == 1);
+
+    /* 1c. Verify updated WinDivert filter compiles cleanly on real WinDivert.dll */
+    {
+        char filter_obj[4096];
+        const char *err_str = NULL;
+        UINT err_pos = 0;
+        const char *test_flt =
+            "(outbound and ((tcp.DstPort == 443 and (tcp.Syn or tcp.PayloadLength > 5)) or "
+            "(udp.DstPort == 443 or (((udp.DstPort >= 50000 and udp.DstPort <= 65535) or "
+            "(udp.DstPort >= 19294 and udp.DstPort <= 19344)) and udp.PayloadLength >= 14 and udp.PayloadLength <= 600)))) "
+            "or (inbound and tcp.SrcPort == 443 and tcp.Syn and tcp.Ack)";
+        TEST_ASSERT(WinDivertHelperCompileFilter(test_flt, WINDIVERT_LAYER_NETWORK,
+                                                 filter_obj, sizeof(filter_obj), &err_str, &err_pos) == TRUE);
+    }
+
+    /* 2. Fake UDP packet build preserves headers and uses non-zero QUIC fake payload */
+    uint8_t orig_udp[128];
+    uint8_t fake_udp[256];
+    memset(orig_udp, 0, sizeof(orig_udp));
+    WINDIVERT_IPHDR *ip = (WINDIVERT_IPHDR *)orig_udp;
+    ip->Version = 4;
+    ip->HdrLength = 5;
+    ip->Length = htons(20 + 8 + 74);
+    ip->TTL = 128;
+    ip->Protocol = IPPROTO_UDP;
+    ip->SrcAddr = ipv4_be("192.168.0.105");
+    ip->DstAddr = ipv4_be("162.159.135.42");
+
+    WINDIVERT_UDPHDR *udp = (WINDIVERT_UDPHDR *)(orig_udp + 20);
+    udp->SrcPort = htons(54321);
+    udp->DstPort = htons(50012);
+    udp->Length = htons(8 + 74);
+
+    WINDIVERT_ADDRESS addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.Outbound = 1;
+
+    UINT fake_len = 0;
+    TEST_ASSERT(build_fake_udp_packet(orig_udp, 28, 8, fake_udp, &fake_len, &addr) == 1);
+    TEST_ASSERT(fake_len == 28 + 64);
+
+    WINDIVERT_IPHDR *fip = (WINDIVERT_IPHDR *)fake_udp;
+    WINDIVERT_UDPHDR *fudp = (WINDIVERT_UDPHDR *)(fake_udp + 20);
+    TEST_ASSERT(fip->TTL == 8);
+    TEST_ASSERT(ntohs(fip->Length) == 28 + 64);
+    TEST_ASSERT(ntohs(fudp->Length) == 8 + 64);
+    TEST_ASSERT(ntohs(fip->Checksum) == compute_ipv4_hdr_checksum(fake_udp, 20));
+    TEST_ASSERT(fake_udp[28] == 0xC3 && fake_udp[32] == 0x01); /* QUIC v1 Long Header */
+
+    /* fake_ttl == 0 must preserve original IP TTL (128) so fake reaches TSPU at any hop count */
+    TEST_ASSERT(build_fake_udp_packet(orig_udp, 28, 0, fake_udp, &fake_len, &addr) == 1);
+    TEST_ASSERT(fip->TTL == 128);
+
+    /* 3. VPN TUN source IP detection (198.18.0.0/15) */
+    TEST_ASSERT(is_vpn_tun_src_ip(ipv4_be("198.18.0.1")) == 1);
+    TEST_ASSERT(is_vpn_tun_src_ip(ipv4_be("198.19.255.254")) == 1);
+    TEST_ASSERT(is_vpn_tun_src_ip(ipv4_be("192.168.0.105")) == 0);
+
+    /* 4. Gmail must NOT match default hostlist, while YouTube and Discord MUST match */
+    engine_set_hostlist("");
+    TEST_ASSERT(hostlist_contains("mail.google.com") == 0);
+    TEST_ASSERT(hostlist_contains("youtube.com") == 1);
+    TEST_ASSERT(hostlist_contains("googlevideo.com") == 1);
+    TEST_ASSERT(hostlist_contains("discord.com") == 1);
+}
+
+static volatile LONG g_conc_stop = 0;
+static volatile LONG g_conc_errors = 0;
+
+static DWORD WINAPI conc_reader_proc(LPVOID param) {
+    (void)param;
+    while (InterlockedCompareExchange(&g_conc_stop, 0, 0) == 0) {
+        int h = hostlist_contains("youtube.com");
+        int ip = ip_range_contains(ipv4_be("162.159.135.42"));
+        if ((h != 0 && h != 1) || (ip != 0 && ip != 1)) {
+            InterlockedIncrement(&g_conc_errors);
+        }
+    }
+    return 0;
+}
+
+static void test_p1_regressions(void) {
+    /* 1. BDP-002: send_fake_* must NOT mutate caller's WINDIVERT_ADDRESS offload flags */
+    uint8_t tcp_pkt[128];
+    memset(tcp_pkt, 0, sizeof(tcp_pkt));
+    WINDIVERT_IPHDR *ip = (WINDIVERT_IPHDR *)tcp_pkt;
+    ip->Version = 4;
+    ip->HdrLength = 5;
+    ip->Length = htons(40);
+    ip->TTL = 128;
+    ip->Protocol = IPPROTO_TCP;
+    ip->SrcAddr = ipv4_be("192.168.0.105");
+    ip->DstAddr = ipv4_be("162.159.135.42");
+
+    WINDIVERT_TCPHDR *tcp = (WINDIVERT_TCPHDR *)(tcp_pkt + 20);
+    tcp->SrcPort = htons(51234);
+    tcp->DstPort = htons(443);
+    tcp->HdrLength = 5;
+    tcp->Syn = 1;
+    tcp->SeqNum = htonl(0x12345678u);
+
+    WINDIVERT_ADDRESS tcp_addr;
+    memset(&tcp_addr, 0, sizeof(tcp_addr));
+    tcp_addr.Outbound = 1;
+    tcp_addr.IPChecksum = 0;
+    tcp_addr.TCPChecksum = 0;
+
+    /* Passing INVALID_HANDLE_VALUE exercises fake build + Send without touching network */
+    send_fake_clienthello(INVALID_HANDLE_VALUE, &tcp_addr, tcp_pkt, 40, tcp,
+                          8, (fooling_flags_t)(FOOL_BADSUM | FOOL_BADSEQ), 0, 64, 1);
+    TEST_ASSERT(tcp_addr.IPChecksum == 0);
+    TEST_ASSERT(tcp_addr.TCPChecksum == 0);
+
+    send_fake_syndata(INVALID_HANDLE_VALUE, &tcp_addr, tcp_pkt, 40, tcp,
+                      8, FOOL_BADSUM, 1);
+    TEST_ASSERT(tcp_addr.IPChecksum == 0);
+    TEST_ASSERT(tcp_addr.TCPChecksum == 0);
+
+    uint8_t udp_pkt[128];
+    memset(udp_pkt, 0, sizeof(udp_pkt));
+    WINDIVERT_IPHDR *uip = (WINDIVERT_IPHDR *)udp_pkt;
+    uip->Version = 4;
+    uip->HdrLength = 5;
+    uip->Length = htons(28 + 74);
+    uip->TTL = 128;
+    uip->Protocol = IPPROTO_UDP;
+    uip->SrcAddr = ipv4_be("192.168.0.105");
+    uip->DstAddr = ipv4_be("162.159.135.42");
+    WINDIVERT_UDPHDR *udp = (WINDIVERT_UDPHDR *)(udp_pkt + 20);
+    udp->SrcPort = htons(54321);
+    udp->DstPort = htons(50012);
+    udp->Length = htons(8 + 74);
+
+    WINDIVERT_ADDRESS udp_addr;
+    memset(&udp_addr, 0, sizeof(udp_addr));
+    udp_addr.Outbound = 1;
+    udp_addr.IPChecksum = 0;
+    udp_addr.UDPChecksum = 0;
+
+    send_fake_udp_voice(INVALID_HANDLE_VALUE, &udp_addr, udp_pkt, 28, 8, 1);
+    TEST_ASSERT(udp_addr.IPChecksum == 0);
+    TEST_ASSERT(udp_addr.UDPChecksum == 0);
+
+    /* 2. BDP-004: Concurrent hostlist/ip_ranges updates (>16 swaps) with active readers */
+    InterlockedExchange(&g_conc_stop, 0);
+    InterlockedExchange(&g_conc_errors, 0);
+    HANDLE readers[2];
+    readers[0] = CreateThread(NULL, 0, conc_reader_proc, NULL, 0, NULL);
+    readers[1] = CreateThread(NULL, 0, conc_reader_proc, NULL, 0, NULL);
+    TEST_ASSERT(readers[0] != NULL && readers[1] != NULL);
+
+    for (int i = 0; i < 200; i++) {
+        engine_set_hostlist((i & 1) ? "youtube.com\ndiscord.com\n" : "github.com\nyoutube.com\n");
+        engine_set_ip_ranges((i & 1) ? "162.159.128.0/17\n" : "104.16.0.0/13\n162.159.128.0/17\n");
+    }
+
+    InterlockedExchange(&g_conc_stop, 1);
+    WaitForMultipleObjects(2, readers, TRUE, 5000);
+    CloseHandle(readers[0]);
+    CloseHandle(readers[1]);
+    TEST_ASSERT(InterlockedCompareExchange(&g_conc_errors, 0, 0) == 0);
+
+    /* Restore default hostlist / ip ranges */
+    engine_set_hostlist("");
+    engine_set_ip_ranges("");
+
+    /* 3. BDP-015: Single source of truth for default hostlist & ip ranges */
+    const char *def_hl = engine_get_default_hostlist();
+    const char *def_ip = engine_get_default_ip_ranges();
+    TEST_ASSERT(def_hl != NULL && strstr(def_hl, "youtube.com") != NULL && strstr(def_hl, "discord.media") != NULL);
+    TEST_ASSERT(def_ip != NULL && strstr(def_ip, "162.159.128.0/17") != NULL);
+
+    /* 4. BDP-016: NULL/empty host safely returns 0 without crashing */
+    TEST_ASSERT(engine_test_host_https(NULL, 500, NULL) == 0);
+    TEST_ASSERT(engine_test_host_https("", 500, NULL) == 0);
+
+    /* 5. BDP-006: Strict SNI container bounds (ext_len=0 overread & name_len=0 must be rejected) */
+    {
+        uint8_t bad_ch[96];
+        memset(bad_ch, 0, sizeof(bad_ch));
+        bad_ch[0] = 0x16; bad_ch[1] = 0x03; bad_ch[2] = 0x01;
+        bad_ch[5] = 0x01; /* ClientHello */
+        /* pos=43: session_id=0, cipher_suites=0, compression=0 -> ext_total_len at pos=47 */
+        bad_ch[47] = 0x00; bad_ch[48] = 0x20;
+        /* ext 1 at 49: type=0x0000 (SNI), ext_len=0x0000! */
+        bad_ch[49] = 0x00; bad_ch[50] = 0x00; bad_ch[51] = 0x00; bad_ch[52] = 0x00;
+        /* fake data right after ext 1 mimicking SNI list */
+        bad_ch[53] = 0x00; bad_ch[54] = 0x0E;
+        bad_ch[55] = 0x00; bad_ch[56] = 0x00; bad_ch[57] = 0x0B;
+        memcpy(bad_ch + 58, "youtube.com", 11);
+
+        UINT off = 0, len = 0;
+        TEST_ASSERT(c_find_sni(bad_ch, sizeof(bad_ch), &off, &len) == 0);
+#ifdef HAVE_FAST_ANYTHING
+        uint32_t roff = 0, rlen = 0;
+        TEST_ASSERT(g_fast_bridge.find_sni(bad_ch, (uint32_t)sizeof(bad_ch), &roff, &rlen) == 0);
+#endif
+        /* Now valid ext_len=5, list_len=3, name_type=0, name_len=0 -> must be rejected */
+        bad_ch[51] = 0x00; bad_ch[52] = 0x05;
+        bad_ch[53] = 0x00; bad_ch[54] = 0x03;
+        bad_ch[55] = 0x00; bad_ch[56] = 0x00; bad_ch[57] = 0x00;
+        TEST_ASSERT(c_find_sni(bad_ch, sizeof(bad_ch), &off, &len) == 0);
+#ifdef HAVE_FAST_ANYTHING
+        TEST_ASSERT(g_fast_bridge.find_sni(bad_ch, (uint32_t)sizeof(bad_ch), &roff, &rlen) == 0);
+#endif
+    }
+
+    /* 6. BDP-017: Valid 140-byte RFC 1035 SNI ending in .youtube.com must match both C11 and Rust */
+    {
+        char long_sni[160];
+        memset(long_sni, 'a', 128);
+        long_sni[63] = '.';
+        long_sni[128] = '.';
+        memcpy(long_sni + 129, "youtube.com", 12); /* total = 140 bytes */
+        uint8_t ch_buf[512];
+        UINT ch_len = build_sample_client_hello(ch_buf, sizeof(ch_buf), long_sni);
+        TEST_ASSERT(ch_len > 0);
+
+        UINT s_off = 0, s_len = 0;
+        int is_ch = 0, has_sni = 0;
+        fast_bridge_set_enabled(0);
+        int c_match = inspect_tls_payload_for_strategy(ch_buf, ch_len, &s_off, &s_len, &is_ch, &has_sni);
+        TEST_ASSERT(is_ch == 1 && has_sni == 1 && c_match == 1 && s_len == 140);
+#ifdef HAVE_FAST_ANYTHING
+        fast_bridge_set_enabled(1);
+        int r_match = inspect_tls_payload_for_strategy(ch_buf, ch_len, &s_off, &s_len, &is_ch, &has_sni);
+        TEST_ASSERT(is_ch == 1 && has_sni == 1 && r_match == 1 && s_len == 140);
+#endif
+    }
+
+    /* 7. BDP-018: Defensive overflow guard + RFC 791 non-copied IPv4 options stripped in frag2 */
+    {
+        uint8_t out_dummy[128];
+        UINT out_len = 0;
+        TEST_ASSERT(build_fake_tcp_packet(tcp_pkt, 0xFFFFFFF8u, 1, tcp_pkt, 16, 8, FOOL_NONE, 0,
+                                          out_dummy, &out_len, &tcp_addr) == 0);
+
+        /* IPv4 packet with 28-byte header (8B non-copied Record Route option type=7, len=7 + EOL) */
+        uint8_t opt_udp[128];
+        memset(opt_udp, 0, sizeof(opt_udp));
+        opt_udp[0] = 0x47; /* Version=4, IHL=7 (28 bytes) */
+        opt_udp[2] = 0; opt_udp[3] = 28 + 8 + 32;
+        opt_udp[8] = 64; opt_udp[9] = IPPROTO_UDP;
+        opt_udp[20] = 0x07; /* Record Route: copied bit 0x80 == 0 */
+        opt_udp[21] = 7;
+        opt_udp[27] = 0;
+        WINDIVERT_UDPHDR *ou = (WINDIVERT_UDPHDR *)(opt_udp + 28);
+        ou->SrcPort = htons(12345); ou->DstPort = htons(443); ou->Length = htons(8 + 32);
+
+        uint8_t sc[256], f1[256], f2[256];
+        UINT l1 = 0, l2 = 0;
+        TEST_ASSERT(build_udp_ip_fragments(opt_udp, 28 + 8 + 32, 28, sc, f1, &l1, f2, &l2, &udp_addr) == 1);
+        TEST_ASSERT((f1[0] & 0x0F) == 7); /* frag1 keeps 28B header */
+        TEST_ASSERT((f2[0] & 0x0F) == 5); /* frag2 strips non-copied option -> 20B header */
+        TEST_ASSERT(l2 == 20 + (32 - 8));
+    }
+}
+
+static void test_telegram_ws_proxy_and_hostlist(void) {
+    const char *hl = engine_get_default_hostlist();
+    TEST_ASSERT(hl != NULL);
+    TEST_ASSERT(strstr(hl, "web.telegram.org") != NULL);
+    TEST_ASSERT(strstr(hl, "telegram.org") != NULL);
+    TEST_ASSERT(strstr(hl, "t.me") != NULL);
+
+#ifdef HAVE_FAST_ANYTHING
+    int rc = engine_tg_proxy_start(18089, 0, NULL, NULL, NULL);
+    TEST_ASSERT(rc == 0);
+    TEST_ASSERT(engine_tg_proxy_is_running() == 1);
+
+    tg_proxy_stats_t st;
+    engine_tg_proxy_get_stats(&st);
+    TEST_ASSERT(st.running == 1);
+    TEST_ASSERT(st.port == 18089);
+    TEST_ASSERT(st.lan_enabled == 0);
+
+    engine_tg_proxy_stop();
+    TEST_ASSERT(engine_tg_proxy_is_running() == 0);
+#endif
 }
 
 int main(void) {
@@ -651,6 +987,9 @@ int main(void) {
     RUN_TEST(test_diagnostics_and_start_sync);
     RUN_TEST(test_fast_bridge_loaded_and_env_toggle);
     RUN_TEST(test_fast_anything_parity_corpus);
+    RUN_TEST(test_discord_voice_udp_and_vpn_bypass);
+    RUN_TEST(test_p1_regressions);
+    RUN_TEST(test_telegram_ws_proxy_and_hostlist);
     printf("All %d core unit tests passed.\n", g_tests_passed);
     return 0;
 }

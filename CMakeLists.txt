@@ -1,17 +1,14 @@
 cmake_minimum_required(VERSION 3.16)
-project(BypassDPI VERSION 2.0.0 LANGUAGES C CXX)
+project(BypassDPI VERSION 2.1.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-set(CMAKE_AUTOMOC ON)
-set(CMAKE_AUTORCC ON)
-set(CMAKE_AUTOUIC ON)
-
 option(BUILD_UI "Build Qt6 UI and BypassDPI executable" ON)
 option(BUILD_TESTS "Build unit tests" ON)
+option(BUILD_TOOLS "Build standalone diagnostic tools (net_analyzer)" ON)
 option(ENABLE_FAST_ANYTHING "Build Rust fast-anything hot-path library when Cargo is available" ON)
 
 set(WINDIVERT_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -35,7 +32,7 @@ target_include_directories(core PUBLIC
 
 target_compile_definitions(core PRIVATE _WIN32_WINNT=0x0601)
 if(MSVC)
-    target_compile_options(core PRIVATE /utf-8)
+    target_compile_options(core PRIVATE /utf-8 /W4 /guard:cf)
 endif()
 
 target_link_libraries(core PUBLIC
@@ -43,6 +40,7 @@ target_link_libraries(core PUBLIC
     ws2_32
     advapi32
     wininet
+    iphlpapi
 )
 
 set(FAST_ANYTHING_DLL "")
@@ -61,7 +59,9 @@ if(ENABLE_FAST_ANYTHING)
                 --target-dir "${FAST_CARGO_TARGET_DIR}"
             DEPENDS
                 "${FAST_CRATE_DIR}/Cargo.toml"
+                "${FAST_CRATE_DIR}/Cargo.lock"
                 "${FAST_CRATE_DIR}/src/lib.rs"
+                "${FAST_CRATE_DIR}/src/tg_proxy.rs"
             COMMENT "Building Rust fast-anything hot-path library (bypassdpi_fast.dll)"
             VERBATIM
         )
@@ -72,6 +72,10 @@ if(ENABLE_FAST_ANYTHING)
 endif()
 
 if(BUILD_UI)
+    set(CMAKE_AUTOMOC ON)
+    set(CMAKE_AUTORCC ON)
+    set(CMAKE_AUTOUIC ON)
+
     find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Svg)
 
     add_library(ui STATIC
@@ -89,8 +93,14 @@ if(BUILD_UI)
         ui/widgets/statusindicator.h
         ui/widgets/langtoggle.cpp
         ui/widgets/langtoggle.h
+        ui/widgets/powerorbbutton.cpp
+        ui/widgets/powerorbbutton.h
+        ui/widgets/qrcodewidget.cpp
+        ui/widgets/qrcodewidget.h
         ui/pages/dashboardpage.cpp
         ui/pages/dashboardpage.h
+        ui/pages/telegrampage.cpp
+        ui/pages/telegrampage.h
         ui/pages/autotestpage.cpp
         ui/pages/autotestpage.h
         ui/pages/settingspage.cpp
@@ -116,6 +126,7 @@ if(BUILD_UI)
 
     add_executable(BypassDPI WIN32
         ui/main.cpp
+        BypassDPI.rc
     )
 
     target_link_libraries(BypassDPI PRIVATE
@@ -132,10 +143,10 @@ if(BUILD_UI)
     endif()
 
     if(MSVC)
-        target_compile_options(ui PRIVATE /utf-8)
-        target_compile_options(BypassDPI PRIVATE /utf-8)
+        target_compile_options(ui PRIVATE /utf-8 /guard:cf)
+        target_compile_options(BypassDPI PRIVATE /utf-8 /guard:cf)
         set_target_properties(BypassDPI PROPERTIES
-            LINK_FLAGS "/MANIFESTUAC:\"level='requireAdministrator' uiAccess='false'\""
+            LINK_FLAGS "/GUARD:CF /MANIFESTUAC:\"level='requireAdministrator' uiAccess='false'\""
         )
     elseif(MINGW)
         target_compile_options(ui PRIVATE -finput-charset=UTF-8 -fexec-charset=UTF-8)
@@ -149,8 +160,10 @@ if(BUILD_UI)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:Qt6::Gui>" "$<TARGET_FILE_DIR:BypassDPI>"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:Qt6::Widgets>" "$<TARGET_FILE_DIR:BypassDPI>"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:Qt6::Svg>" "$<TARGET_FILE_DIR:BypassDPI>"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "$<TARGET_FILE_DIR:BypassDPI>"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md" "$<TARGET_FILE_DIR:BypassDPI>"
         COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/profiles" "$<TARGET_FILE_DIR:BypassDPI>/profiles"
-        COMMENT "Copying WinDivert, Qt6 runtime DLLs and profiles"
+        COMMENT "Copying WinDivert, Qt6 runtime DLLs, licenses and profiles"
     )
 
     if(TARGET bypassdpi_fast_cargo)
@@ -184,9 +197,6 @@ if(BUILD_UI)
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "$<TARGET_FILE:Qt6::QSvgIconPlugin>"
                 "$<TARGET_FILE_DIR:BypassDPI>/iconengines/"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:Qt6::Svg>"
-                "$<TARGET_FILE_DIR:BypassDPI>/"
         )
     endif()
 endif()
@@ -211,6 +221,7 @@ if(BUILD_TESTS)
         ws2_32
         advapi32
         wininet
+        iphlpapi
     )
     if(BUILD_UI)
         add_dependencies(test_core BypassDPI)
@@ -221,6 +232,7 @@ if(BUILD_TESTS)
         COMMENT "Copying WinDivert runtime files for test_core"
     )
     if(TARGET bypassdpi_fast_cargo)
+        target_compile_definitions(test_core PRIVATE HAVE_FAST_ANYTHING=1)
         add_dependencies(test_core bypassdpi_fast_cargo)
         add_custom_command(TARGET test_core POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FAST_ANYTHING_DLL}" "$<TARGET_FILE_DIR:test_core>"
@@ -229,42 +241,42 @@ if(BUILD_TESTS)
     endif()
     add_test(NAME core_unit_tests COMMAND test_core WORKING_DIRECTORY "$<TARGET_FILE_DIR:test_core>")
 
-    add_executable(bench_fast_anything
-        tests/bench_fast_anything.c
-        core/logger.c
-    )
-    target_include_directories(bench_fast_anything PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/core
-        ${CMAKE_CURRENT_SOURCE_DIR}/include
-    )
-    target_compile_definitions(bench_fast_anything PRIVATE _WIN32_WINNT=0x0601)
-    if(MSVC)
-        target_compile_options(bench_fast_anything PRIVATE /utf-8)
-    endif()
-    target_link_libraries(bench_fast_anything PRIVATE
-        "${WINDIVERT_LIB}"
-        ws2_32
-        advapi32
-        wininet
-    )
-    add_custom_command(TARGET bench_fast_anything POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WINDIVERT_DLL}" "$<TARGET_FILE_DIR:bench_fast_anything>"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WINDIVERT_SYS}" "$<TARGET_FILE_DIR:bench_fast_anything>"
-        COMMENT "Copying WinDivert runtime files for bench_fast_anything"
-    )
     if(TARGET bypassdpi_fast_cargo)
+        add_executable(bench_fast_anything
+            tests/bench_fast_anything.c
+            core/logger.c
+        )
+        target_include_directories(bench_fast_anything PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/core
+            ${CMAKE_CURRENT_SOURCE_DIR}/include
+        )
+        target_compile_definitions(bench_fast_anything PRIVATE _WIN32_WINNT=0x0601)
+        if(MSVC)
+            target_compile_options(bench_fast_anything PRIVATE /utf-8)
+        endif()
+        target_link_libraries(bench_fast_anything PRIVATE
+            "${WINDIVERT_LIB}"
+            ws2_32
+            advapi32
+            wininet
+            iphlpapi
+        )
         add_dependencies(bench_fast_anything bypassdpi_fast_cargo)
         add_custom_command(TARGET bench_fast_anything POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WINDIVERT_DLL}" "$<TARGET_FILE_DIR:bench_fast_anything>"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WINDIVERT_SYS}" "$<TARGET_FILE_DIR:bench_fast_anything>"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FAST_ANYTHING_DLL}" "$<TARGET_FILE_DIR:bench_fast_anything>"
-            COMMENT "Copying fast-anything Rust DLL for bench_fast_anything"
+            COMMENT "Copying WinDivert and fast-anything runtime files for bench_fast_anything"
         )
+        add_test(NAME fast_anything_bench COMMAND bench_fast_anything --quick WORKING_DIRECTORY "$<TARGET_FILE_DIR:bench_fast_anything>")
     endif()
-    add_test(NAME fast_anything_bench COMMAND bench_fast_anything --quick WORKING_DIRECTORY "$<TARGET_FILE_DIR:bench_fast_anything>")
 
     if(BUILD_UI)
         add_executable(test_cmdline
             tests/test_cmdline.cpp
             ui/strategycmdline.cpp
+            ui/i18n.cpp
+            ui/i18n.h
         )
         target_include_directories(test_cmdline PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/core
@@ -281,4 +293,21 @@ if(BUILD_TESTS)
         )
         add_test(NAME cmdline_unit_tests COMMAND test_cmdline WORKING_DIRECTORY "$<TARGET_FILE_DIR:test_cmdline>")
     endif()
+endif()
+
+if(BUILD_TOOLS)
+    add_executable(net_analyzer
+        tools/net_analyzer.c
+    )
+    target_compile_definitions(net_analyzer PRIVATE _WIN32_WINNT=0x0601)
+    if(MSVC)
+        target_compile_options(net_analyzer PRIVATE /utf-8 /W4 /guard:cf)
+        set_target_properties(net_analyzer PROPERTIES LINK_FLAGS "/GUARD:CF")
+    elseif(MINGW)
+        target_compile_options(net_analyzer PRIVATE -finput-charset=UTF-8 -fexec-charset=UTF-8)
+    endif()
+    target_link_libraries(net_analyzer PRIVATE
+        ws2_32
+        iphlpapi
+    )
 endif()

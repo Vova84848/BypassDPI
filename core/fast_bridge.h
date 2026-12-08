@@ -33,6 +33,14 @@ typedef uint32_t (*fa_inspect_tls_client_hello_fn)(const uint8_t *payload, uint3
 typedef int32_t  (*fa_compute_multisplit_cuts_fn)(uint32_t payload_len, uint32_t sni_offset, uint32_t sni_len,
                                                   uint8_t fragment_count, uint32_t *out_cuts, int32_t max_cuts);
 
+typedef int32_t  (*fa_tg_proxy_start_fn)(uint16_t port, int32_t allow_lan,
+                                         const char *user, const char *pass, const char *custom_domain);
+typedef void     (*fa_tg_proxy_stop_fn)(void);
+typedef int32_t  (*fa_tg_proxy_is_running_fn)(void);
+typedef void     (*fa_tg_proxy_get_stats_fn)(void *out_stats);
+typedef int32_t  (*fa_tg_proxy_test_dcs_fn)(const char *custom_domain, int32_t timeout_ms,
+                                            void *out_probes, int32_t max_probes);
+
 typedef struct {
     fa_abi_version_fn               abi_version;
     fa_hostlist_set_entries_fn      hostlist_set_entries;
@@ -46,6 +54,11 @@ typedef struct {
     fa_find_sni_fn                  find_sni;
     fa_inspect_tls_client_hello_fn  inspect_tls_client_hello;
     fa_compute_multisplit_cuts_fn   compute_multisplit_cuts;
+    fa_tg_proxy_start_fn            tg_proxy_start;
+    fa_tg_proxy_stop_fn             tg_proxy_stop;
+    fa_tg_proxy_is_running_fn       tg_proxy_is_running;
+    fa_tg_proxy_get_stats_fn        tg_proxy_get_stats;
+    fa_tg_proxy_test_dcs_fn         tg_proxy_test_dcs;
 } fast_bridge_table_t;
 
 static INIT_ONCE g_fast_bridge_once = INIT_ONCE_STATIC_INIT;
@@ -62,30 +75,81 @@ static int fast_bridge_env_disabled(void) {
     return (strcmp(env_buf, "0") != 0) ? 1 : 0;
 }
 
+#ifndef LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
+#define LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR 0x00000100u
+#endif
+#ifndef LOAD_LIBRARY_SEARCH_SYSTEM32
+#define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800u
+#endif
+
 static HMODULE fast_bridge_load_dll(void) {
-    wchar_t path[MAX_PATH];
-    DWORD len = GetModuleFileNameW(NULL, path, MAX_PATH);
-    if (len > 0 && len < MAX_PATH) {
-        wchar_t *last_sep = NULL;
-        for (DWORD i = 0; i < len; ++i) {
-            if (path[i] == L'\\' || path[i] == L'/') {
-                last_sep = &path[i];
-            }
+    static const wchar_t kDllName[] = L"bypassdpi_fast.dll";
+    const size_t dll_len = sizeof(kDllName) / sizeof(kDllName[0]);
+    const DWORD kMaxPathCap = 32768u;
+
+    DWORD cap = MAX_PATH;
+    wchar_t *path = NULL;
+    DWORD len = 0;
+
+    for (;;) {
+        wchar_t *buf = (wchar_t *)HeapAlloc(GetProcessHeap(), 0, (size_t)cap * sizeof(wchar_t));
+        if (buf == NULL) {
+            return NULL;
         }
-        if (last_sep != NULL) {
-            static const wchar_t kDllName[] = L"bypassdpi_fast.dll";
-            size_t prefix_len = (size_t)(last_sep - path) + 1;
-            size_t dll_len = (sizeof(kDllName) / sizeof(kDllName[0]));
-            if (prefix_len + dll_len <= MAX_PATH) {
-                memcpy(last_sep + 1, kDllName, sizeof(kDllName));
-                HMODULE mod = LoadLibraryExW(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
-                if (mod != NULL) {
-                    return mod;
+        len = GetModuleFileNameW(NULL, buf, cap);
+        if (len == 0) {
+            HeapFree(GetProcessHeap(), 0, buf);
+            return NULL;
+        }
+        if (len < cap) {
+            path = buf;
+            break;
+        }
+        HeapFree(GetProcessHeap(), 0, buf);
+        if (cap >= kMaxPathCap) {
+            return NULL;
+        }
+        cap = (cap <= kMaxPathCap / 2u) ? (cap * 2u) : kMaxPathCap;
+    }
+
+    wchar_t *last_sep = NULL;
+    for (DWORD i = 0; i < len; ++i) {
+        if (path[i] == L'\\' || path[i] == L'/') {
+            last_sep = &path[i];
+        }
+    }
+
+    HMODULE mod = NULL;
+    if (last_sep != NULL) {
+        size_t prefix_len = (size_t)(last_sep - path) + 1;
+        size_t needed = prefix_len + dll_len;
+        wchar_t *full_path = path;
+        wchar_t *grown = NULL;
+
+        if (needed > (size_t)cap) {
+            if (needed <= (size_t)kMaxPathCap) {
+                grown = (wchar_t *)HeapAlloc(GetProcessHeap(), 0, needed * sizeof(wchar_t));
+                if (grown != NULL) {
+                    memcpy(grown, path, prefix_len * sizeof(wchar_t));
+                    full_path = grown;
                 }
             }
         }
+
+        if (full_path != NULL && (grown != NULL || needed <= (size_t)cap)) {
+            memcpy(full_path + prefix_len, kDllName, sizeof(kDllName));
+            /* Never fall back to unqualified LoadLibraryW (CWD / PATH search hijacking). */
+            mod = LoadLibraryExW(full_path, NULL,
+                                 LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        }
+
+        if (grown != NULL) {
+            HeapFree(GetProcessHeap(), 0, grown);
+        }
     }
-    return LoadLibraryW(L"bypassdpi_fast.dll");
+
+    HeapFree(GetProcessHeap(), 0, path);
+    return mod;
 }
 
 static BOOL CALLBACK fast_bridge_init_callback(PINIT_ONCE init_once, PVOID param, PVOID *ctx) {
@@ -115,6 +179,11 @@ static BOOL CALLBACK fast_bridge_init_callback(PINIT_ONCE init_once, PVOID param
     tbl.find_sni                 = (fa_find_sni_fn)GetProcAddress(mod, "fa_find_sni");
     tbl.inspect_tls_client_hello = (fa_inspect_tls_client_hello_fn)GetProcAddress(mod, "fa_inspect_tls_client_hello");
     tbl.compute_multisplit_cuts  = (fa_compute_multisplit_cuts_fn)GetProcAddress(mod, "fa_compute_multisplit_cuts");
+    tbl.tg_proxy_start           = (fa_tg_proxy_start_fn)GetProcAddress(mod, "fa_tg_proxy_start");
+    tbl.tg_proxy_stop            = (fa_tg_proxy_stop_fn)GetProcAddress(mod, "fa_tg_proxy_stop");
+    tbl.tg_proxy_is_running      = (fa_tg_proxy_is_running_fn)GetProcAddress(mod, "fa_tg_proxy_is_running");
+    tbl.tg_proxy_get_stats       = (fa_tg_proxy_get_stats_fn)GetProcAddress(mod, "fa_tg_proxy_get_stats");
+    tbl.tg_proxy_test_dcs        = (fa_tg_proxy_test_dcs_fn)GetProcAddress(mod, "fa_tg_proxy_test_dcs");
 
     int all_ok = (tbl.abi_version != NULL &&
                   tbl.abi_version() == FA_ABI_VERSION &&

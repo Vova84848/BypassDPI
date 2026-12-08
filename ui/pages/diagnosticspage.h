@@ -6,6 +6,9 @@
 #include <QPushButton>
 #include <QThread>
 #include <QStringList>
+#include <QPointer>
+#include <atomic>
+#include <memory>
 
 struct DiagnosticsSnapshot {
     bool hasData = false;
@@ -14,6 +17,8 @@ struct DiagnosticsSnapshot {
     int windivertErrorCode = 0;
     bool dnsSuspicious = false;
     QString dnsSummary;
+    bool hostsSuspicious = false;
+    QStringList hostsConflicts;
 };
 
 class DiagnosticsPage : public QWidget {
@@ -43,9 +48,13 @@ private:
     QLabel *m_dnsName = nullptr;
     QLabel *m_dnsStatus;
     QLabel *m_dnsDetail;
+    QLabel *m_hostsName = nullptr;
+    QLabel *m_hostsStatus = nullptr;
+    QLabel *m_hostsDetail = nullptr;
     QPushButton *m_rerunBtn = nullptr;
 
-    QThread *m_workerThread = nullptr;
+    QPointer<QThread> m_workerThread;
+    std::shared_ptr<std::atomic_bool> m_alive = std::make_shared<std::atomic_bool>(true);
     bool m_checking = false;
     DiagnosticsSnapshot m_snapshot;
 };

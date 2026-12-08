@@ -18,6 +18,7 @@ typedef enum {
     DESYNC_FAKE_DISORDER,
     DESYNC_FAKE_MULTISPLIT,
     DESYNC_FAKE_MULTIDISORDER,
+    DESYNC_MULTIDISORDER,
 } desync_method_t;
 
 typedef enum {
@@ -54,7 +55,7 @@ static inline strategy_t strategy_preset_split(void) {
 }
 
 static inline strategy_t strategy_preset_fake_split(void) {
-    strategy_t s = { DESYNC_FAKE_SPLIT, FOOL_BADSEQ, 4, 1, 2, 0, QUIC_BLOCK, 2, 3, 20, 0, 0 };
+    strategy_t s = { DESYNC_FAKE_SPLIT, FOOL_BADSEQ, 8, 1, 2, 0, QUIC_BLOCK, 2, 3, 20, 0, 0 };
     return s;
 }
 
@@ -69,27 +70,27 @@ static inline strategy_t strategy_preset_multisplit(void) {
 }
 
 static inline strategy_t strategy_preset_fake(void) {
-    strategy_t s = { DESYNC_FAKE, (fooling_flags_t)(FOOL_BADSEQ | FOOL_BADSUM), 4, 0, 3, 0, QUIC_BLOCK, 2, 3, 20, 0, 0 };
+    strategy_t s = { DESYNC_FAKE, (fooling_flags_t)(FOOL_BADSEQ | FOOL_BADSUM), 8, 0, 3, 0, QUIC_BLOCK, 2, 3, 20, 0, 0 };
     return s;
 }
 
 static inline strategy_t strategy_preset_syndata(void) {
-    strategy_t s = { DESYNC_SYNDATA, FOOL_BADSUM, 6, 0, 2, 0, QUIC_BLOCK, 0, 3, 20, 0, 1 };
+    strategy_t s = { DESYNC_SYNDATA, FOOL_BADSUM, 8, 0, 2, 0, QUIC_BLOCK, 0, 3, 20, 0, 1 };
     return s;
 }
 
 static inline strategy_t strategy_preset_fake_disorder(void) {
-    strategy_t s = { DESYNC_FAKE_DISORDER, (fooling_flags_t)(FOOL_BADSUM | FOOL_BADSEQ), 4, 0, 3, 0, QUIC_BLOCK, 2, 3, 20, 0, 0 };
+    strategy_t s = { DESYNC_FAKE_DISORDER, (fooling_flags_t)(FOOL_BADSUM | FOOL_BADSEQ), 8, 0, 3, 0, QUIC_BLOCK, 2, 3, 20, 0, 0 };
     return s;
 }
 
 static inline strategy_t strategy_preset_fake_multisplit(void) {
-    strategy_t s = { DESYNC_FAKE_MULTISPLIT, (fooling_flags_t)(FOOL_BADSUM | FOOL_BADSEQ), 4, 0, 3, 16, QUIC_BLOCK, 2, 3, 20, 0, 0 };
+    strategy_t s = { DESYNC_FAKE_MULTISPLIT, (fooling_flags_t)(FOOL_BADSUM | FOOL_BADSEQ), 8, 0, 3, 16, QUIC_BLOCK, 2, 3, 20, 0, 0 };
     return s;
 }
 
 static inline strategy_t strategy_preset_fake_multidisorder(void) {
-    strategy_t s = { DESYNC_FAKE_MULTIDISORDER, (fooling_flags_t)(FOOL_BADSUM | FOOL_BADSEQ), 4, 0, 3, 16, QUIC_BLOCK, 2, 3, 20, 0, 1 };
+    strategy_t s = { DESYNC_FAKE_MULTIDISORDER, FOOL_BADSEQ, 8, 0, 3, 16, QUIC_BLOCK, 2, 3, 20, 0, 1 };
     return s;
 }
 

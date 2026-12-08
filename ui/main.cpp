@@ -6,6 +6,20 @@
 
 int main(int argc, char *argv[]) {
 #ifdef _WIN32
+    // Ограничиваем поиск DLL каталогом приложения и System32 (защита от DLL Search Order Hijacking в процессе requireAdministrator)
+    {
+        typedef BOOL (WINAPI *SetDefaultDllDirectoriesFn)(DWORD);
+        HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll");
+        if (kernel32) {
+            auto setDllDirs = reinterpret_cast<SetDefaultDllDirectoriesFn>(
+                reinterpret_cast<void*>(GetProcAddress(kernel32, "SetDefaultDllDirectories")));
+            if (setDllDirs) {
+                // LOAD_LIBRARY_SEARCH_APPLICATION_DIR (0x200) | LOAD_LIBRARY_SEARCH_SYSTEM32 (0x800)
+                setDllDirs(0x00000200u | 0x00000800u);
+            }
+        }
+    }
+
     // Объявляем приложение per-monitor DPI aware ДО создания QApplication —
     // без этого Windows растягивает готовое окно как битмап и всё выглядит "заблюренным"
     typedef BOOL (WINAPI *SetProcessDpiAwarenessContextFn)(HANDLE);
@@ -22,8 +36,13 @@ int main(int argc, char *argv[]) {
     }
 #endif
     QApplication app(argc, argv);
+    app.setQuitOnLastWindowClosed(false);
     Q_INIT_RESOURCE(icons);
     MainWindow window;
-    window.show();
+    if (app.arguments().contains("--minimized")) {
+        window.startMinimizedToTray();
+    } else {
+        window.show();
+    }
     return app.exec();
 }
