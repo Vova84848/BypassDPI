@@ -1,11 +1,11 @@
-# BypassDPI 2.0 — Project Rules
+# BypassDPI 3.0 — Project Rules
 
-Эти правила действуют постоянно внутри репозитория `BypassDPI-2.0`. Для глубоких гайдов по WinDivert, многопоточности, добавлению стратегий и Qt6-интеграции активируй проектный скилл `bypassdpi-dev` (`.agents/skills/bypassdpi-dev/SKILL.md`).
+Эти правила действуют постоянно внутри репозитория `BypassDPI-2.0`. Для глубоких гайдов по WinDivert, многопоточности и добавлению стратегий активируй проектный скилл `bypassdpi-dev` (`.agents/skills/bypassdpi-dev/SKILL.md`).
 
-## 1. Жёсткое разделение слоёв (`core` vs `ui`)
-- **`core/` — строго чистый C11 + Win32 API + WinDivert (`ws2_32`, `advapi32`, `wininet`)**. Никакого C++, STL или Qt внутри `core/`. Публичные заголовки (`core/engine.h`, `core/logger.h`, `core/strategy.h`) обязаны оборачиваться в `#ifdef __cplusplus extern "C" { ... } #endif`.
-- **`ui/` — C++17 + Qt 6 (`Core`, `Gui`, `Widgets`, `Svg`)**. Взаимодействие с движком идёт только через `engine.h`, `logger.h`, `strategy.h`. Не протаскивай `<windivert.h>` или сырые Win32 сетевые структуры в UI-виджеты.
-- При добавлении новых файлов не забывай регистрировать их в `CMakeLists.txt` (`core` или `ui`).
+## 1. Жёсткое разделение слоёв (`core` vs `ui_web`)
+- **`core/` — строго чистый C11 + Win32 API + WinDivert + embedded Lua 5.4.7 (`ws2_32`, `advapi32`, `wininet`, `iphlpapi`)**. Никакого C++ или STL внутри `core/`. Публичные заголовки (`core/engine.h`, `core/logger.h`, `core/strategy.h`, `core/lua_engine.h`) обязаны оборачиваться в `#ifdef __cplusplus extern "C" { ... } #endif`.
+- **`ui_web/` — C++17 + Win32 + Microsoft Edge WebView2 + `nlohmann/json` (ноль Qt6)**. Взаимодействие с движком идёт только через `engine.h`, `logger.h`, `strategy.h`. Не протаскивай `<windivert.h>` в UI-слой.
+- При добавлении новых файлов не забывай регистрировать их в `CMakeLists.txt` (`core` или `BypassDPI`).
 
 ## 2. Критические инварианты ядра (`core/`)
 - **Стек потока `engine_thread_proc`:** дефолтный стек `CreateThread` на Windows — 1 МБ. Не добавляй вложенные вызовы с несколькими локальными буферами `uint8_t buf[MAX_PACKET]` (64 КБ каждый) — старайся переиспользовать один буфер или передавать рабочий буфер сверху, иначе легко поймать `STACK_OVERFLOW`.
@@ -24,12 +24,11 @@
 ## 3. Синхронизация стратегий, UI и локализации
 - Новая стратегия/флаг в `core/strategy.h` (`desync_method_t`, `fooling_flags_t`, `quic_mode_t`, поля `strategy_t`) должна синхронно поддерживаться в:
   1. `core/engine.c` (`apply_strategy_to_segment` / фильтр `WinDivertOpen`);
-  2. `ui/strategycmdline.cpp` (`presets()`, `presetStrategy()`, `parse()`, `format()`);
-  3. `ui/autotestworker.cpp` (`defaultCandidates()`) и `profiles/` — если это пресет;
-  4. `ui/pages/settingspage.cpp` / `ui/worker.cpp` — если есть UI-контрол.
-- Все пользовательские строки в `ui/` оформляются двуязычно через `L("Русский текст", "English text")` (`ui/i18n.h`), и страницы должны поддерживать `retranslateUi()`.
-- Вся работа с `engine_start`, `engine_stop`, `engine_test_host_https`, `engine_run_diagnostics` должна выполняться вне GUI-потока (через `EngineWorker` / `AutoTestWorker` или фоновый поток).
+  2. `ui_web/cmdline_parser.cpp` (`presets()`, `autoTestCandidates()`, `parse()`, `format()`);
+  3. `ui_web/app_backend.cpp` (`AppConfig`, `loadConfig`, `saveConfigLocked`, `handleMessage`);
+  4. `ui_web/web/index.html` — UI-контрол и двуязычные строки RU/EN в `I18N`.
+- Вся работа с `engine_start`, `engine_stop`, `engine_test_host_https`, `engine_run_diagnostics` должна выполняться вне главного Win32 UI-потока (через `enqueueEngineTask` / `spawnBg` / поток Автоподбора).
 
 ## 4. Верификация после правок
-- Перед завершением задачи проверяй компиляцию через CMake (учитывай, что `build/CMakeCache.txt` может ссылаться на конкретную среду с Qt6/`vcpkg` — проверяй доступность тулчейна честно и не выдумывай прохождение сборки/тестов, если они не запускались).
+- Перед завершением задачи проверяй компиляцию через CMake (Ninja + MSVC Release) и прогон `ctest --test-dir build --output-on-failure`.
 - Работу драйвера WinDivert (`WinDivertOpen`, `BypassDPI.exe`) тестируют на Windows x64 с правами Администратора (в проекте под MSVC прописан UAC `requireAdministrator`).

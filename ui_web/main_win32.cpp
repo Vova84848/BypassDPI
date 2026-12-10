@@ -1,0 +1,648 @@
+#ifndef UNICODE
+#define UNICODE
+#endif
+#ifndef _UNICODE
+#define _UNICODE
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
+#include <windows.h>
+#include <windowsx.h>
+#include <dwmapi.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <objbase.h>
+#include <WebView2.h>
+
+#include "app_backend.h"
+#include "resource.h"
+
+#include <atomic>
+#include <cmath>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+
+#pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "comdlg32.lib")
+#pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "user32.lib")
+
+namespace {
+
+constexpr wchar_t kWndClass[] = L"BypassDPI_WebView2_Main";
+constexpr UINT WM_JS_FLUSH       = WM_APP + 1;
+constexpr UINT WM_TRAY_UPDATE    = WM_APP + 2;
+constexpr UINT WM_HIDE_TO_TRAY   = WM_APP + 3;
+constexpr UINT WM_TRAY_CALLBACK  = WM_APP + 4;
+constexpr UINT WM_START_DRAG     = WM_APP + 5;
+constexpr UINT WM_THEME_UPDATE   = WM_APP + 6;
+constexpr UINT WM_RESTORE_WINDOW = WM_APP + 10;
+
+constexpr UINT_PTR TIMER_POLL_STATS    = 1;
+constexpr UINT_PTR TIMER_UNLOAD_WEBVIEW = 2;
+
+constexpr UINT ID_TRAY_SHOW      = 1001;
+constexpr UINT ID_TRAY_BYPASS    = 1002;
+constexpr UINT ID_TRAY_TG        = 1003;
+constexpr UINT ID_TRAY_AUTOSTART = 1004;
+constexpr UINT ID_TRAY_CLOSE2TR  = 1005;
+constexpr UINT ID_TRAY_QUIT      = 1006;
+
+/* Минималистичная реализация COM callback без ATL/WRL */
+template <typename Interface, typename... Args>
+class ComCallback final : public Interface {
+public:
+    using Fn = std::function<HRESULT(Args...)>;
+    explicit ComCallback(Fn fn) : m_ref(1), m_fn(std::move(fn)) {}
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == __uuidof(Interface)) {
+            *ppv = static_cast<Interface*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&m_ref)); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        LONG r = InterlockedDecrement(&m_ref);
+        if (r == 0) delete this;
+        return static_cast<ULONG>(r);
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(Args... args) override {
+        return m_fn ? m_fn(args...) : S_OK;
+    }
+private:
+    volatile LONG m_ref;
+    Fn m_fn;
+};
+
+HWND g_hwnd = nullptr;
+std::unique_ptr<AppBackend> g_backend;
+
+ICoreWebView2Environment *g_wvEnv = nullptr;
+ICoreWebView2Controller  *g_wvController = nullptr;
+ICoreWebView2            *g_wv = nullptr;
+EventRegistrationToken    g_msgToken{};
+bool g_wvCreating = false;
+bool g_quitting = false;
+bool g_trayHintShown = false;
+HICON g_trayIconHandle = nullptr;
+NOTIFYICONDATAW g_nid{};
+
+std::mutex g_jsQueueMutex;
+std::deque<std::string> g_jsQueue;
+
+std::wstring loadEmbeddedHtmlW() {
+    HRSRC hRes = FindResourceW(nullptr, MAKEINTRESOURCEW(IDR_WEB_UI), RT_RCDATA);
+    if (!hRes) return L"<html><body style='background:#090B10;color:#fff'>Missing UI resource</body></html>";
+    HGLOBAL hData = LoadResource(nullptr, hRes);
+    if (!hData) return {};
+    DWORD sz = SizeofResource(nullptr, hRes);
+    const char *ptr = static_cast<const char*>(LockResource(hData));
+    if (!ptr || sz == 0) return {};
+    std::string utf8(ptr, sz);
+    return AppBackend::utf8ToWide(utf8);
+}
+
+std::wstring webViewUserDataDir() {
+    wchar_t path[MAX_PATH] = {0};
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, path))) {
+        std::wstring d = std::wstring(path) + L"\\BypassDPI\\WebView2";
+        CreateDirectoryW((std::wstring(path) + L"\\BypassDPI").c_str(), nullptr);
+        CreateDirectoryW(d.c_str(), nullptr);
+        return d;
+    }
+    return L".\\WebView2Data";
+}
+
+HICON createStatusTrayIcon(bool active) {
+    const int W = 32, H = 32;
+    BITMAPV5HEADER bi{};
+    bi.bV5Size = sizeof(bi);
+    bi.bV5Width = W;
+    bi.bV5Height = -H;
+    bi.bV5Planes = 1;
+    bi.bV5BitCount = 32;
+    bi.bV5Compression = BI_BITFIELDS;
+    bi.bV5RedMask   = 0x00FF0000;
+    bi.bV5GreenMask = 0x0000FF00;
+    bi.bV5BlueMask  = 0x000000FF;
+    bi.bV5AlphaMask = 0xFF000000;
+
+    void *bits = nullptr;
+    HDC hdc = GetDC(nullptr);
+    HBITMAP hColor = CreateDIBSection(hdc, reinterpret_cast<BITMAPINFO*>(&bi), DIB_RGB_COLORS, &bits, nullptr, 0);
+    ReleaseDC(nullptr, hdc);
+    if (!hColor || !bits) return LoadIconW(nullptr, IDI_APPLICATION);
+
+    auto *px = static_cast<uint32_t*>(bits);
+    const float cx = 15.5f, cy = 15.5f;
+    const uint32_t bg = 0xFF0F1522u;
+    const uint32_t ring = active ? 0xFF34D399u : 0xFF4E6280u;
+    const uint32_t dot  = active ? 0xFF39FF88u : 0xFF6B7488u;
+
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            float dx = x - cx, dy = y - cy;
+            float r = sqrtf(dx * dx + dy * dy);
+            uint32_t c = 0x00000000u;
+            if (r <= 6.5f) c = dot;
+            else if (r <= 12.2f) c = bg;
+            else if (r <= 14.5f) c = ring;
+            px[y * W + x] = c;
+        }
+    }
+
+    HBITMAP hMask = CreateBitmap(W, H, 1, 1, nullptr);
+    ICONINFO ii{};
+    ii.fIcon = TRUE;
+    ii.hbmMask = hMask;
+    ii.hbmColor = hColor;
+    HICON hIcon = CreateIconIndirect(&ii);
+    DeleteObject(hColor);
+    DeleteObject(hMask);
+    return hIcon ? hIcon : LoadIconW(nullptr, IDI_APPLICATION);
+}
+
+void updateTrayIconVisuals() {
+    if (!g_hwnd || !g_backend) return;
+    bool bypassOn = g_backend->isBypassRunning();
+    bool tgOn = g_backend->isTelegramRunning();
+    bool any = bypassOn || tgOn;
+
+    HICON newIcon = createStatusTrayIcon(any);
+    if (g_trayIconHandle) DestroyIcon(g_trayIconHandle);
+    g_trayIconHandle = newIcon;
+
+    bool ru = (g_backend->language() == "ru");
+    std::wstring tip = ru
+        ? (std::wstring(L"BypassDPI 3.0 — ") + (bypassOn ? L"Защита ВКЛ" : L"Защита ВЫКЛ") +
+           L" | Telegram: " + (tgOn ? L"ВКЛ" : L"ВЫКЛ"))
+        : (std::wstring(L"BypassDPI 3.0 — ") + (bypassOn ? L"Bypass ON" : L"Bypass OFF") +
+           L" | Telegram: " + (tgOn ? L"ON" : L"OFF"));
+
+    g_nid.hIcon = g_trayIconHandle;
+    wcsncpy_s(g_nid.szTip, tip.c_str(), _TRUNCATE);
+    g_nid.uFlags = NIF_ICON | NIF_TIP;
+    Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+}
+
+void flushJsQueue() {
+    std::deque<std::string> batch;
+    {
+        std::lock_guard<std::mutex> lk(g_jsQueueMutex);
+        batch.swap(g_jsQueue);
+    }
+    if (!g_wv) return;
+    for (const auto &s : batch) {
+        std::wstring ws = AppBackend::utf8ToWide(s);
+        g_wv->PostWebMessageAsJson(ws.c_str());
+    }
+}
+
+COREWEBVIEW2_COLOR themeBackgroundColor() {
+    std::string th = g_backend ? g_backend->theme() : "obsidian";
+    if (th == "light")  return { 255, 243, 246, 251 };
+    if (th == "purple") return { 255, 11, 7, 24 };
+    if (th == "anime")  return { 255, 17, 10, 22 };
+    if (th == "cyber")  return { 255, 6, 7, 13 };
+    if (th == "ocean")  return { 255, 7, 14, 26 };
+    return { 255, 7, 9, 15 };
+}
+
+void applyWindowTheme() {
+    if (!g_hwnd) return;
+    std::string th = g_backend ? g_backend->theme() : "obsidian";
+    BOOL dark = (th == "light") ? FALSE : TRUE;
+    DwmSetWindowAttribute(g_hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+    if (g_wvController) {
+        ICoreWebView2Controller2 *ctrl2 = nullptr;
+        if (SUCCEEDED(g_wvController->QueryInterface(IID_PPV_ARGS(&ctrl2))) && ctrl2) {
+            ctrl2->put_DefaultBackgroundColor(themeBackgroundColor());
+            ctrl2->Release();
+        }
+    }
+}
+
+void resizeWebView() {
+    if (!g_wvController || !g_hwnd) return;
+    RECT rc{};
+    GetClientRect(g_hwnd, &rc);
+    g_wvController->put_Bounds(rc);
+}
+
+void unloadWebViewToSaveRam() {
+    if (g_wv) {
+        g_wv->remove_WebMessageReceived(g_msgToken);
+        g_wv->Release();
+        g_wv = nullptr;
+    }
+    if (g_wvController) {
+        g_wvController->Close();
+        g_wvController->Release();
+        g_wvController = nullptr;
+    }
+    if (g_wvEnv) {
+        g_wvEnv->Release();
+        g_wvEnv = nullptr;
+    }
+    g_wvCreating = false;
+    {
+        std::lock_guard<std::mutex> lk(g_jsQueueMutex);
+        g_jsQueue.clear();
+    }
+    /* Сбрасываем working set процесса — в трее остаётся ~4-6 МБ RAM! */
+    SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+}
+
+void createWebView() {
+    if (g_wv || g_wvCreating || !g_hwnd || g_quitting) return;
+    g_wvCreating = true;
+
+    std::wstring userData = webViewUserDataDir();
+    auto *envHandler = new ComCallback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler, HRESULT, ICoreWebView2Environment*>(
+        [](HRESULT hr, ICoreWebView2Environment *env) -> HRESULT {
+            if (FAILED(hr) || !env || g_quitting || !IsWindowVisible(g_hwnd)) {
+                g_wvCreating = false;
+                if (FAILED(hr)) {
+                    MessageBoxW(g_hwnd,
+                        L"Microsoft Edge WebView2 Runtime не найден.\nУстановите его с https://developer.microsoft.com/microsoft-edge/webview2/",
+                        L"BypassDPI 3.0", MB_ICONERROR | MB_OK);
+                }
+                return S_OK;
+            }
+            g_wvEnv = env;
+            g_wvEnv->AddRef();
+
+            auto *ctrlHandler = new ComCallback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, HRESULT, ICoreWebView2Controller*>(
+                [](HRESULT hr2, ICoreWebView2Controller *ctrl) -> HRESULT {
+                    g_wvCreating = false;
+                    if (FAILED(hr2) || !ctrl || g_quitting || !IsWindowVisible(g_hwnd)) {
+                        if (ctrl) ctrl->Close();
+                        return S_OK;
+                    }
+                    g_wvController = ctrl;
+                    g_wvController->AddRef();
+                    g_wvController->get_CoreWebView2(&g_wv);
+
+                    /* Убираем вспышку фоном под текущую тему */
+                    applyWindowTheme();
+
+                    if (g_wv) {
+                        ICoreWebView2Settings *settings = nullptr;
+                        if (SUCCEEDED(g_wv->get_Settings(&settings)) && settings) {
+                            settings->put_AreDevToolsEnabled(FALSE);
+                            settings->put_AreDefaultContextMenusEnabled(FALSE);
+                            settings->put_IsStatusBarEnabled(FALSE);
+                            settings->put_IsZoomControlEnabled(FALSE);
+                            ICoreWebView2Settings3 *s3 = nullptr;
+                            if (SUCCEEDED(settings->QueryInterface(IID_PPV_ARGS(&s3))) && s3) {
+                                s3->put_AreBrowserAcceleratorKeysEnabled(FALSE);
+                                s3->Release();
+                            }
+                            settings->Release();
+                        }
+
+                        auto *msgHandler = new ComCallback<ICoreWebView2WebMessageReceivedEventHandler, ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs*>(
+                            [](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs *args) -> HRESULT {
+                                LPWSTR raw = nullptr;
+                                if (SUCCEEDED(args->TryGetWebMessageAsString(&raw)) && raw) {
+                                    std::string utf8 = AppBackend::wideToUtf8(raw);
+                                    CoTaskMemFree(raw);
+                                    if (g_backend) g_backend->handleMessage(utf8);
+                                }
+                                return S_OK;
+                            });
+                        g_wv->add_WebMessageReceived(msgHandler, &g_msgToken);
+                        msgHandler->Release();
+
+                        resizeWebView();
+                        g_wvController->put_IsVisible(TRUE);
+
+                        std::wstring html = loadEmbeddedHtmlW();
+                        g_wv->NavigateToString(html.c_str());
+                    }
+                    return S_OK;
+                });
+
+            g_wvEnv->CreateCoreWebView2Controller(g_hwnd, ctrlHandler);
+            ctrlHandler->Release();
+            return S_OK;
+        });
+
+    HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(nullptr, userData.c_str(), nullptr, envHandler);
+    envHandler->Release();
+    if (FAILED(hr)) {
+        g_wvCreating = false;
+        MessageBoxW(g_hwnd,
+            L"Не удалось инициализировать WebView2 Runtime.\nСкачайте Evergreen Runtime: https://developer.microsoft.com/microsoft-edge/webview2/",
+            L"BypassDPI 3.0", MB_ICONERROR | MB_OK);
+    }
+}
+
+void hideToTray(bool showBalloon) {
+    if (!g_hwnd) return;
+    ShowWindow(g_hwnd, SW_HIDE);
+    /* Через 3 секунды в трее полностью выгружаем WebView2 -> RAM падает до ~4-6 МБ! */
+    SetTimer(g_hwnd, TIMER_UNLOAD_WEBVIEW, 3000, nullptr);
+
+    if (showBalloon && !g_trayHintShown && g_backend) {
+        g_trayHintShown = true;
+        bool ru = (g_backend->language() == "ru");
+        g_nid.uFlags = NIF_INFO;
+        wcsncpy_s(g_nid.szInfoTitle, L"BypassDPI 3.0", _TRUNCATE);
+        wcsncpy_s(g_nid.szInfo,
+                  ru ? L"Свёрнуто в трей (режим экономии памяти ~5 МБ). Защита и Telegram продолжают работать!"
+                     : L"Minimized to tray (low-RAM mode ~5 MB). Protection & Telegram keep running!",
+                  _TRUNCATE);
+        g_nid.dwInfoFlags = NIIF_INFO;
+        Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+    }
+}
+
+void showFromTray() {
+    if (!g_hwnd) return;
+    KillTimer(g_hwnd, TIMER_UNLOAD_WEBVIEW);
+    ShowWindow(g_hwnd, SW_SHOW);
+    if (IsIconic(g_hwnd)) ShowWindow(g_hwnd, SW_RESTORE);
+    SetForegroundWindow(g_hwnd);
+    if (!g_wv && !g_wvCreating) {
+        createWebView();
+    } else if (g_backend) {
+        g_backend->pushFullState();
+    }
+}
+
+void showTrayContextMenu() {
+    if (!g_hwnd || !g_backend) return;
+    HMENU menu = CreatePopupMenu();
+    bool ru = (g_backend->language() == "ru");
+    bool bypassOn = g_backend->isBypassRunning();
+    bool tgOn = g_backend->isTelegramRunning();
+    bool autoRun = g_backend->isAutoTestRunning();
+
+    AppendMenuW(menu, MF_STRING, ID_TRAY_SHOW,
+                ru ? L"Показать / Скрыть окно" : L"Show / Hide window");
+    AppendMenuW(menu, MF_STRING | (autoRun ? MF_GRAYED : 0), ID_TRAY_BYPASS,
+                bypassOn ? (ru ? L"Выключить обход сайтов" : L"Disable site bypass")
+                         : (ru ? L"Включить обход сайтов" : L"Enable site bypass"));
+    AppendMenuW(menu, MF_STRING, ID_TRAY_TG,
+                tgOn ? (ru ? L"Выключить обход Telegram" : L"Disable Telegram bypass")
+                     : (ru ? L"Включить обход Telegram" : L"Enable Telegram bypass"));
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING | (g_backend->windowsAutoStart() ? MF_CHECKED : 0), ID_TRAY_AUTOSTART,
+                ru ? L"Запускать с Windows (в трее)" : L"Start with Windows (in tray)");
+    AppendMenuW(menu, MF_STRING | (g_backend->closeToTray() ? MF_CHECKED : 0), ID_TRAY_CLOSE2TR,
+                ru ? L"Сворачивать в трей при закрытии" : L"Minimize to tray on close");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, ID_TRAY_QUIT, ru ? L"Выход" : L"Quit");
+
+    POINT pt{};
+    GetCursorPos(&pt);
+    SetForegroundWindow(g_hwnd);
+    UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, g_hwnd, nullptr);
+    DestroyMenu(menu);
+
+    switch (cmd) {
+        case ID_TRAY_SHOW:
+            if (IsWindowVisible(g_hwnd) && !IsIconic(g_hwnd)) hideToTray(false);
+            else showFromTray();
+            break;
+        case ID_TRAY_BYPASS:
+            if (!autoRun) g_backend->toggleBypass();
+            break;
+        case ID_TRAY_TG:
+            g_backend->toggleTelegram();
+            break;
+        case ID_TRAY_AUTOSTART:
+            g_backend->setAutoStart(!g_backend->windowsAutoStart());
+            break;
+        case ID_TRAY_CLOSE2TR:
+            g_backend->setCloseToTray(!g_backend->closeToTray());
+            break;
+        case ID_TRAY_QUIT:
+            g_quitting = true;
+            DestroyWindow(g_hwnd);
+            break;
+        default: break;
+    }
+}
+
+LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+        case WM_NCCALCSIZE: {
+            if (wParam == TRUE) {
+                if (IsZoomed(hwnd)) {
+                    auto *p = reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam);
+                    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                    MONITORINFO mi{ sizeof(mi) };
+                    if (GetMonitorInfoW(mon, &mi)) {
+                        p->rgrc[0] = mi.rcWork;
+                    }
+                }
+                return 0;
+            }
+            break;
+        }
+        case WM_NCHITTEST: {
+            if (!IsZoomed(hwnd)) {
+                RECT rc{};
+                GetWindowRect(hwnd, &rc);
+                int x = GET_X_LPARAM(lParam);
+                int y = GET_Y_LPARAM(lParam);
+                const int b = 6;
+                bool l = x < rc.left + b, r = x >= rc.right - b;
+                bool t = y < rc.top + b,  bt = y >= rc.bottom - b;
+                if (t && l) return HTTOPLEFT;
+                if (t && r) return HTTOPRIGHT;
+                if (bt && l) return HTBOTTOMLEFT;
+                if (bt && r) return HTBOTTOMRIGHT;
+                if (l) return HTLEFT;
+                if (r) return HTRIGHT;
+                if (t) return HTTOP;
+                if (bt) return HTBOTTOM;
+            }
+            return HTCLIENT;
+        }
+        case WM_GETMINMAXINFO: {
+            auto *mmi = reinterpret_cast<MINMAXINFO*>(lParam);
+            mmi->ptMinTrackSize.x = 760;
+            mmi->ptMinTrackSize.y = 520;
+            HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO mi{ sizeof(mi) };
+            if (GetMonitorInfoW(mon, &mi)) {
+                mmi->ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
+                mmi->ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
+                mmi->ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
+                mmi->ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
+            }
+            return 0;
+        }
+        case WM_SIZE:
+            resizeWebView();
+            return 0;
+        case WM_TIMER:
+            if (wParam == TIMER_POLL_STATS) {
+                if (g_backend && g_wv && IsWindowVisible(hwnd)) {
+                    g_backend->pollTick();
+                }
+            } else if (wParam == TIMER_UNLOAD_WEBVIEW) {
+                KillTimer(hwnd, TIMER_UNLOAD_WEBVIEW);
+                if (!IsWindowVisible(hwnd) && !g_quitting) {
+                    unloadWebViewToSaveRam();
+                }
+            }
+            return 0;
+        case WM_JS_FLUSH:
+            flushJsQueue();
+            return 0;
+        case WM_TRAY_UPDATE:
+            updateTrayIconVisuals();
+            return 0;
+        case WM_HIDE_TO_TRAY:
+            hideToTray(true);
+            return 0;
+        case WM_START_DRAG:
+            ReleaseCapture();
+            SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+            return 0;
+        case WM_THEME_UPDATE:
+            applyWindowTheme();
+            return 0;
+        case WM_RESTORE_WINDOW:
+            showFromTray();
+            return 0;
+        case WM_TRAY_CALLBACK:
+            if (LOWORD(lParam) == WM_LBUTTONUP || LOWORD(lParam) == WM_LBUTTONDBLCLK) {
+                showFromTray();
+            } else if (LOWORD(lParam) == WM_RBUTTONUP) {
+                showTrayContextMenu();
+            }
+            return 0;
+        case WM_CLOSE:
+            if (!g_quitting && g_backend && g_backend->closeToTray() &&
+                (g_backend->isBypassRunning() || g_backend->isTelegramRunning() || g_backend->isAutoTestRunning())) {
+                hideToTray(true);
+                return 0;
+            }
+            g_quitting = true;
+            DestroyWindow(hwnd);
+            return 0;
+        case WM_DESTROY:
+            KillTimer(hwnd, TIMER_POLL_STATS);
+            KillTimer(hwnd, TIMER_UNLOAD_WEBVIEW);
+            Shell_NotifyIconW(NIM_DELETE, &g_nid);
+            if (g_trayIconHandle) { DestroyIcon(g_trayIconHandle); g_trayIconHandle = nullptr; }
+            unloadWebViewToSaveRam();
+            PostQuitMessage(0);
+            return 0;
+        default:
+            break;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+} // namespace
+
+int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
+    /* Защита от двойного запуска */
+    HANDLE hMutex = CreateMutexW(nullptr, TRUE, L"Local\\BypassDPI_SingleInstance_Mutex");
+    if (hMutex && GetLastError() == ERROR_ALREADY_EXISTS) {
+        HWND existing = FindWindowW(kWndClass, nullptr);
+        if (existing) PostMessageW(existing, WM_RESTORE_WINDOW, 0, 0);
+        CloseHandle(hMutex);
+        return 0;
+    }
+
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+    const bool startMinimized = (lpCmdLine && wcsstr(lpCmdLine, L"--minimized") != nullptr);
+
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = hInst;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = CreateSolidBrush(RGB(9, 11, 16));
+    wc.lpszClassName = kWndClass;
+    RegisterClassExW(&wc);
+
+    const int W = 1100, H = 720;
+    int sx = (GetSystemMetrics(SM_CXSCREEN) - W) / 2;
+    int sy = (GetSystemMetrics(SM_CYSCREEN) - H) / 2;
+
+    g_hwnd = CreateWindowExW(
+        0, kWndClass, L"BypassDPI 3.0",
+        WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU,
+        sx, sy, W, H, nullptr, nullptr, hInst, nullptr);
+
+    if (!g_hwnd) {
+        if (hMutex) CloseHandle(hMutex);
+        CoUninitialize();
+        return 1;
+    }
+
+    /* Windows 11 скруглённые углы + тёмная рамка + мягкая тень */
+    BOOL dark = TRUE;
+    DwmSetWindowAttribute(g_hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+    DWORD corner = 2 /* DWMWCP_ROUND */;
+    DwmSetWindowAttribute(g_hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &corner, sizeof(corner));
+    MARGINS shadow = { 0, 0, 0, 1 };
+    DwmExtendFrameIntoClientArea(g_hwnd, &shadow);
+
+    g_backend = std::make_unique<AppBackend>([](std::string jsonMsg) {
+        {
+            std::lock_guard<std::mutex> lk(g_jsQueueMutex);
+            if (g_jsQueue.size() < 256) g_jsQueue.push_back(std::move(jsonMsg));
+        }
+        if (g_hwnd) PostMessageW(g_hwnd, WM_JS_FLUSH, 0, 0);
+    });
+    g_backend->setWindowHandle(g_hwnd);
+    applyWindowTheme();
+
+    /* Системный трей */
+    g_trayIconHandle = createStatusTrayIcon(false);
+    g_nid.cbSize = sizeof(g_nid);
+    g_nid.hWnd = g_hwnd;
+    g_nid.uID = 1;
+    g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    g_nid.uCallbackMessage = WM_TRAY_CALLBACK;
+    g_nid.hIcon = g_trayIconHandle;
+    wcsncpy_s(g_nid.szTip, L"BypassDPI 3.0", _TRUNCATE);
+    Shell_NotifyIconW(NIM_ADD, &g_nid);
+
+    SetTimer(g_hwnd, TIMER_POLL_STATS, 450, nullptr);
+
+    g_backend->autoStartTelegramIfSaved();
+
+    if (startMinimized) {
+        g_backend->startBypass();
+        /* Даже не создаём WebView2 при автозапуске в трее — мгновенный старт и ~4-6 МБ RAM! */
+    } else {
+        ShowWindow(g_hwnd, SW_SHOW);
+        UpdateWindow(g_hwnd);
+        createWebView();
+    }
+
+    MSG msg{};
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    g_backend.reset();
+    if (hMutex) CloseHandle(hMutex);
+    CoUninitialize();
+    return 0;
+}

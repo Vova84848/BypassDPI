@@ -1,0 +1,2490 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="obsidian">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BypassDPI 3.0</title>
+<style>
+/* ============================================================================
+   6 BESPOKE VISUAL THEMES (Glassmorphism + Layered Art Scenes)
+   ============================================================================ */
+:root, [data-theme="obsidian"] {
+  --bg:#06090F; --bg-grad:radial-gradient(120% 90% at 15% 10%,#0F2420 0%,#070B13 48%,#05070C 100%);
+  --panel:rgba(11,15,24,.74); --titlebar:rgba(9,13,21,.86);
+  --card1:rgba(19,26,39,.72); --card2:rgba(12,17,27,.82);
+  --surface:rgba(255,255,255,.04); --surface-h:rgba(255,255,255,.085);
+  --border:rgba(255,255,255,.09); --border-h:rgba(52,211,153,.30);
+  --shine:rgba(255,255,255,.10);
+  --shadow:0 16px 40px rgba(0,0,0,.46);
+  --text:#F8FAFC; --text2:#CBD5E1; --muted:#94A3B8; --dim:#64748B;
+  --accent:#34D399; --accent2:#10B981; --accent3:#06B6D4; --accent-fg:#03170F;
+  --accent-bg:rgba(16,185,129,.15); --accent-bd:rgba(52,211,153,.38);
+  --accent-glow:rgba(16,185,129,.52);
+  --mesh1:rgba(16,185,129,.22); --mesh2:rgba(6,182,212,.16);
+  --sky:#7DD3FC; --sky-bg:rgba(14,165,233,.16); --sky-bd:rgba(56,189,248,.36);
+  --ok:#34D399; --warn:#FBBF24; --err:#FB7185;
+  --err-bg:rgba(225,29,72,.16); --err-bd:rgba(251,113,133,.36);
+  --orb-off1:#27344A; --orb-off2:#0F1623;
+  --orb-on1:#148060; --orb-on2:#072E23; --orb-icon-on:#A7F3D0;
+  --input-bg:rgba(8,12,20,.84); --tbl-head:#101725; --tbl-sticky:#0B111C; --log-bg:rgba(7,10,17,.88);
+  --code-clr:#93C5FD; --lua-clr:#A7F3D0;
+  --dc-bg:rgba(13,18,29,.8); --dc-bd:#22304A; --dc-fg:#8DA9C4;
+  --dc-ok-bg:#0E241A; --dc-ok-bd:#1F6140; --dc-ok-fg:#39FF88;
+  --dc-err-bg:#281218; --dc-err-bd:#5E2530; --dc-err-fg:#FF6B6B;
+  --pop-bg:rgba(14,19,31,.94);
+  --l0:#64748B; --l1:#93C5FD; --l2:#34D399; --l3:#FBBF24; --l4:#FB7185;
+  --mono:'Cascadia Code','Consolas',monospace;
+  --sans:'Segoe UI Variable','Segoe UI',system-ui,sans-serif;
+}
+
+[data-theme="light"] {
+  --bg:#EAF0F8; --bg-grad:radial-gradient(120% 95% at 15% 5%,#DCFCE7 0%,#EBF2FC 45%,#EDE9FE 100%);
+  --panel:rgba(255,255,255,.72); --titlebar:rgba(255,255,255,.84);
+  --card1:rgba(255,255,255,.82); --card2:rgba(248,251,255,.88);
+  --surface:rgba(15,23,42,.04); --surface-h:rgba(15,23,42,.08);
+  --border:rgba(15,23,42,.10); --border-h:rgba(5,150,105,.32);
+  --shine:rgba(255,255,255,.98);
+  --shadow:0 12px 32px rgba(15,23,42,.09);
+  --text:#0F172A; --text2:#334155; --muted:#475569; --dim:#64748B;
+  --accent:#059669; --accent2:#10B981; --accent3:#0284C7; --accent-fg:#FFFFFF;
+  --accent-bg:rgba(5,150,105,.12); --accent-bd:rgba(5,150,105,.34);
+  --accent-glow:rgba(16,185,129,.42);
+  --mesh1:rgba(16,185,129,.22); --mesh2:rgba(99,102,241,.18);
+  --sky:#0284C7; --sky-bg:rgba(2,132,199,.11); --sky-bd:rgba(2,132,199,.30);
+  --ok:#059669; --warn:#D97706; --err:#E11D48;
+  --err-bg:rgba(225,29,72,.10); --err-bd:rgba(225,29,72,.28);
+  --orb-off1:#FFFFFF; --orb-off2:#DCE5F2;
+  --orb-on1:#10B981; --orb-on2:#047857; --orb-icon-on:#FFFFFF;
+  --input-bg:rgba(255,255,255,.92); --tbl-head:#E6EEF8; --tbl-sticky:#F7FAFE; --log-bg:rgba(244,247,252,.92);
+  --code-clr:#0369A1; --lua-clr:#047857;
+  --dc-bg:#F1F5F9; --dc-bd:#CBD5E1; --dc-fg:#475569;
+  --dc-ok-bg:#DCFCE7; --dc-ok-bd:#86EFAC; --dc-ok-fg:#15803D;
+  --dc-err-bg:#FFE4E6; --dc-err-bd:#FDA4AF; --dc-err-fg:#BE123C;
+  --pop-bg:rgba(255,255,255,.96);
+  --l0:#64748B; --l1:#0284C7; --l2:#059669; --l3:#D97706; --l4:#E11D48;
+}
+
+[data-theme="purple"] {
+  --bg:#090517; --bg-grad:radial-gradient(120% 95% at 80% 12%,#2B1254 0%,#120829 48%,#070411 100%);
+  --panel:rgba(18,11,38,.74); --titlebar:rgba(14,8,31,.86);
+  --card1:rgba(31,19,63,.68); --card2:rgba(17,10,37,.80);
+  --surface:rgba(216,180,254,.055); --surface-h:rgba(216,180,254,.11);
+  --border:rgba(192,132,252,.18); --border-h:rgba(216,180,254,.40);
+  --shine:rgba(243,232,255,.14);
+  --shadow:0 16px 42px rgba(6,0,22,.58);
+  --text:#FAF5FF; --text2:#E9D5FF; --muted:#C4B5FD; --dim:#8B73BA;
+  --accent:#C084FC; --accent2:#9333EA; --accent3:#EC4899; --accent-fg:#150426;
+  --accent-bg:rgba(168,85,247,.19); --accent-bd:rgba(216,180,254,.44);
+  --accent-glow:rgba(192,132,252,.58);
+  --mesh1:rgba(168,85,247,.32); --mesh2:rgba(236,72,153,.22);
+  --sky:#A5B4FC; --sky-bg:rgba(129,140,248,.18); --sky-bd:rgba(165,180,252,.38);
+  --ok:#4ADE80; --warn:#FBBF24; --err:#FB7185;
+  --err-bg:rgba(244,63,94,.18); --err-bd:rgba(251,113,133,.38);
+  --orb-off1:#352263; --orb-off2:#160D30;
+  --orb-on1:#9333EA; --orb-on2:#4C1D95; --orb-icon-on:#FAF5FF;
+  --input-bg:rgba(13,8,29,.84); --tbl-head:#1B1238; --tbl-sticky:#130C29; --log-bg:rgba(10,6,23,.88);
+  --code-clr:#C4B5FD; --lua-clr:#F0ABFC;
+  --dc-bg:rgba(20,13,41,.82); --dc-bd:#3B276B; --dc-fg:#C4B5FD;
+  --dc-ok-bg:#112621; --dc-ok-bd:#226348; --dc-ok-fg:#4ADE80;
+  --dc-err-bg:#2E1220; --dc-err-bd:#6B243E; --dc-err-fg:#FDA4AF;
+  --pop-bg:rgba(22,14,46,.95);
+  --l0:#8B73BA; --l1:#C4B5FD; --l2:#4ADE80; --l3:#FBBF24; --l4:#FB7185;
+}
+
+[data-theme="anime"] {
+  --bg:#13091B; --bg-grad:radial-gradient(125% 95% at 78% 10%,#3D1638 0%,#1E0E2E 45%,#100718 100%);
+  --panel:rgba(28,14,39,.72); --titlebar:rgba(23,11,33,.84);
+  --card1:rgba(45,21,58,.64); --card2:rgba(25,12,37,.78);
+  --surface:rgba(255,182,213,.065); --surface-h:rgba(255,182,213,.13);
+  --border:rgba(255,153,195,.22); --border-h:rgba(255,153,195,.48);
+  --shine:rgba(255,224,238,.18);
+  --shadow:0 16px 42px rgba(12,2,20,.56);
+  --text:#FFF5FA; --text2:#FDE2F0; --muted:#E2B1CD; --dim:#A97697;
+  --accent:#FF6B9D; --accent2:#F43F5E; --accent3:#7DD3FC; --accent-fg:#220411;
+  --accent-bg:rgba(255,107,157,.20); --accent-bd:rgba(255,148,188,.50);
+  --accent-glow:rgba(255,107,157,.62);
+  --mesh1:rgba(255,107,157,.32); --mesh2:rgba(125,211,252,.22);
+  --sky:#7DD3FC; --sky-bg:rgba(56,189,248,.18); --sky-bd:rgba(125,211,252,.42);
+  --ok:#6EE7B7; --warn:#FDE047; --err:#FDA4AF;
+  --err-bg:rgba(244,63,94,.20); --err-bd:rgba(253,164,175,.42);
+  --orb-off1:#4B235B; --orb-off2:#1F0E2B;
+  --orb-on1:#EC4899; --orb-on2:#701A45; --orb-icon-on:#FFF1F7;
+  --input-bg:rgba(20,10,29,.82); --tbl-head:#281337; --tbl-sticky:#1D0E29; --log-bg:rgba(16,8,24,.86);
+  --code-clr:#7DD3FC; --lua-clr:#FBCFE8;
+  --dc-bg:rgba(29,14,42,.82); --dc-bd:#522763; --dc-fg:#F9A8D4;
+  --dc-ok-bg:#102924; --dc-ok-bd:#1E6655; --dc-ok-fg:#6EE7B7;
+  --dc-err-bg:#331222; --dc-err-bd:#7A2346; --dc-err-fg:#FDA4AF;
+  --pop-bg:rgba(33,16,46,.95);
+  --l0:#A97697; --l1:#7DD3FC; --l2:#6EE7B7; --l3:#FDE047; --l4:#FB7185;
+}
+
+[data-theme="cyber"] {
+  --bg:#05060C; --bg-grad:radial-gradient(115% 90% at 50% 0%,#151230 0%,#080A16 50%,#04050A 100%);
+  --panel:rgba(9,12,24,.78); --titlebar:rgba(7,9,18,.90);
+  --card1:rgba(13,18,34,.74); --card2:rgba(8,11,22,.84);
+  --surface:rgba(0,240,255,.05); --surface-h:rgba(0,240,255,.11);
+  --border:rgba(0,240,255,.22); --border-h:rgba(0,240,255,.54);
+  --shine:rgba(0,240,255,.18);
+  --shadow:0 14px 40px rgba(0,0,0,.66), 0 0 28px rgba(0,240,255,.08);
+  --text:#ECFEFF; --text2:#CFFAFE; --muted:#7DD3E8; --dim:#4D8496;
+  --accent:#00F0FF; --accent2:#FF2A85; --accent3:#FCEE09; --accent-fg:#021217;
+  --accent-bg:rgba(0,240,255,.15); --accent-bd:rgba(0,240,255,.48);
+  --accent-glow:rgba(0,240,255,.62);
+  --mesh1:rgba(0,240,255,.22); --mesh2:rgba(255,42,133,.22);
+  --sky:#FF5CA8; --sky-bg:rgba(255,42,133,.18); --sky-bd:rgba(255,42,133,.44);
+  --ok:#00F5A0; --warn:#FCEE09; --err:#FF2A85;
+  --err-bg:rgba(255,42,133,.18); --err-bd:rgba(255,42,133,.46);
+  --orb-off1:#1A2942; --orb-off2:#090D18;
+  --orb-on1:#00A8C6; --orb-on2:#042D3C; --orb-icon-on:#E0FFFF;
+  --input-bg:rgba(7,10,19,.86); --tbl-head:#0E1528; --tbl-sticky:#0A0F1E; --log-bg:rgba(6,8,16,.90);
+  --code-clr:#00F0FF; --lua-clr:#FCEE09;
+  --dc-bg:rgba(10,15,29,.84); --dc-bd:#1B445C; --dc-fg:#67E8F9;
+  --dc-ok-bg:#062620; --dc-ok-bd:#0D6E59; --dc-ok-fg:#00F5A0;
+  --dc-err-bg:#2E0B1D; --dc-err-bd:#7A1645; --dc-err-fg:#FF5CA8;
+  --pop-bg:rgba(10,14,28,.96);
+  --l0:#4D8496; --l1:#00F0FF; --l2:#00F5A0; --l3:#FCEE09; --l4:#FF2A85;
+}
+
+[data-theme="ocean"] {
+  --bg:#050D1A; --bg-grad:radial-gradient(125% 95% at 20% 10%,#0D2F4F 0%,#07162B 48%,#040B16 100%);
+  --panel:rgba(9,21,40,.74); --titlebar:rgba(7,17,34,.86);
+  --card1:rgba(15,34,62,.68); --card2:rgba(10,22,43,.82);
+  --surface:rgba(56,189,248,.055); --surface-h:rgba(56,189,248,.11);
+  --border:rgba(125,211,252,.16); --border-h:rgba(56,189,248,.40);
+  --shine:rgba(186,230,253,.14);
+  --shadow:0 16px 42px rgba(2,8,22,.54);
+  --text:#F0F9FF; --text2:#BAE6FD; --muted:#7DB4DB; --dim:#5280A6;
+  --accent:#38BDF8; --accent2:#2DD4BF; --accent3:#818CF8; --accent-fg:#031826;
+  --accent-bg:rgba(56,189,248,.17); --accent-bd:rgba(56,189,248,.44);
+  --accent-glow:rgba(56,189,248,.56);
+  --mesh1:rgba(56,189,248,.26); --mesh2:rgba(45,212,191,.20);
+  --sky:#2DD4BF; --sky-bg:rgba(45,212,191,.16); --sky-bd:rgba(45,212,191,.38);
+  --ok:#2DD4BF; --warn:#FBBF24; --err:#FB7185;
+  --err-bg:rgba(244,63,94,.16); --err-bd:rgba(251,113,133,.36);
+  --orb-off1:#1C3B61; --orb-off2:#0B1A30;
+  --orb-on1:#0284C7; --orb-on2:#082F49; --orb-icon-on:#E0F2FE;
+  --input-bg:rgba(8,19,36,.84); --tbl-head:#0E2340; --tbl-sticky:#0B1B32; --log-bg:rgba(6,15,29,.88);
+  --code-clr:#7DD3FC; --lua-clr:#5EEAD4;
+  --dc-bg:rgba(11,26,48,.82); --dc-bd:#1F456E; --dc-fg:#7DD3FC;
+  --dc-ok-bg:#0B292A; --dc-ok-bd:#166566; --dc-ok-fg:#2DD4BF;
+  --dc-err-bg:#2B1420; --dc-err-bd:#63263B; --dc-err-fg:#FDA4AF;
+  --pop-bg:rgba(12,26,50,.96);
+  --l0:#5280A6; --l1:#7DD3FC; --l2:#2DD4BF; --l3:#FBBF24; --l4:#FB7185;
+}
+
+*{box-sizing:border-box;margin:0;padding:0;user-select:none}
+html,body{
+  height:100%;overflow:hidden;background:var(--bg);background-image:var(--bg-grad);color:var(--text);
+  font-family:var(--sans);font-size:13px;-webkit-font-smoothing:antialiased;
+  transition:background .35s ease,color .22s ease;
+}
+
+/* Living twin aurora glow behind glass */
+body::before, body::after{
+  content:"";position:fixed;pointer-events:none;z-index:0;border-radius:50%;filter:blur(85px);
+  transition:opacity .55s ease,background .4s ease,transform .7s ease;
+}
+body::before{
+  width:680px;height:520px;left:18%;top:4%;
+  background:radial-gradient(circle,var(--mesh1),transparent 68%);
+  opacity:.85;animation:floatOrb1 14s ease-in-out infinite alternate;
+}
+body::after{
+  width:560px;height:460px;right:2%;bottom:0%;
+  background:radial-gradient(circle,var(--mesh2),transparent 68%);
+  opacity:.78;animation:floatOrb2 18s ease-in-out infinite alternate;
+}
+body.active-glow::before{opacity:1;transform:scale(1.18)}
+@keyframes floatOrb1{0%{transform:translate(0,0)}100%{transform:translate(45px,28px)}}
+@keyframes floatOrb2{0%{transform:translate(0,0)}100%{transform:translate(-38px,-24px)}}
+
+/* Foreground depth-of-field falling Sakura petals OVER glass panels (pointer-events:none!) */
+.sakura-layer{position:fixed;inset:0;pointer-events:none;z-index:45;overflow:hidden;display:none}
+[data-theme="anime"] .sakura-layer{display:block}
+.petal{
+  position:absolute;top:-30px;
+  background:radial-gradient(circle at 30% 30%,#FFF0F6 0%,#FF9EC0 48%,#FF5C93 100%);
+  border-radius:100% 0 100% 0;opacity:0;
+  box-shadow:0 0 10px rgba(255,107,157,.45);
+  animation:sakuraDrift linear infinite;
+}
+.petal.blur{filter:blur(1.4px)}
+@keyframes sakuraDrift{
+  0%{transform:translate3d(0,-30px,0) rotate(0deg) rotateX(0deg);opacity:0}
+  8%{opacity:.78}
+  50%{transform:translate3d(85px,50vh,0) rotate(170deg) rotateX(60deg);opacity:.72}
+  90%{opacity:.58}
+  100%{transform:translate3d(175px,106vh,0) rotate(360deg) rotateX(120deg);opacity:0}
+}
+
+.app{position:relative;z-index:2;display:flex;flex-direction:column;height:100vh}
+
+/* ---- Titlebar ---- */
+.titlebar{
+  height:48px;min-height:48px;background:var(--titlebar);
+  border-bottom:1px solid var(--border);backdrop-filter:blur(20px);
+  display:flex;align-items:center;padding:0 10px 0 18px;gap:8px;position:relative;z-index:55;
+}
+.tb-drag{flex:1;height:100%;display:flex;align-items:center;gap:10px;cursor:default}
+.dot{
+  width:10px;height:10px;border-radius:50%;background:var(--dim);
+  box-shadow:0 0 0 3px var(--surface);transition:.3s;
+}
+.dot.on{background:var(--accent);box-shadow:0 0 14px var(--accent-glow),0 0 0 3px var(--accent-bg)}
+.brand{font-weight:800;font-size:14.5px;letter-spacing:.35px}
+.badge{
+  font-size:10px;font-weight:800;color:var(--accent);background:var(--accent-bg);
+  border:1px solid var(--accent-bd);border-radius:10px;padding:2px 8px;letter-spacing:.35px;
+}
+
+.tb-pill{
+  height:29px;padding:0 12px;border-radius:15px;font-size:11.5px;font-weight:700;cursor:pointer;
+  background:var(--surface);color:var(--text);border:1px solid var(--border);
+  display:inline-flex;align-items:center;gap:7px;transition:.18s;
+}
+.tb-pill:hover{background:var(--surface-h);border-color:var(--accent-bd)}
+.swatch-dot{
+  width:11px;height:11px;border-radius:50%;
+  background:linear-gradient(135deg,var(--accent),var(--accent2));
+  box-shadow:0 0 10px var(--accent-glow);
+}
+.mode-pill{
+  height:29px;padding:0 13px;border-radius:15px;font-size:11.5px;font-weight:700;cursor:pointer;
+  background:var(--accent-bg);color:var(--accent);border:1px solid var(--accent-bd);transition:.18s;
+}
+.mode-pill:hover{filter:brightness(1.14)}
+.mode-pill.pro{background:var(--sky-bg);color:var(--sky);border-color:var(--sky-bd)}
+
+.lang-pill{
+  display:flex;background:var(--surface);border:1px solid var(--border);border-radius:15px;padding:2px;gap:2px;cursor:pointer;
+}
+.lang-pill span{font-size:10px;font-weight:800;padding:3px 7px;border-radius:11px;color:var(--dim);transition:.18s}
+.lang-pill span.act{background:var(--accent-bg);color:var(--accent)}
+
+.win-btns{display:flex;gap:3px;margin-left:4px}
+.wbtn{
+  width:34px;height:28px;border:none;background:transparent;color:var(--muted);border-radius:8px;
+  display:grid;place-items:center;cursor:pointer;transition:.15s;
+}
+.wbtn:hover{background:var(--surface-h);color:var(--text)}
+.wbtn.close:hover{background:#E11D48;color:#fff}
+.wbtn svg{width:13px;height:13px;stroke:currentColor;stroke-width:1.75;fill:none;stroke-linecap:round;stroke-linejoin:round}
+
+/* ---- Floating Theme Picker Popover ---- */
+.theme-pop{
+  position:fixed;top:54px;right:116px;z-index:90;width:366px;padding:15px;border-radius:20px;
+  background:var(--pop-bg);border:1px solid var(--border-h);
+  box-shadow:0 24px 60px rgba(0,0,0,.58),inset 0 1px 0 var(--shine);
+  backdrop-filter:blur(24px);
+  opacity:0;transform:translateY(-8px) scale(.97);pointer-events:none;transition:.2s cubic-bezier(.2,.8,.2,1);
+}
+.theme-pop.open{opacity:1;transform:none;pointer-events:auto}
+.theme-pop-hdr{font-size:10.5px;font-weight:800;letter-spacing:1.4px;text-transform:uppercase;color:var(--dim);margin-bottom:11px}
+.theme-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.theme-card{
+  border-radius:14px;padding:10px;cursor:pointer;text-align:left;
+  border:1.5px solid var(--border);background:var(--surface);transition:.18s;
+  display:flex;flex-direction:column;gap:8px;position:relative;overflow:hidden;
+}
+.theme-card:hover{border-color:var(--border-h);transform:translateY(-2px)}
+.theme-card.active{border-color:var(--accent);background:var(--accent-bg);box-shadow:0 0 20px var(--accent-bg)}
+.theme-preview{
+  height:46px;border-radius:10px;display:flex;overflow:hidden;border:1px solid rgba(128,128,128,.22);position:relative;
+}
+.tp-side{width:25%;height:100%}
+.tp-main{flex:1;height:100%;display:flex;align-items:center;justify-content:center;gap:7px;position:relative}
+.tp-orb{width:20px;height:20px;border-radius:50%}
+.tp-bar{width:32px;height:6px;border-radius:3px;opacity:.8}
+.theme-meta{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.theme-name{font-size:12px;font-weight:800;color:var(--text)}
+.theme-tag{font-size:10px;color:var(--muted);font-weight:600}
+.theme-check{
+  position:absolute;top:7px;right:7px;width:17px;height:17px;border-radius:50%;
+  background:var(--accent);color:var(--accent-fg);font-size:10px;font-weight:900;
+  display:none;place-items:center;box-shadow:0 2px 8px var(--accent-glow);
+}
+.theme-card.active .theme-check{display:grid}
+
+/* ---- Main Shell & Sidebar ---- */
+.body{flex:1;display:flex;min-height:0}
+.sidebar{
+  width:228px;min-width:228px;background:var(--panel);border-right:1px solid var(--border);
+  backdrop-filter:blur(18px);position:relative;overflow:hidden;
+  padding:14px 11px 12px;display:flex;flex-direction:column;gap:4px;
+}
+/* Decorative sakura sprig clinging onto sidebar corner in Anime theme */
+.sb-sakura{
+  position:absolute;right:-6px;bottom:76px;width:128px;height:128px;pointer-events:none;
+  opacity:0;transition:opacity .4s ease;z-index:0;
+}
+[data-theme="anime"] .sb-sakura{opacity:.82}
+
+.nav-item{
+  position:relative;z-index:1;
+  height:42px;padding:0 13px;border-radius:13px;display:flex;align-items:center;gap:11px;
+  color:var(--dim);font-weight:600;cursor:pointer;border:1px solid transparent;transition:.18s;
+}
+.nav-item:hover{background:var(--surface);color:var(--text)}
+.nav-item.active{
+  background:linear-gradient(90deg,var(--accent-bg),transparent 120%);
+  color:var(--text);font-weight:700;border-color:var(--accent-bd);
+  box-shadow:inset 0 1px 0 var(--shine),0 4px 16px rgba(0,0,0,.18);
+}
+.nav-item.active::before{
+  content:"";position:absolute;left:0;top:9px;bottom:9px;width:3.5px;border-radius:0 4px 4px 0;
+  background:linear-gradient(180deg,var(--accent),var(--accent2));
+  box-shadow:0 0 12px var(--accent-glow);
+}
+.nav-item.hidden{display:none}
+.nav-item svg{width:17px;height:17px;stroke:currentColor;stroke-width:1.9;fill:none;stroke-linecap:round;stroke-linejoin:round;opacity:.85}
+.nav-item.active svg{color:var(--accent);opacity:1;filter:drop-shadow(0 0 6px var(--accent-glow))}
+
+.sb-footer{
+  position:relative;z-index:1;margin-top:auto;padding:12px;border-radius:15px;
+  background:var(--surface);border:1px solid var(--border);backdrop-filter:blur(10px);
+  display:flex;flex-direction:column;gap:8px;
+}
+.sb-row{display:flex;align-items:center;justify-content:space-between;font-size:11.5px;color:var(--muted)}
+.sb-led{display:inline-flex;align-items:center;gap:6px;font-weight:800;color:var(--text2)}
+.sb-led i{width:7px;height:7px;border-radius:50%;background:var(--dim);display:inline-block;transition:.25s}
+.sb-led i.on{background:var(--ok);box-shadow:0 0 10px var(--ok)}
+
+.content{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;overflow-y:auto;padding:18px 22px}
+.page{display:none;flex-direction:column;gap:14px;flex:1 0 auto;min-height:100%;animation:fadeIn .22s ease}
+.page.fill{flex:1 1 0;min-height:0;height:100%;overflow:hidden}
+.page.active{display:flex}
+@keyframes fadeIn{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
+
+::-webkit-scrollbar{width:8px;height:8px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--border-h);border-radius:4px}
+::-webkit-scrollbar-thumb:hover{background:var(--accent)}
+
+/* ---- Frosted Glass Cards ---- */
+.card{
+  background:linear-gradient(160deg,var(--card1),var(--card2));
+  border:1px solid var(--border);border-radius:20px;padding:18px 20px;
+  box-shadow:var(--shadow),inset 0 1px 0 var(--shine);
+  backdrop-filter:blur(18px);position:relative;
+  transition:border-color .22s,box-shadow .22s;
+}
+.card:hover{border-color:var(--border-h)}
+/* Cyberpunk subtle glowing HUD corner brackets */
+[data-theme="cyber"] .card::before, [data-theme="cyber"] .card::after{
+  content:"";position:absolute;width:14px;height:14px;pointer-events:none;z-index:4;
+}
+[data-theme="cyber"] .card::before{top:-1px;left:-1px;border-top:2px solid var(--accent);border-left:2px solid var(--accent);border-radius:6px 0 0 0}
+[data-theme="cyber"] .card::after{bottom:-1px;right:-1px;border-bottom:2px solid var(--accent2);border-right:2px solid var(--accent2);border-radius:0 0 6px 0}
+
+.card-title{
+  font-size:10px;font-weight:800;letter-spacing:1.6px;color:var(--dim);
+  text-transform:uppercase;margin-bottom:13px;display:flex;align-items:center;gap:8px;
+}
+.card-title::before{
+  content:"";width:7px;height:7px;border-radius:2px;
+  background:linear-gradient(135deg,var(--accent),var(--accent2));
+  box-shadow:0 0 8px var(--accent-glow);
+}
+.row{display:flex;align-items:center;gap:12px}
+.row-between{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.col{display:flex;flex-direction:column;gap:10px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+
+.mini-card{
+  background:linear-gradient(165deg,var(--card1),var(--card2));
+  border:1px solid var(--border);border-radius:16px;padding:14px 18px;
+  box-shadow:inset 0 1px 0 var(--shine),0 6px 20px rgba(0,0,0,.16);
+  backdrop-filter:blur(14px);
+  display:flex;flex-direction:column;gap:5px;transition:border-color .18s,transform .18s;
+}
+.mini-card:hover{border-color:var(--border-h);transform:translateY(-1px)}
+.mini-head{display:flex;align-items:center;justify-content:space-between}
+.mini-ico{
+  width:28px;height:28px;border-radius:9px;background:var(--accent-bg);border:1px solid var(--accent-bd);
+  display:grid;place-items:center;color:var(--accent);
+}
+.mini-ico svg{width:14px;height:14px;stroke:currentColor;stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.mini-lbl{font-size:10px;font-weight:800;letter-spacing:1.15px;color:var(--dim);text-transform:uppercase}
+.mini-val{font-size:19px;font-weight:800;color:var(--text)}
+
+/* ============================================================================
+   HERO SHOWCASE CARD + BESPOKE PER-THEME VECTOR ARTWORK OVERLAYS
+   ============================================================================ */
+.hero{
+  flex:1;min-height:340px;display:flex;flex-direction:column;align-items:center;justify-content:space-between;
+  gap:14px;text-align:center;position:relative;overflow:hidden;padding:18px 24px 20px;
+}
+.hero-scene{
+  position:absolute;inset:0;pointer-events:none;z-index:0;opacity:0;transition:opacity .45s ease;overflow:hidden;
+}
+[data-theme="anime"]    .scene-anime{opacity:1}
+[data-theme="cyber"]    .scene-cyber{opacity:1}
+[data-theme="obsidian"] .scene-obsidian{opacity:1}
+[data-theme="purple"]   .scene-purple{opacity:1}
+[data-theme="ocean"]    .scene-ocean{opacity:1}
+[data-theme="light"]    .scene-light{opacity:1}
+
+/* Animated elements inside bespoke scenes */
+@keyframes slowSpin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
+@keyframes gentleSway{0%,100%{transform:rotate(0deg)}50%{transform:rotate(1.8deg)}}
+@keyframes waveSlide{0%{transform:translateX(0)}100%{transform:translateX(-50%)}}
+@keyframes twinkle{0%,100%{opacity:.35}50%{opacity:1}}
+
+.sakura-bough-l{position:absolute;top:-10px;left:-14px;width:430px;max-width:44%;transform-origin:0 0;animation:gentleSway 7s ease-in-out infinite}
+.sakura-bough-r{position:absolute;top:-10px;right:-14px;width:390px;max-width:42%;transform-origin:100% 0;animation:gentleSway 8.5s ease-in-out infinite reverse}
+.sakura-horizon{position:absolute;left:0;right:0;bottom:-6px;width:100%;height:190px;opacity:.55}
+.sakura-moon{position:absolute;right:11%;top:16%;width:128px;height:128px;opacity:.68;filter:drop-shadow(0 0 28px rgba(255,155,195,.55))}
+.jp-tag{
+  position:absolute;left:22px;bottom:16px;font-size:11px;font-weight:800;letter-spacing:4px;
+  color:rgba(255,182,213,.42);pointer-events:none;
+}
+
+.cyber-grid-svg{position:absolute;inset:0;width:100%;height:100%}
+.cyber-tag{
+  position:absolute;right:22px;bottom:14px;font-family:var(--mono);font-size:10px;font-weight:700;
+  letter-spacing:2px;color:rgba(0,240,255,.45);
+}
+
+.ocean-waves{position:absolute;left:0;bottom:-8px;width:200%;height:165px;animation:waveSlide 14s linear infinite;opacity:.45}
+.ocean-waves.w2{height:130px;animation-duration:21s;animation-direction:reverse;opacity:.32}
+
+.hero-top{
+  position:relative;z-index:2;width:100%;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+}
+.hero-chip{
+  display:inline-flex;align-items:center;gap:7px;padding:5px 12px;border-radius:20px;
+  background:var(--surface);border:1px solid var(--border);backdrop-filter:blur(10px);
+  font-size:11px;font-weight:700;color:var(--text2);
+}
+.hero-chip b{color:var(--accent)}
+
+.hero-center{
+  position:relative;z-index:2;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;margin:auto 0;
+}
+
+/* Centerpiece Power Orb */
+.orb-wrap{position:relative;display:grid;place-items:center;padding:12px}
+.orb-arc{
+  position:absolute;inset:-6px;width:calc(100% + 12px);height:calc(100% + 12px);pointer-events:none;
+  opacity:.35;transition:opacity .35s;animation:slowSpin 14s linear infinite;
+}
+.orb.on ~ .orb-arc, .orb-wrap.on .orb-arc{opacity:1;animation-duration:5.5s}
+
+.orb{
+  width:176px;height:176px;border-radius:50%;position:relative;border:none;cursor:pointer;
+  background:radial-gradient(circle at 30% 22%,var(--orb-off1),var(--orb-off2) 76%);
+  box-shadow:0 0 0 1.5px var(--border-h),0 22px 50px rgba(0,0,0,.48),inset 0 2px 10px var(--shine);
+  display:grid;place-items:center;
+  transition:transform .2s cubic-bezier(.2,.8,.2,1),box-shadow .35s,background .35s;
+}
+.orb.sm{width:68px;height:68px}
+.orb.md{width:124px;height:124px}
+.orb::before,.orb::after{
+  content:"";position:absolute;border-radius:50%;pointer-events:none;transition:.35s;
+}
+.orb::before{inset:-12px;border:1.5px solid var(--border)}
+.orb::after{inset:-24px;border:1.5px solid transparent;opacity:0}
+.orb:hover:not(:disabled){transform:scale(1.04)}
+.orb:active:not(:disabled){transform:scale(.95)}
+.orb:disabled{opacity:.48;cursor:not-allowed}
+.orb svg{width:42%;height:42%;stroke:var(--muted);stroke-width:2.15;fill:none;stroke-linecap:round;transition:.3s}
+.orb.on{
+  background:radial-gradient(circle at 30% 22%,var(--orb-on1),var(--orb-on2) 76%);
+  box-shadow:0 0 56px var(--accent-glow),0 0 0 2px var(--accent),inset 0 3px 16px rgba(255,255,255,.30);
+  animation:orbPulse 2.6s ease-in-out infinite;
+}
+.orb.on::before{border-color:var(--accent-bd)}
+.orb.on::after{border-color:var(--accent);opacity:.65;animation:orbRing 2.4s ease-out infinite}
+.orb.on svg{stroke:var(--orb-icon-on);filter:drop-shadow(0 0 12px var(--accent-glow))}
+@keyframes orbPulse{
+  0%,100%{box-shadow:0 0 42px var(--accent-glow),0 0 0 2px var(--accent),inset 0 3px 14px rgba(255,255,255,.24)}
+  50%{box-shadow:0 0 74px var(--accent-glow),0 0 0 2.5px var(--accent),inset 0 3px 18px rgba(255,255,255,.36)}
+}
+@keyframes orbRing{0%{transform:scale(.94);opacity:.72}100%{transform:scale(1.22);opacity:0}}
+
+.hero-title{font-size:25px;font-weight:800;letter-spacing:.25px}
+.hero-title.on{
+  background:linear-gradient(90deg,var(--accent),var(--accent3),var(--accent));
+  -webkit-background-clip:text;-webkit-text-fill-color:transparent;
+}
+.pill{
+  font-size:12px;font-weight:700;color:var(--text2);background:var(--surface);
+  border:1px solid var(--border);backdrop-filter:blur(10px);border-radius:16px;padding:6px 16px;
+}
+.hint{font-size:12px;color:var(--muted);line-height:1.5;max-width:600px}
+
+/* Live protected services strip at bottom of Hero */
+.svc-strip{
+  position:relative;z-index:2;display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;
+}
+.svc-pill{
+  display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:20px;
+  font-size:11px;font-weight:700;color:var(--muted);
+  background:var(--surface);border:1px solid var(--border);backdrop-filter:blur(8px);
+  transition:.25s;
+}
+.svc-pill i{width:6px;height:6px;border-radius:50%;background:var(--dim);transition:.3s}
+body.active-glow .svc-pill{color:var(--text);border-color:var(--accent-bd);background:var(--accent-bg)}
+body.active-glow .svc-pill i{background:var(--accent);box-shadow:0 0 8px var(--accent-glow)}
+
+/* ---- Controls ---- */
+.btn{
+  height:46px;padding:0 18px;border-radius:14px;font-size:13px;font-weight:700;cursor:pointer;
+  background:linear-gradient(165deg,var(--card1),var(--card2));color:var(--text);
+  border:1px solid var(--border);box-shadow:inset 0 1px 0 var(--shine);backdrop-filter:blur(14px);
+  transition:.18s;display:inline-flex;align-items:center;justify-content:center;gap:9px;
+}
+.btn:hover:not(:disabled){border-color:var(--border-h);transform:translateY(-1px);box-shadow:0 8px 24px rgba(0,0,0,.25),inset 0 1px 0 var(--shine)}
+.btn:active:not(:disabled){transform:none}
+.btn:disabled{opacity:.42;cursor:not-allowed}
+.btn.sm{height:35px;padding:0 13px;font-size:11.5px;border-radius:10px}
+.btn.primary{
+  background:linear-gradient(100deg,var(--accent2),var(--accent));color:var(--accent-fg);
+  border:none;font-weight:800;box-shadow:0 8px 24px var(--accent-bg);
+}
+.btn.primary:hover:not(:disabled){filter:brightness(1.08);color:var(--accent-fg)}
+.btn.sky{background:var(--sky-bg);color:var(--sky);border-color:var(--sky-bd)}
+.btn.sky:hover:not(:disabled){filter:brightness(1.14)}
+.btn.emerald{background:var(--accent-bg);color:var(--accent);border-color:var(--accent-bd)}
+.btn.emerald:hover:not(:disabled){filter:brightness(1.14)}
+.btn.danger{background:var(--err-bg);color:var(--err);border-color:var(--err-bd)}
+.btn.danger:hover:not(:disabled){filter:brightness(1.14)}
+.btn svg{width:16px;height:16px;stroke:currentColor;stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
+
+input[type=text],input[type=number],select,textarea{
+  background:var(--input-bg);color:var(--text);border:1px solid var(--border);
+  border-radius:11px;padding:8px 12px;font-family:var(--sans);font-size:12.5px;outline:none;transition:border-color .16s,box-shadow .16s;
+}
+input:focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-bg)}
+textarea, .mono-input{font-family:var(--mono);font-size:11.5px;user-select:text}
+textarea{width:100%;resize:vertical;line-height:1.45}
+select option{background:var(--tbl-head);color:var(--text)}
+
+label.chk{display:flex;align-items:center;gap:9px;cursor:pointer;color:var(--text2);font-size:12.5px}
+label.chk input{accent-color:var(--accent);width:15px;height:15px;cursor:pointer}
+
+/* ---- Logs ---- */
+.log-box{
+  background:var(--log-bg);border:1px solid var(--border);border-radius:13px;
+  padding:11px;font-family:var(--mono);font-size:11.5px;line-height:1.52;
+  overflow-y:auto;user-select:text;white-space:pre-wrap;word-break:break-word;
+}
+.l0{color:var(--l0)}.l1{color:var(--l1)}.l2{color:var(--l2)}.l3{color:var(--l3)}.l4{color:var(--l4)}
+
+/* ---- Table (AutoTest) ---- */
+.tbl-wrap{flex:1;min-height:220px;overflow:auto;border:1px solid var(--border);border-radius:14px;background:var(--input-bg)}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{padding:9px 10px;border-bottom:1px solid var(--border);text-align:center;white-space:nowrap;color:var(--text2)}
+th{position:sticky;top:0;background:var(--tbl-head);color:var(--muted);font-weight:800;font-size:10.5px;text-transform:uppercase;z-index:2}
+td:first-child,th:first-child{text-align:left;position:sticky;left:0;background:var(--tbl-sticky);z-index:1;max-width:300px;overflow:hidden;text-overflow:ellipsis;font-weight:600;color:var(--text)}
+th:first-child{background:var(--tbl-head);z-index:3}
+tr{cursor:pointer}
+tr:hover td{background:var(--surface-h)}
+tr.best td{background:var(--accent-bg)}
+tr.running td{background:var(--sky-bg)}
+tr.baseline-row td{background:var(--surface);border-bottom:2px solid var(--border-h);font-style:italic}
+th.th-blocked::after{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--err);margin-left:5px;vertical-align:middle;box-shadow:0 0 6px var(--err)}
+.auto-verdict{
+  display:none;padding:8px 12px;border-radius:11px;font-size:12px;font-weight:700;
+  background:var(--accent-bg);border:1px solid var(--accent-bd);color:var(--text);
+}
+.auto-verdict.show{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.auto-verdict.warn{background:rgba(251,191,36,.12);border-color:rgba(251,191,36,.38);color:var(--warn)}
+.pbar{height:8px;border-radius:5px;background:var(--surface);border:1px solid var(--border);overflow:hidden}
+.pbar > div{height:100%;width:0;background:linear-gradient(90deg,var(--accent2),var(--accent));transition:width .25s;box-shadow:0 0 12px var(--accent-glow)}
+
+/* ---- Telegram QR & DC pills ---- */
+.qr-box{background:#fff;padding:10px;border-radius:14px;display:inline-flex;align-items:center;justify-content:center;box-shadow:0 6px 20px rgba(0,0,0,.20)}
+.dc-pills{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
+.dc-pill{
+  padding:8px 4px;border-radius:10px;text-align:center;font-family:var(--mono);font-size:11px;font-weight:700;
+  background:var(--dc-bg);color:var(--dc-fg);border:1px solid var(--dc-bd);
+}
+.dc-pill.ok{background:var(--dc-ok-bg);color:var(--dc-ok-fg);border-color:var(--dc-ok-bd)}
+.dc-pill.fail{background:var(--dc-err-bg);color:var(--dc-err-fg);border-color:var(--dc-err-bd)}
+
+/* ---- Toast ---- */
+.toast{
+  position:fixed;bottom:20px;right:24px;z-index:99;padding:10px 16px;border-radius:13px;
+  background:var(--pop-bg);color:var(--text);border:1px solid var(--accent-bd);
+  box-shadow:0 12px 32px rgba(0,0,0,.45);backdrop-filter:blur(18px);
+  font-size:12.5px;font-weight:700;
+  opacity:0;transform:translateY(10px);pointer-events:none;transition:.22s;
+}
+.toast.show{opacity:1;transform:none}
+.toast.err{border-color:var(--err-bd);color:var(--err)}
+.param-row{display:flex;align-items:center;justify-content:space-between;gap:12px;color:var(--text2)}
+.param-row .plbl{display:inline-flex;align-items:center;gap:7px}
+.param-row input[type=number],.param-row select,.param-row input[type=text]{width:260px}
+
+/* ---- Interactive (?) Help Badges & Floating Glass Tooltip ---- */
+.help-q{
+  display:inline-grid;place-items:center;flex:0 0 18px;width:18px;height:18px;border-radius:50%;
+  font-family:var(--sans);font-size:11px;font-weight:800;line-height:1;font-style:normal;
+  color:var(--accent);background:var(--accent-bg);border:1px solid var(--accent-bd);
+  cursor:help;transition:.16s;text-transform:none;letter-spacing:0;
+}
+.help-q:hover{background:var(--accent);color:var(--accent-fg);box-shadow:0 0 12px var(--accent-glow);transform:scale(1.1)}
+.help-tip{
+  position:fixed;z-index:220;max-width:360px;padding:13px 15px;border-radius:15px;
+  background:var(--pop-bg);color:var(--text);border:1px solid var(--accent-bd);
+  box-shadow:0 20px 52px rgba(0,0,0,.62),inset 0 1px 0 var(--shine);
+  backdrop-filter:blur(22px);pointer-events:none;
+  opacity:0;transform:translateY(4px) scale(.98);transition:opacity .15s ease,transform .15s ease;
+}
+.help-tip.show{opacity:1;transform:none}
+.ht-title{font-size:12.5px;font-weight:800;color:var(--accent);margin-bottom:6px;display:flex;align-items:center;gap:6px}
+.ht-body{font-size:12px;line-height:1.5;color:var(--text2);white-space:pre-line}
+.ht-rec{
+  margin-top:8px;padding:7px 10px;border-radius:10px;font-size:11.5px;line-height:1.45;
+  background:var(--accent-bg);border:1px solid var(--accent-bd);color:var(--text);font-weight:600;
+}
+.dl-row{display:flex;align-items:center;gap:6px}
+.dl-row .btn{flex:1}
+</style>
+</head>
+<body>
+<!-- Foreground depth-blurred falling Sakura petals OVER glass panels (Anime theme only) -->
+<div class="sakura-layer" id="sakuraLayer"></div>
+
+<div class="app">
+  <!-- Titlebar -->
+  <div class="titlebar">
+    <div class="tb-drag" id="tbDrag">
+      <div class="dot" id="topDot"></div>
+      <span class="brand">BypassDPI</span>
+      <span class="badge">v3.0</span>
+    </div>
+    <button class="tb-pill" id="themeBtn" title="Style / Theme">
+      <span class="swatch-dot" id="themeSwatchDot"></span>
+      <span id="themeBtnLbl">Стиль</span>
+    </button>
+    <button class="mode-pill" id="modeBtn"></button>
+    <div class="lang-pill" id="langBtn">
+      <span id="langEn">EN</span><span id="langRu" class="act">RU</span>
+    </div>
+    <div class="win-btns">
+      <button class="wbtn" id="btnTray" title="Tray"><svg viewBox="0 0 16 16"><path d="M8 2.5v6.5M5.2 6.5L8 9.3l2.8-2.8M3 10.5v2.2h10v-2.2"/></svg></button>
+      <button class="wbtn" id="btnMin" title="Minimize"><svg viewBox="0 0 16 16"><path d="M3 8.5h10"/></svg></button>
+      <button class="wbtn" id="btnMax" title="Maximize"><svg viewBox="0 0 16 16"><rect x="3.2" y="3.2" width="9.6" height="9.6" rx="1.6"/></svg></button>
+      <button class="wbtn close" id="btnClose" title="Close"><svg viewBox="0 0 16 16"><path d="M3.8 3.8l8.4 8.4M12.2 3.8l-8.4 8.4"/></svg></button>
+    </div>
+  </div>
+
+  <!-- Floating Theme Switcher Popover -->
+  <div class="theme-pop" id="themePopover">
+    <div class="theme-pop-hdr" data-i="theme_pick_hdr"></div>
+    <div class="theme-grid" id="themeGrid"></div>
+  </div>
+
+  <!-- Body -->
+  <div class="body">
+    <nav class="sidebar" id="sidebar">
+      <div class="nav-item active" data-page="dash"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span data-i="nav_dash"></span></div>
+      <div class="nav-item" data-page="tg"><svg viewBox="0 0 24 24"><path d="M21 5L2 12.5l7 2.2M21 5l-3.2 15-6.5-5.3M21 5L9 14.7v5.1l3.2-3.4"/></svg><span>Telegram</span></div>
+      <div class="nav-item" data-page="autotest"><svg viewBox="0 0 24 24"><path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z"/></svg><span data-i="nav_auto"></span></div>
+      <div class="nav-item pro-only" data-page="stats"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20v-4"/></svg><span data-i="nav_stats"></span></div>
+      <div class="nav-item pro-only" data-page="logs"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span data-i="nav_logs"></span></div>
+      <div class="nav-item pro-only" data-page="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/></svg><span data-i="nav_settings"></span></div>
+      <div class="nav-item" data-page="diag"><svg viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg><span data-i="nav_diag"></span></div>
+      <div class="nav-item" data-page="about"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg><span data-i="nav_about"></span></div>
+
+      <!-- Sakura sprig clinging onto the sidebar in Anime theme -->
+      <svg class="sb-sakura" viewBox="0 0 160 160" fill="none">
+        <path d="M165 135 C120 112 92 92 48 54 C35 42 22 28 10 18" stroke="#5D2B4C" stroke-width="5" stroke-linecap="round"/>
+        <path d="M104 99 C86 80 80 62 72 34" stroke="#5D2B4C" stroke-width="3" stroke-linecap="round"/>
+        <path d="M74 76 C52 72 34 78 16 88" stroke="#5D2B4C" stroke-width="2.5" stroke-linecap="round"/>
+        <g transform="translate(50,52) scale(.85)">
+          <path d="M0 -18 C8 -10 8 -2 0 0 C-8 -2 -8 -10 0 -18Z" fill="#FF8BB3"/>
+          <path d="M0 -18 C8 -10 8 -2 0 0 C-8 -2 -8 -10 0 -18Z" fill="#FFA8C8" transform="rotate(72)"/>
+          <path d="M0 -18 C8 -10 8 -2 0 0 C-8 -2 -8 -10 0 -18Z" fill="#FF75A5" transform="rotate(144)"/>
+          <path d="M0 -18 C8 -10 8 -2 0 0 C-8 -2 -8 -10 0 -18Z" fill="#FFC2DA" transform="rotate(216)"/>
+          <path d="M0 -18 C8 -10 8 -2 0 0 C-8 -2 -8 -10 0 -18Z" fill="#FF8BB3" transform="rotate(288)"/>
+          <circle r="3.5" fill="#FFF0F6"/>
+        </g>
+        <g transform="translate(106,96) scale(1.05)">
+          <path d="M0 -18 C8 -10 8 -2 0 0 C-8 -2 -8 -10 0 -18Z" fill="#FF6B9D"/>
+          <path d="M0 -18 C8 -10 8 -2 0 0 C-8 -2 -8 -10 0 -18Z" fill="#FFB3D0" transform="rotate(72)"/>
+          <path d="M0 -18 C8 -10 8 -2 0 0 C-8 -2 -8 -10 0 -18Z" fill="#FF8BB3" transform="rotate(144)"/>
+          <path d="M0 -18 C8 -10 8 -2 0 0 C-8 -2 -8 -10 0 -18Z" fill="#FFD1E3" transform="rotate(216)"/>
+          <path d="M0 -18 C8 -10 8 -2 0 0 C-8 -2 -8 -10 0 -18Z" fill="#FF6B9D" transform="rotate(288)"/>
+          <circle r="4" fill="#FFF5FA"/>
+        </g>
+        <g transform="translate(73,36) scale(.62)">
+          <path d="M0 -18 C8 -10 8 -2 0 0 C-8 -2 -8 -10 0 -18Z" fill="#FFC2DA"/>
+          <path d="M0 -18 C8 -10 8 -2 0 0 C-8 -2 -8 -10 0 -18Z" fill="#FF8BB3" transform="rotate(72)"/>
+          <path d="M0 -18 C8 -10 8 -2 0 0 C-8 -2 -8 -10 0 -18Z" fill="#FFA8C8" transform="rotate(144)"/>
+          <path d="M0 -18 C8 -10 8 -2 0 0 C-8 -2 -8 -10 0 -18Z" fill="#FF6B9D" transform="rotate(216)"/>
+          <path d="M0 -18 C8 -10 8 -2 0 0 C-8 -2 -8 -10 0 -18Z" fill="#FFD1E3" transform="rotate(288)"/>
+          <circle r="3.5" fill="#FFF"/>
+        </g>
+        <circle cx="24" cy="84" r="5" fill="#FF9EC0" opacity=".85"/>
+        <circle cx="16" cy="22" r="4" fill="#FFD1E3" opacity=".85"/>
+      </svg>
+
+      <div class="sb-footer">
+        <div class="sb-row"><span data-i="sb_bypass"></span><span class="sb-led"><i id="sbDotEng"></i><span id="sbTxtEng">OFF</span></span></div>
+        <div class="sb-row"><span>Telegram</span><span class="sb-led"><i id="sbDotTg"></i><span id="sbTxtTg">OFF</span></span></div>
+      </div>
+    </nav>
+
+    <main class="content">
+      <!-- 1. DASHBOARD -->
+      <section class="page fill active" id="page-dash">
+        <div id="dashSimple" class="col" style="flex:1;min-height:0;gap:14px">
+          <div class="card hero">
+
+            <!-- ===== BESPOKE SCENE 1: ANIME SAKURA (Branches + Glowing Moon + Torii Horizon) ===== -->
+            <div class="hero-scene scene-anime">
+              <!-- Glowing Crescent Moon & Starlight -->
+              <svg class="sakura-moon" viewBox="0 0 140 140" fill="none">
+                <defs>
+                  <radialGradient id="moonGlow" cx="50%" cy="50%" r="50%">
+                    <stop offset="0%" stop-color="#FFE6F2" stop-opacity=".95"/>
+                    <stop offset="55%" stop-color="#FF9CC2" stop-opacity=".45"/>
+                    <stop offset="100%" stop-color="#FF6B9D" stop-opacity="0"/>
+                  </radialGradient>
+                </defs>
+                <circle cx="70" cy="70" r="64" fill="url(#moonGlow)"/>
+                <path d="M84 28 A42 42 0 1 0 106 94 A34 34 0 1 1 84 28 Z" fill="#FFF3F8" opacity=".92"/>
+                <circle cx="26" cy="36" r="2.2" fill="#FFF" opacity=".8"/>
+                <circle cx="114" cy="48" r="1.8" fill="#7DD3FC" opacity=".85"/>
+                <circle cx="102" cy="112" r="2" fill="#FFD1E3" opacity=".75"/>
+              </svg>
+
+              <!-- Lush Left Overhanging Sakura Branch -->
+              <svg class="sakura-bough-l" viewBox="0 0 460 280" fill="none">
+                <defs>
+                  <linearGradient id="brL" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0%" stop-color="#3E1938"/>
+                    <stop offset="100%" stop-color="#6B2F58"/>
+                  </linearGradient>
+                  <g id="flw">
+                    <path d="M0 -20 C9 -11 9 -2 0 0 C-9 -2 -9 -11 0 -20Z" fill="#FF79A8"/>
+                    <path d="M0 -20 C9 -11 9 -2 0 0 C-9 -2 -9 -11 0 -20Z" fill="#FFA6C8" transform="rotate(72)"/>
+                    <path d="M0 -20 C9 -11 9 -2 0 0 C-9 -2 -9 -11 0 -20Z" fill="#FF8BB5" transform="rotate(144)"/>
+                    <path d="M0 -20 C9 -11 9 -2 0 0 C-9 -2 -9 -11 0 -20Z" fill="#FFD4E6" transform="rotate(216)"/>
+                    <path d="M0 -20 C9 -11 9 -2 0 0 C-9 -2 -9 -11 0 -20Z" fill="#FF6B9D" transform="rotate(288)"/>
+                    <circle r="4.2" fill="#FFF7FB"/>
+                    <circle cx="5" cy="-4" r="1.2" fill="#FDE047"/><circle cx="-5" cy="-3" r="1.2" fill="#FDE047"/>
+                    <circle cx="0" cy="6" r="1.2" fill="#FDE047"/>
+                  </g>
+                </defs>
+                <!-- Main branches -->
+                <path d="M-10 18 C75 44 148 72 248 92 C310 104 366 102 426 84" stroke="url(#brL)" stroke-width="11" stroke-linecap="round"/>
+                <path d="M96 52 C142 108 168 154 204 206" stroke="url(#brL)" stroke-width="6.5" stroke-linecap="round"/>
+                <path d="M208 84 C252 126 286 154 338 172" stroke="url(#brL)" stroke-width="5" stroke-linecap="round"/>
+                <path d="M50 34 C46 92 26 146 6 196" stroke="url(#brL)" stroke-width="5.5" stroke-linecap="round"/>
+                <path d="M298 98 C332 68 362 42 404 22" stroke="url(#brL)" stroke-width="4" stroke-linecap="round"/>
+                <!-- Blossom clusters -->
+                <use href="#flw" transform="translate(52,38) scale(1.35) rotate(12)"/>
+                <use href="#flw" transform="translate(106,58) scale(1.2) rotate(40)"/>
+                <use href="#flw" transform="translate(158,76) scale(.95) rotate(-18)"/>
+                <use href="#flw" transform="translate(212,86) scale(1.25) rotate(25)"/>
+                <use href="#flw" transform="translate(278,96) scale(1.05) rotate(60)"/>
+                <use href="#flw" transform="translate(342,96) scale(.92) rotate(-10)"/>
+                <use href="#flw" transform="translate(402,84) scale(.75) rotate(33)"/>
+                <use href="#flw" transform="translate(148,136) scale(1.1) rotate(18)"/>
+                <use href="#flw" transform="translate(194,186) scale(.88) rotate(-35)"/>
+                <use href="#flw" transform="translate(284,148) scale(.95) rotate(45)"/>
+                <use href="#flw" transform="translate(332,168) scale(.7) rotate(10)"/>
+                <use href="#flw" transform="translate(34,118) scale(1.0) rotate(-22)"/>
+                <use href="#flw" transform="translate(18,176) scale(.75) rotate(50)"/>
+                <use href="#flw" transform="translate(364,44) scale(.82) rotate(20)"/>
+                <!-- Pink buds -->
+                <circle cx="430" cy="78" r="5" fill="#FFB3D0"/><circle cx="212" cy="216" r="5" fill="#FF8BB3"/>
+                <circle cx="352" cy="176" r="4.5" fill="#FFD1E3"/><circle cx="408" cy="18" r="4.5" fill="#FF6B9D"/>
+              </svg>
+
+              <!-- Lush Right Overhanging Sakura Branch -->
+              <svg class="sakura-bough-r" viewBox="0 0 420 240" fill="none">
+                <path d="M430 12 C356 44 292 66 206 78 C144 86 92 78 44 58" stroke="#5A254B" stroke-width="9.5" stroke-linecap="round"/>
+                <path d="M312 56 C272 106 244 148 206 184" stroke="#5A254B" stroke-width="5.5" stroke-linecap="round"/>
+                <path d="M376 34 C382 88 394 134 406 178" stroke="#5A254B" stroke-width="4.5" stroke-linecap="round"/>
+                <use href="#flw" transform="translate(370,38) scale(1.25) rotate(-15)"/>
+                <use href="#flw" transform="translate(306,60) scale(1.15) rotate(22)"/>
+                <use href="#flw" transform="translate(238,74) scale(1.0) rotate(-40)"/>
+                <use href="#flw" transform="translate(164,80) scale(.9) rotate(12)"/>
+                <use href="#flw" transform="translate(96,72) scale(.76) rotate(48)"/>
+                <use href="#flw" transform="translate(254,132) scale(1.02) rotate(-20)"/>
+                <use href="#flw" transform="translate(212,174) scale(.78) rotate(35)"/>
+                <use href="#flw" transform="translate(388,120) scale(.9) rotate(18)"/>
+                <circle cx="44" cy="56" r="5" fill="#FFB3D0"/><circle cx="196" cy="192" r="4.5" fill="#FFD1E3"/>
+              </svg>
+
+              <!-- Soft Twilight Mt. Fuji + Torii Gate Horizon Silhouette -->
+              <svg class="sakura-horizon" viewBox="0 0 1200 200" preserveAspectRatio="none" fill="none">
+                <defs>
+                  <linearGradient id="fujiG" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="#FF6B9D" stop-opacity=".28"/>
+                    <stop offset="100%" stop-color="#1A0A26" stop-opacity=".95"/>
+                  </linearGradient>
+                </defs>
+                <!-- Distant twilight clouds -->
+                <path d="M0 175 Q220 125 460 155 T960 140 T1200 165 L1200 200 L0 200 Z" fill="url(#fujiG)"/>
+                <!-- Mt Fuji silhouette -->
+                <path d="M410 200 L565 78 L635 78 L790 200 Z" fill="#2A113B" opacity=".68"/>
+                <path d="M565 78 L635 78 L660 100 L628 94 L608 106 L588 94 L540 100 Z" fill="#FFE6F2" opacity=".42"/>
+                <!-- Torii Gate silhouette on right hill -->
+                <g transform="translate(930,108)" fill="#FF6B9D" opacity=".48">
+                  <path d="M-8 6 Q46 -4 100 6 L96 15 Q46 7 -4 15 Z"/>
+                  <rect x="6" y="23" width="80" height="7" rx="2"/>
+                  <rect x="16" y="12" width="9" height="80"/>
+                  <rect x="67" y="12" width="9" height="80"/>
+                  <rect x="42" y="12" width="8" height="14"/>
+                </g>
+              </svg>
+              <div class="jp-tag">桜 · バイパス · V3</div>
+            </div>
+
+            <!-- ===== BESPOKE SCENE 2: CYBERPUNK (Synthwave Horizon + Perspective Grid) ===== -->
+            <div class="hero-scene scene-cyber">
+              <svg class="cyber-grid-svg" viewBox="0 0 1200 500" preserveAspectRatio="none" fill="none">
+                <defs>
+                  <linearGradient id="cySun" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="#FF2A85" stop-opacity=".55"/>
+                    <stop offset="100%" stop-color="#00F0FF" stop-opacity=".06"/>
+                  </linearGradient>
+                  <linearGradient id="cyFloor" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="#00F0FF" stop-opacity=".28"/>
+                    <stop offset="100%" stop-color="#00F0FF" stop-opacity=".03"/>
+                  </linearGradient>
+                </defs>
+                <!-- Glowing Synthwave Horizon Sun -->
+                <circle cx="600" cy="340" r="145" fill="url(#cySun)"/>
+                <!-- Horizon line -->
+                <line x1="0" y1="355" x2="1200" y2="355" stroke="#00F0FF" stroke-opacity=".45" stroke-width="1.5"/>
+                <!-- Perspective neon grid floor -->
+                <g stroke="url(#cyFloor)" stroke-width="1">
+                  <line x1="600" y1="355" x2="-200" y2="500"/><line x1="600" y1="355" x2="50" y2="500"/>
+                  <line x1="600" y1="355" x2="260" y2="500"/><line x1="600" y1="355" x2="440" y2="500"/>
+                  <line x1="600" y1="355" x2="600" y2="500"/><line x1="600" y1="355" x2="760" y2="500"/>
+                  <line x1="600" y1="355" x2="940" y2="500"/><line x1="600" y1="355" x2="1150" y2="500"/>
+                  <line x1="600" y1="355" x2="1400" y2="500"/>
+                  <line x1="0" y1="378" x2="1200" y2="378"/><line x1="0" y1="408" x2="1200" y2="408"/>
+                  <line x1="0" y1="448" x2="1200" y2="448"/><line x1="0" y1="494" x2="1200" y2="494"/>
+                </g>
+                <!-- Distant Neon City Skyline -->
+                <path d="M0 355 L0 320 L48 320 L48 288 L88 288 L88 332 L134 332 L134 260 L176 260 L176 312 L226 312 L226 296 L280 296 L280 355 Z" fill="#0B132B" stroke="#00F0FF" stroke-opacity=".22"/>
+                <path d="M910 355 L910 302 L958 302 L958 258 L1004 258 L1004 316 L1052 316 L1052 278 L1110 278 L1110 324 L1158 324 L1158 294 L1200 294 L1200 355 Z" fill="#0B132B" stroke="#FF2A85" stroke-opacity=".28"/>
+              </svg>
+              <div class="cyber-tag">SYS//NET.DESYNC.03 :: ACTIVE</div>
+            </div>
+
+            <!-- ===== BESPOKE SCENE 3: OBSIDIAN (Global Network Arcs & Orbital Mesh) ===== -->
+            <div class="hero-scene scene-obsidian">
+              <svg class="cyber-grid-svg" viewBox="0 0 1200 520" preserveAspectRatio="xMidYMid slice" fill="none">
+                <g stroke="#34D399" stroke-opacity=".14" stroke-width="1">
+                  <circle cx="600" cy="255" r="170" stroke-dasharray="5 7"/>
+                  <circle cx="600" cy="255" r="255"/>
+                  <circle cx="600" cy="255" r="350" stroke-dasharray="3 9"/>
+                  <path d="M80 420 Q340 160 600 255 T1120 120"/>
+                  <path d="M120 110 Q400 350 600 255 T1080 390"/>
+                </g>
+                <g fill="#34D399" opacity=".55">
+                  <circle cx="240" cy="285" r="3.5"/><circle cx="950" cy="185" r="4"/>
+                  <circle cx="360" cy="145" r="2.8"/><circle cx="850" cy="350" r="3.2"/>
+                  <circle cx="170" cy="130" r="2.5"/><circle cx="1040" cy="370" r="3"/>
+                </g>
+              </svg>
+            </div>
+
+            <!-- ===== BESPOKE SCENE 4: AMETHYST PURPLE (Cosmic Nebula + Constellations) ===== -->
+            <div class="hero-scene scene-purple">
+              <svg class="cyber-grid-svg" viewBox="0 0 1200 520" preserveAspectRatio="xMidYMid slice" fill="none">
+                <ellipse cx="600" cy="250" rx="340" ry="120" stroke="#C084FC" stroke-opacity=".18" stroke-width="1.4" transform="rotate(-14 600 250)"/>
+                <ellipse cx="600" cy="250" rx="280" ry="90" stroke="#EC4899" stroke-opacity=".15" stroke-width="1" transform="rotate(12 600 250)"/>
+                <g stroke="#C084FC" stroke-opacity=".16" stroke-width="1">
+                  <polyline points="110,120 190,175 275,130 340,210"/>
+                  <polyline points="870,130 960,170 1050,115 1110,205"/>
+                </g>
+                <g fill="#E9D5FF">
+                  <circle cx="110" cy="120" r="2.8" opacity=".8"/><circle cx="190" cy="175" r="2" opacity=".7"/>
+                  <circle cx="275" cy="130" r="3.2" opacity=".9"/><circle cx="340" cy="210" r="2" opacity=".6"/>
+                  <circle cx="870" cy="130" r="2.5" opacity=".8"/><circle cx="960" cy="170" r="3.2" opacity=".9"/>
+                  <circle cx="1050" cy="115" r="2.4" opacity=".75"/><circle cx="1110" cy="205" r="2" opacity=".6"/>
+                  <circle cx="180" cy="390" r="2.2" opacity=".65"/><circle cx="1010" cy="380" r="2.8" opacity=".75"/>
+                </g>
+              </svg>
+            </div>
+
+            <!-- ===== BESPOKE SCENE 5: OCEAN (Animated Bioluminescent Aurora Waves) ===== -->
+            <div class="hero-scene scene-ocean">
+              <svg class="ocean-waves" viewBox="0 0 1600 180" preserveAspectRatio="none">
+                <defs>
+                  <linearGradient id="ocW1" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="#38BDF8" stop-opacity=".42"/>
+                    <stop offset="100%" stop-color="#040B16" stop-opacity="0"/>
+                  </linearGradient>
+                </defs>
+                <path d="M0 90 Q200 20 400 90 T800 90 T1200 90 T1600 90 L1600 180 L0 180 Z" fill="url(#ocW1)"/>
+              </svg>
+              <svg class="ocean-waves w2" viewBox="0 0 1600 180" preserveAspectRatio="none">
+                <path d="M0 100 Q200 155 400 100 T800 100 T1200 100 T1600 100 L1600 180 L0 180 Z" fill="#2DD4BF" opacity=".35"/>
+              </svg>
+            </div>
+
+            <!-- ===== BESPOKE SCENE 6: PORCELAIN LIGHT (Soft Luminous Silk Ribbons) ===== -->
+            <div class="hero-scene scene-light">
+              <svg class="cyber-grid-svg" viewBox="0 0 1200 520" preserveAspectRatio="none" fill="none">
+                <defs>
+                  <linearGradient id="ltRib" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0%" stop-color="#10B981" stop-opacity=".16"/>
+                    <stop offset="50%" stop-color="#38BDF8" stop-opacity=".14"/>
+                    <stop offset="100%" stop-color="#8B5CF6" stop-opacity=".14"/>
+                  </linearGradient>
+                </defs>
+                <path d="M-40 390 C240 270 460 470 760 350 C960 270 1090 310 1240 220 L1240 520 L-40 520 Z" fill="url(#ltRib)"/>
+                <path d="M-40 120 C260 220 480 40 820 140 C1000 190 1120 130 1240 90" stroke="#059669" stroke-opacity=".18" stroke-width="2"/>
+              </svg>
+            </div>
+
+            <!-- Top Hero Telemetry Bar -->
+            <div class="hero-top">
+              <div class="hero-chip"><span style="width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 8px var(--accent-glow)"></span><span>WinDivert + <b>zapret2</b> + Lua 5.4</span></div>
+              <div class="hero-chip" id="heroTopEngine"><b>~5 MB</b>&nbsp;<span data-i="tray_ram_tag"></span></div>
+            </div>
+
+            <!-- Centerpiece Power Orb -->
+            <div class="hero-center">
+              <div class="orb-wrap" id="heroOrbWrap">
+                <button class="orb" id="heroOrb"><svg viewBox="0 0 24 24"><path d="M12 2v10M18.4 6.6a9 9 0 1 1-12.8 0"/></svg></button>
+                <svg class="orb-arc" viewBox="0 0 220 220" fill="none">
+                  <circle cx="110" cy="110" r="103" stroke="var(--accent)" stroke-width="2" stroke-dasharray="58 140 24 140" stroke-linecap="round"/>
+                </svg>
+              </div>
+              <div class="hero-title" id="heroStatus"></div>
+              <div class="pill" id="heroModePill">Universal</div>
+              <div class="hint" id="heroHint"></div>
+            </div>
+
+            <!-- Live Service Status Strip -->
+            <div class="svc-strip">
+              <span class="svc-pill"><i></i>YouTube</span>
+              <span class="svc-pill"><i></i>Discord + Voice</span>
+              <span class="svc-pill"><i></i>Telegram WS</span>
+              <span class="svc-pill"><i></i>Instagram</span>
+              <span class="svc-pill"><i></i>Roblox</span>
+              <span class="svc-pill"><i></i>Spotify</span>
+              <span class="svc-pill"><i></i>270+</span>
+            </div>
+          </div>
+
+          <div class="grid3">
+            <div class="mini-card">
+              <div class="mini-head"><div class="mini-lbl" data-i="m_traffic"></div><div class="mini-ico"><svg viewBox="0 0 24 24"><path d="M12 3v18M6 9l6-6 6 6M18 15l-6 6-6-6"/></svg></div></div>
+              <div class="mini-val" id="mBytes">0 B</div>
+            </div>
+            <div class="mini-card">
+              <div class="mini-head"><div class="mini-lbl" data-i="m_bypassed"></div><div class="mini-ico"><svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div></div>
+              <div class="mini-val" id="mMod">0</div>
+            </div>
+            <div class="mini-card">
+              <div class="mini-head"><div class="mini-lbl">TELEGRAM</div><div class="mini-ico"><svg viewBox="0 0 24 24"><path d="M21 5L2 12.5l7 2.2M21 5l-3.2 15-6.5-5.3M21 5L9 14.7v5.1l3.2-3.4"/></svg></div></div>
+              <div class="mini-val" id="mTg">—</div>
+            </div>
+          </div>
+          <div class="grid2">
+            <button class="btn" id="quickAutoBtn"></button>
+            <button class="btn sky" id="quickTgBtn"></button>
+          </div>
+        </div>
+
+        <div id="dashPro" class="col" style="display:none;flex:1;min-height:0;gap:14px">
+          <div class="card row-between">
+            <div class="row" style="gap:16px">
+              <button class="orb sm" id="proOrb"><svg viewBox="0 0 24 24"><path d="M12 2v10M18.4 6.6a9 9 0 1 1-12.8 0"/></svg></button>
+              <div class="col" style="gap:6px">
+                <div style="font-size:16px;font-weight:800" id="proStatus"></div>
+                <button class="btn sm" id="proToggleBtn" style="min-width:170px"></button>
+              </div>
+            </div>
+            <div class="row">
+              <div class="mini-card" style="min-width:116px"><div class="mini-lbl" data-i="m_packets"></div><div class="mini-val" id="pPkts">0</div></div>
+              <div class="mini-card" style="min-width:116px"><div class="mini-lbl" data-i="m_bypassed"></div><div class="mini-val" id="pMod">0</div></div>
+              <div class="mini-card" style="min-width:116px"><div class="mini-lbl" data-i="m_traffic"></div><div class="mini-val" id="pBytes">0 B</div></div>
+            </div>
+          </div>
+          <div class="row" style="flex:1;min-height:0;align-items:stretch;gap:14px">
+            <div class="card col" style="flex:1;min-height:0">
+              <div class="card-title"><span data-i="c_profile"></span><span class="help-q" data-tip="profile">?</span></div>
+              <select id="presetCombo"></select>
+              <label class="chk"><input type="checkbox" id="dashAllDom"><span data-i="all_dom_short"></span><span class="help-q" data-tip="alldom">?</span></label>
+              <div class="row" style="gap:6px">
+                <input type="text" id="cmdlineInput" class="mono-input" style="flex:1;color:var(--code-clr)">
+                <button class="btn sm emerald" id="applyCmdBtn" data-i="apply"></button>
+                <button class="btn sm" id="copyCmdBtn" data-i="copy"></button>
+              </div>
+              <div class="grid2">
+                <button class="btn sm" id="importProfBtn" data-i="import_prof"></button>
+                <button class="btn sm" id="exportProfBtn" data-i="export_prof"></button>
+              </div>
+              <div class="hint" style="margin-top:auto">BypassDPI 3.0  •  Win32 + WebView2 + zapret2 + Lua 5.4</div>
+            </div>
+            <div class="card col" style="flex:1.6;min-height:0">
+              <div class="card-title" data-i="c_logs"></div>
+              <div class="log-box" id="dashLogBox" style="flex:1;min-height:200px"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. TELEGRAM -->
+      <section class="page" id="page-tg">
+        <div class="card col" style="gap:16px">
+          <div class="card-title" data-i="tg_title"></div>
+          <div class="row" style="gap:24px;flex-wrap:wrap">
+            <div class="col" style="align-items:center;min-width:168px">
+              <button class="orb md" id="tgOrb"><svg viewBox="0 0 24 24"><path d="M12 2v10M18.4 6.6a9 9 0 1 1-12.8 0"/></svg></button>
+              <div id="tgStatusTxt" style="font-weight:800;font-size:13px;color:var(--muted)"></div>
+              <span class="badge" id="tgDcBadge">DC —</span>
+            </div>
+            <div class="col" style="flex:1;min-width:240px;gap:10px">
+              <div class="row-between"><span style="color:var(--muted)" data-i="tg_active"></span><strong id="tgActiveVal">0</strong></div>
+              <div class="row-between"><span style="color:var(--muted)" data-i="tg_ws"></span><strong id="tgWsVal">0</strong></div>
+              <div class="row-between"><span style="color:var(--muted)" data-i="tg_traffic"></span><strong id="tgTrafficVal">↑ 0 B / ↓ 0 B</strong></div>
+              <div class="row" style="margin-top:8px">
+                <button class="btn sky" id="tgConnectBtn" style="flex:2"></button>
+                <button class="btn" id="tgCopyBtn" style="flex:1" data-i="copy"></button>
+              </div>
+              <div class="hint" data-i="tg_hint"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card col">
+          <div class="card-title" data-i="tg_lan_title"></div>
+          <label class="chk"><input type="checkbox" id="tgLanChk"><span data-i="tg_lan_chk"></span></label>
+          <div id="tgLanBody" style="display:none;margin-top:8px" class="row">
+            <div class="qr-box" id="tgQrBox"></div>
+            <div class="col" style="flex:1">
+              <div id="tgLanInfo" class="mono-input" style="color:var(--text2);line-height:1.65"></div>
+              <button class="btn sm sky" id="tgCopyLanBtn" style="align-self:flex-start" data-i="copy"></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card col pro-only" id="tgProCard">
+          <div class="card-title">PRO: PORT / WORKER / DC1–DC5 PROBE <span class="help-q" data-tip="tg_pro">?</span></div>
+          <div class="param-row"><span class="plbl"><span data-i="tg_port"></span><span class="help-q" data-tip="tg_port">?</span></span><input type="number" id="tgPortSpin" min="1024" max="65535" value="1080"></div>
+          <div class="param-row"><span class="plbl"><span data-i="tg_worker"></span><span class="help-q" data-tip="tg_worker">?</span></span><input type="text" id="tgWorkerEdit" placeholder="my-worker.workers.dev"></div>
+          <div class="row">
+            <button class="btn sm emerald" id="tgApplyProBtn" data-i="apply"></button>
+            <button class="btn sm sky" id="tgTestDcsBtn" data-i="tg_test_dcs"></button>
+          </div>
+          <div class="dc-pills" id="tgDcPills">
+            <div class="dc-pill">DC1: —</div><div class="dc-pill">DC2: —</div><div class="dc-pill">DC3: —</div><div class="dc-pill">DC4: —</div><div class="dc-pill">DC5: —</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. AUTOTEST -->
+      <section class="page fill" id="page-autotest">
+        <div class="card col" style="flex:1;min-height:0">
+          <div class="row-between">
+            <div class="card-title" style="margin:0"><span data-i="auto_title"></span><span class="help-q" data-tip="auto_hdr">?</span></div>
+            <label class="chk" style="font-size:12px"><input type="checkbox" id="autoFastStop" checked><span data-i="auto_faststop"></span><span class="help-q" data-tip="auto_faststop">?</span></label>
+          </div>
+          <div class="row" style="flex-wrap:wrap">
+            <select id="autoSuite" style="min-width:210px">
+              <option value="0" data-i="suite0"></option>
+              <option value="1" data-i="suite1"></option>
+              <option value="2" data-i="suite2"></option>
+              <option value="3" data-i="suite3"></option>
+            </select>
+            <input type="text" id="autoHosts" class="mono-input" style="flex:1">
+          </div>
+          <div class="row-between" style="flex-wrap:wrap;gap:8px">
+            <div id="autoBaseline" style="font-size:12px;font-weight:700;color:var(--muted)"></div>
+            <div id="autoLeader" style="font-size:12px;font-weight:800;color:var(--accent)"></div>
+            <div id="autoStatus" style="font-size:12px;font-weight:600;color:var(--sky)"></div>
+          </div>
+          <div class="auto-verdict" id="autoVerdict"></div>
+          <div class="pbar"><div id="autoProg"></div></div>
+          <div class="tbl-wrap"><table id="autoTable"><thead></thead><tbody></tbody></table></div>
+          <div class="row">
+            <button class="btn primary" id="autoRunBtn" style="flex:2"></button>
+            <button class="btn danger" id="autoStopBtn" style="flex:1" disabled></button>
+            <button class="btn emerald" id="autoApplyBtn" style="flex:2" disabled></button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. STATS -->
+      <section class="page" id="page-stats">
+        <div class="card col" style="flex:1">
+          <div class="card-title" data-i="stats_title"></div>
+          <div class="grid3" style="flex:1;align-content:stretch">
+            <div class="mini-card" style="justify-content:center;padding:24px"><div class="mini-lbl" data-i="st_state"></div><div class="mini-val" style="font-size:24px" id="stState">—</div></div>
+            <div class="mini-card" style="justify-content:center;padding:24px"><div class="mini-lbl" data-i="m_packets"></div><div class="mini-val" style="font-size:24px" id="stPkts">0</div></div>
+            <div class="mini-card" style="justify-content:center;padding:24px"><div class="mini-lbl" data-i="m_bypassed"></div><div class="mini-val" style="font-size:24px" id="stMod">0</div></div>
+            <div class="mini-card" style="justify-content:center;padding:24px"><div class="mini-lbl" data-i="m_traffic"></div><div class="mini-val" style="font-size:24px" id="stBytes">0 B</div></div>
+            <div class="mini-card" style="justify-content:center;padding:24px"><div class="mini-lbl" data-i="st_quic"></div><div class="mini-val" style="font-size:24px" id="stQuic">0</div></div>
+            <div class="mini-card" style="justify-content:center;padding:24px"><div class="mini-lbl">CIRCULAR / LUA 5.4</div><div class="mini-val" style="font-size:24px" id="stCircLua">0 / OFF</div></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. LOGS -->
+      <section class="page fill" id="page-logs">
+        <div class="card col" style="flex:1;min-height:0">
+          <div class="row-between">
+            <div class="card-title" style="margin:0" data-i="c_logs"></div>
+            <button class="btn sm" id="clearLogsBtn" data-i="clear"></button>
+          </div>
+          <div class="log-box" id="fullLogBox" style="flex:1;min-height:0"></div>
+        </div>
+      </section>
+
+      <!-- 6. SETTINGS -->
+      <section class="page" id="page-settings">
+        <div class="card col">
+          <div class="card-title" data-i="theme_pick_hdr"></div>
+          <div class="grid3" id="themeSettingsGrid"></div>
+        </div>
+
+        <div class="card col">
+          <div class="card-title"><span data-i="set_lists"></span><span class="help-q" data-tip="lists_hdr">?</span></div>
+          <div id="listsSummary" style="font-size:12.5px;color:var(--text2);font-weight:700"></div>
+          <div class="grid2">
+            <div class="dl-row"><button class="btn sm sky" data-dl="af_community">⬇ AntiFilter Community (domains)</button><span class="help-q" data-tip="dl_af_comm">?</span></div>
+            <div class="dl-row"><button class="btn sm sky" data-dl="af_rkn">⬇ Full RKN Registry (antifilter)</button><span class="help-q" data-tip="dl_af_rkn">?</span></div>
+            <div class="dl-row"><button class="btn sm sky" data-dl="af_ips">⬇ AntiFilter IP Subnets (allyouneed)</button><span class="help-q" data-tip="dl_af_ips">?</span></div>
+            <div class="dl-row"><button class="btn sm sky" data-dl="gist_ips">⬇ Wildtuna Gist IP (AI/Meta/YT/DC)</button><span class="help-q" data-tip="dl_gist">?</span></div>
+            <button class="btn sm" id="importListBtn" data-i="import_list"></button>
+            <button class="btn sm danger" id="clearListsBtn" data-i="clear_lists"></button>
+          </div>
+          <div id="listsStatus" style="font-size:12px;font-weight:700;color:var(--ok)"></div>
+        </div>
+
+        <div class="card col">
+          <div class="card-title"><span data-i="set_params"></span><span class="help-q" data-tip="params_hdr">?</span></div>
+          <div class="param-row"><span class="plbl"><span data-i="p_ttl"></span><span class="help-q" data-tip="ttl">?</span></span><input type="number" id="sTtl" min="1" max="255"></div>
+          <div class="param-row"><span class="plbl"><span data-i="p_autottl"></span><span class="help-q" data-tip="autottl">?</span></span><input type="number" id="sAutoTtl" min="0" max="30"></div>
+          <div class="param-row"><span class="plbl"><span data-i="p_split"></span><span class="help-q" data-tip="split">?</span></span><input type="number" id="sSplit" min="0" max="4096"></div>
+          <div class="param-row"><span class="plbl"><span data-i="p_rep"></span><span class="help-q" data-tip="repeats">?</span></span><input type="number" id="sRep" min="1" max="20"></div>
+          <div class="param-row"><span class="plbl"><span data-i="p_frags"></span><span class="help-q" data-tip="frags">?</span></span><input type="number" id="sFrags" min="2" max="64"></div>
+          <div class="param-row"><span class="plbl"><span data-i="p_seqovl"></span><span class="help-q" data-tip="seqovl">?</span></span><input type="number" id="sSeqovl" min="0" max="652"></div>
+          <div class="param-row"><span class="plbl"><span data-i="p_wssize"></span><span class="help-q" data-tip="wssize">?</span></span><input type="number" id="sWssize" min="0" max="65535"></div>
+          <div class="param-row"><span class="plbl"><span data-i="p_udplen"></span><span class="help-q" data-tip="udplen">?</span></span><input type="number" id="sUdplen" min="0" max="64"></div>
+          <div class="param-row"><span class="plbl"><span data-i="p_fool"></span><span class="help-q" data-tip="fool">?</span></span>
+            <select id="sFool">
+              <option value="0">Auto (by preset)</option>
+              <option value="1">BadSeq + BadSum</option>
+              <option value="2">BadSeq only</option>
+              <option value="3">BadSum only</option>
+              <option value="4">BadSum + DataNoAck</option>
+              <option value="5">DataNoAck only</option>
+              <option value="6">None (TTL only)</option>
+              <option value="7">BadSeq + BadTS (PAWS)</option>
+              <option value="8">BadTS (PAWS) only</option>
+            </select>
+          </div>
+          <div class="param-row"><span class="plbl"><span data-i="p_quic"></span><span class="help-q" data-tip="quic">?</span></span>
+            <select id="sQuic">
+              <option value="0" data-i="q_frag"></option>
+              <option value="1" data-i="q_block"></option>
+              <option value="2" data-i="q_pass"></option>
+            </select>
+          </div>
+          <div class="param-row"><span class="plbl"><span data-i="p_fhost"></span><span class="help-q" data-tip="fhost">?</span></span><input type="text" id="sFakeHost" maxlength="63" placeholder="ya.ru / vk.com / ozon.ru"></div>
+          <label class="chk"><input type="checkbox" id="sAllDom"><span data-i="p_alldom"></span><span class="help-q" data-tip="alldom">?</span></label>
+          <label class="chk"><input type="checkbox" id="sSyndata"><span data-i="p_syndata"></span><span class="help-q" data-tip="syndata">?</span></label>
+          <label class="chk"><input type="checkbox" id="sSmartTls"><span data-i="p_smarttls"></span><span class="help-q" data-tip="smarttls">?</span></label>
+          <label class="chk"><input type="checkbox" id="sCircular"><span data-i="p_circular"></span><span class="help-q" data-tip="circular">?</span></label>
+          <label class="chk"><input type="checkbox" id="sWgobfs"><span data-i="p_wgobfs"></span><span class="help-q" data-tip="wgobfs">?</span></label>
+        </div>
+
+        <div class="card col">
+          <div class="card-title"><span data-i="set_lua"></span><span class="help-q" data-tip="lua_hdr">?</span></div>
+          <div class="row">
+            <select id="luaCombo" style="flex:1"></select>
+            <button class="btn sm" id="luaFolderBtn" data-i="lua_folder"></button>
+          </div>
+          <textarea id="luaEditor" rows="9" style="color:var(--lua-clr)" spellcheck="false"></textarea>
+          <div class="row">
+            <button class="btn sm emerald" id="luaApplyBtn" style="flex:2" data-i="lua_apply"></button>
+            <button class="btn sm" id="luaSaveBtn" style="flex:1" data-i="lua_save"></button>
+          </div>
+          <div id="luaStatus" style="font-size:12px;font-weight:700;color:var(--dim)"></div>
+          <div class="hint" data-i="lua_hint"></div>
+        </div>
+
+        <div class="card col">
+          <div class="card-title">HOSTLIST & IPSET <span class="help-q" data-tip="hostlist">?</span></div>
+          <textarea id="hostlistEdit" rows="7" spellcheck="false"></textarea>
+          <textarea id="ipRangesEdit" rows="4" spellcheck="false"></textarea>
+          <div class="row">
+            <button class="btn primary" id="saveSetBtn" style="flex:2" data-i="save"></button>
+            <button class="btn danger" id="resetSetBtn" style="flex:1" data-i="reset"></button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 7. DIAGNOSTICS -->
+      <section class="page" id="page-diag">
+        <div class="card col">
+          <div class="row-between">
+            <div class="card-title" style="margin:0" data-i="diag_title"></div>
+            <button class="btn sm primary" id="diagRunBtn" data-i="diag_rerun"></button>
+          </div>
+          <div class="mini-card"><div class="row-between"><span class="row" style="gap:7px"><strong data-i="d_admin"></strong><span class="help-q" data-tip="d_admin">?</span></span><span id="dAdminSt">...</span></div><div class="hint" id="dAdminDet"></div></div>
+          <div class="mini-card"><div class="row-between"><span class="row" style="gap:7px"><strong data-i="d_wd"></strong><span class="help-q" data-tip="d_wd">?</span></span><span id="dWdSt">...</span></div><div class="hint" id="dWdDet"></div></div>
+          <div class="mini-card"><div class="row-between"><span class="row" style="gap:7px"><strong data-i="d_dns"></strong><span class="help-q" data-tip="d_dns">?</span></span><span id="dDnsSt">...</span></div><div class="hint mono-input" id="dDnsDet"></div></div>
+          <div class="mini-card"><div class="row-between"><span class="row" style="gap:7px"><strong data-i="d_hosts"></strong><span class="help-q" data-tip="d_hosts">?</span></span><span id="dHostsSt">...</span></div><div class="hint mono-input" id="dHostsDet"></div></div>
+        </div>
+        <div class="card col" style="flex:1">
+          <div class="card-title">DNS-OVER-HTTPS (DOH) — AI GEO-UNBLOCK <span class="help-q" data-tip="doh_hdr">?</span></div>
+          <div id="dohList" class="col" style="gap:7px"></div>
+        </div>
+      </section>
+
+      <!-- 8. ABOUT -->
+      <section class="page" id="page-about">
+        <div class="card col" style="flex:1;gap:14px">
+          <div class="card-title" data-i="about_title"></div>
+          <div style="font-size:22px;font-weight:800">BypassDPI 3.0 <span class="badge">Win32 + WebView2</span></div>
+          <div class="hint" style="max-width:none" data-i="about_desc"></div>
+          <div id="aboutFeatures" style="color:var(--text2);line-height:1.7;white-space:pre-line"></div>
+          <div style="margin-top:auto"><button class="btn sm sky" id="ghBtn">GitHub: Vova84848/BypassDPI</button></div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+<div class="help-tip" id="helpTip"></div>
+
+<script>
+const THEMES = [
+  { id:"obsidian", ru:"Тёмный",     en:"Obsidian",  subRu:"Изумруд",  subEn:"Emerald",   bg:"#070B13", side:"#0F1926", acc:"#34D399", acc2:"#06B6D4" },
+  { id:"light",    ru:"Светлый",    en:"Porcelain", subRu:"Фарфор",   subEn:"Crisp",     bg:"#EAF0F8", side:"#FFFFFF", acc:"#059669", acc2:"#0284C7" },
+  { id:"purple",   ru:"Фиолетовый", en:"Amethyst",  subRu:"Космос",   subEn:"Nebula",    bg:"#0C0620", side:"#1E1142", acc:"#C084FC", acc2:"#EC4899" },
+  { id:"anime",    ru:"Аниме",      en:"Sakura",    subRu:"Сакура 🌸", subEn:"Anime 🌸",  bg:"#1A0C28", side:"#321445", acc:"#FF6B9D", acc2:"#7DD3FC" },
+  { id:"cyber",    ru:"Киберпанк",  en:"Cyberpunk", subRu:"Неон ⚡",   subEn:"Neon ⚡",   bg:"#060812", side:"#0E152B", acc:"#00F0FF", acc2:"#FF2A85" },
+  { id:"ocean",    ru:"Океан",      en:"Ocean",     subRu:"Волны",    subEn:"Waves",     bg:"#061326", side:"#0E2647", acc:"#38BDF8", acc2:"#2DD4BF" }
+];
+
+const I18N = {
+  ru: {
+    nav_dash:"Главная", nav_auto:"Автоподбор", nav_stats:"Статистика", nav_logs:"Логи",
+    nav_settings:"Настройки", nav_diag:"Диагностика", nav_about:"О программе",
+    sb_bypass:"Обход DPI", theme_pick_hdr:"ПРОФИЛЬ СТИЛЯ И ОФОРМЛЕНИЯ", theme_btn:"Стиль",
+    tray_ram_tag:"в трее",
+    mode_simple:"Режим: Простой", mode_pro:"Режим: Pro",
+    prot_on:"Защита активна", prot_off:"Защита отключена",
+    btn_on:"Включить защиту", btn_off:"Выключить защиту",
+    hint_on:"Обход работает для YouTube, Discord и 270+ сервисов (и подключённых баз). Нажми на кнопку, чтобы отключить.",
+    hint_off:"Нажми на кнопку выше, чтобы включить обход. Для флагов zapret2, Lua 5.4 и баз РКН включи «Pro» вверху.",
+    m_traffic:"ТРАФИК", m_bypassed:"ОБОШЛИ DPI", m_packets:"ПАКЕТЫ",
+    tg_on:"Активен ✓", tg_off:"Отключён",
+    q_auto:"⚡ Подобрать лучший режим", q_tg_off:"✈ Настроить Telegram без VPN", q_tg_on:"✈ Telegram без VPN: Активен ✓",
+    c_profile:"ПРОФИЛЬ ОБХОДА", c_logs:"ЖИВОЙ ЖУРНАЛ", all_dom_short:"Обходить все HTTPS-домены (для Discord Desktop)",
+    apply:"Применить", copy:"Копировать", copied:"Скопировано ✓", clear:"Очистить",
+    import_prof:"Импорт профиля...", export_prof:"Экспорт профиля...",
+    tg_title:"ОБХОД TELEGRAM БЕЗ VPN (WS PROXY + SOCKS5 UDP)", tg_active:"Активных туннелей", tg_ws:"WebSocket-сессий",
+    tg_traffic:"Трафик Telegram", tg_connect:"Подключить в Telegram (1 клик)",
+    tg_hint:"Маскирует MTProto под браузерный WebSocket (kws*.web.telegram.org/apiws) + поддерживает стикеры, смайлики и звонки.",
+    tg_lan_title:"РАЗДАЧА НА ТЕЛЕФОН ПО WI-FI (IPHONE / ANDROID)",
+    tg_lan_chk:"Разрешить подключение по домашнему Wi-Fi (с логином/паролем и QR-кодом)",
+    tg_port:"Локальный порт SOCKS5", tg_worker:"Свой Cloudflare Worker (опционально)", tg_test_dcs:"Проверить DC1–DC5",
+    auto_title:"УМНЫЙ АВТОПОДБОР 3.0 (22 СТРАТЕГИИ, ZAPRET2 ПЕРВЫМИ)",
+    auto_faststop:"Быстрый стоп при 100%",
+    suite0:"Быстрый (5 сайтов + YouTube 100KB)", suite1:"Стандарт (12 сайтов — рекомендуется)", suite2:"Полный (18 сайтов)", suite3:"Игры + Стриминг (8 сайтов)",
+    auto_run:"Запустить автоподбор", auto_stop:"Остановить", auto_apply:"Применить и включить лучшую",
+    stats_title:"СТАТИСТИКА ТРАФИКА И ДВИЖКА", st_state:"Состояние движка", st_quic:"QUIC заблокировано",
+    set_lists:"БАЗЫ БЛОКИРОВОК (РКН / ANTIFILTER / GIST)", import_list:"📂 Импорт .txt / .lst", clear_lists:"Очистить внешние базы",
+    set_params:"ПАРАМЕТРЫ СТРАТЕГИИ (ZAPRET2 ENGINE)",
+    p_ttl:"Fake TTL (резервный)", p_autottl:"AutoTTL дельта (0 = выкл, 2 = хопы-2)", p_split:"Позиция разреза (0 = середина SNI)",
+    p_rep:"Повторы фейк-пакетов", p_frags:"Фрагменты Multisplit / Multidisorder", p_seqovl:"SeqOvl — перекрытие (байт, 0 = выкл)",
+    p_wssize:"WSSize — окно TCP (0 = выкл, 1..4)", p_udplen:"UDPLen — добавка шума UDP (байт)", p_fool:"Метод обмана (fooling)",
+    p_quic:"Обработка QUIC / HTTP3", p_fhost:"Fake Host SNI (для HostFakeSplit)",
+    q_frag:"Фрагментировать IPv4 / Блок IPv6", q_block:"Блокировать весь QUIC (TCP fallback)", q_pass:"Пропускать (отключено)",
+    p_alldom:"Обходить все HTTPS-домены (игнорировать hostlist)", p_syndata:"Включить Syndata на стадии SYN (выключи на раздаче с телефона!)",
+    p_smarttls:"Динамический TLS-фейк (rnd + dupsid — свежий фейк на каждое соединение)",
+    p_circular:"Умный Circular Auto-Bypass (сам меняет стратегию по домену при RST/ретрансмите)",
+    p_wgobfs:"Маскировка WireGuard / VPN UDP-рукопожатий (wgobfs)",
+    set_lua:"ВСТРОЕННЫЕ LUA 5.4 СКРИПТЫ (ZAPRET2 HOOKS)", lua_folder:"📂 Папка scripts/",
+    lua_apply:"⚡ Применить Lua-скрипт на лету", lua_save:"💾 Сохранить .lua", lua_off:"Выкл (стандартный C/Rust-движок)",
+    lua_hint:"Песочница Lua 5.4 встроена прямо в BypassDPI.exe (4 МБ лимит RAM, без os/io/байткода). Хуки: on_tls_client_hello(ctx) и on_udp_packet(ctx).",
+    save:"Сохранить и применить", reset:"Сбросить по умолчанию",
+    diag_title:"СИСТЕМНАЯ ДИАГНОСТИКА", diag_rerun:"Повторить проверку",
+    d_admin:"Права администратора", d_wd:"Драйвер WinDivert", d_dns:"Системный DNS (Discord / YouTube)", d_hosts:"Файл hosts (конфликты)",
+    about_title:"О ПРОГРАММЕ BYPASSDPI",
+    about_desc:"Сверхлёгкая Windows-версия BypassDPI 3.0 без Qt DLL: нативный Win32 + WebView2 (автовыгрузка в трее до ~5 МБ RAM), C11 WinDivert-ядро, встроенная песочница Lua 5.4.7 и Rust WebSocket-прокси для Telegram.",
+    about_feats:"• 6 авторских визуальных тем (Тёмный, Светлый, Космос, Аниме Сакура с ветками и лепестками, Киберпанк, Океан)\n• HostFakeSplit / FakedSplit / FakedDisorder + SeqOvl — техники zapret2 против нового ТСПУ\n• Динамические TLS-фейки (rnd / dupsid / rndsni / fake_host) + BadTS (PAWS)\n• Circular Auto-Bypass — самообучающийся перебор стратегий по доменам при RST/ретрансмите\n• Встроенная песочница Lua 5.4.7 + 4 готовых скрипта в scripts/\n• WSSize + UDPLen + WG Obfs + Telegram WS Proxy + QR-код для телефона + базы РКН / AntiFilter"
+  },
+  en: {
+    nav_dash:"Dashboard", nav_auto:"Auto Test", nav_stats:"Statistics", nav_logs:"Logs",
+    nav_settings:"Settings", nav_diag:"Diagnostics", nav_about:"About",
+    sb_bypass:"DPI Bypass", theme_pick_hdr:"APPEARANCE & STYLE PROFILES", theme_btn:"Theme",
+    tray_ram_tag:"in tray",
+    mode_simple:"Mode: Simple", mode_pro:"Mode: Pro",
+    prot_on:"Protection active", prot_off:"Protection off",
+    btn_on:"Enable Protection", btn_off:"Disable Protection",
+    hint_on:"Bypass is active for YouTube, Discord & 270+ services (plus loaded lists). Click the orb to stop.",
+    hint_off:"Click the orb above to start bypass. Switch to «Pro» on top for zapret2 flags, Lua 5.4 & RKN lists.",
+    m_traffic:"TRAFFIC", m_bypassed:"DPI BYPASSED", m_packets:"PACKETS",
+    tg_on:"Active ✓", tg_off:"Off",
+    q_auto:"⚡ Find best strategy", q_tg_off:"✈ Setup Telegram without VPN", q_tg_on:"✈ Telegram without VPN: Active ✓",
+    c_profile:"BYPASS PROFILE", c_logs:"LIVE LOG", all_dom_short:"Bypass all HTTPS domains (for Discord Desktop)",
+    apply:"Apply", copy:"Copy", copied:"Copied ✓", clear:"Clear",
+    import_prof:"Import profile...", export_prof:"Export profile...",
+    tg_title:"TELEGRAM BYPASS WITHOUT VPN (WS PROXY + SOCKS5 UDP)", tg_active:"Active tunnels", tg_ws:"WebSocket sessions",
+    tg_traffic:"Telegram traffic", tg_connect:"Connect in Telegram (1-click)",
+    tg_hint:"Masks MTProto as browser WebSocket (kws*.web.telegram.org/apiws) with stickers, emoji & UDP calls.",
+    tg_lan_title:"SHARE TO PHONE OVER WI-FI (IPHONE / ANDROID)",
+    tg_lan_chk:"Allow connections over local Wi-Fi (with username/password & QR code)",
+    tg_port:"Local SOCKS5 port", tg_worker:"Custom Cloudflare Worker (optional)", tg_test_dcs:"Test DC1–DC5",
+    auto_title:"SMART AUTO-TEST 3.0 (22 STRATEGIES, ZAPRET2 FIRST)",
+    auto_faststop:"Fast stop at 100%",
+    suite0:"Quick (5 sites + YouTube 100KB)", suite1:"Standard (12 sites — recommended)", suite2:"Full (18 sites)", suite3:"Gaming + Streaming (8 sites)",
+    auto_run:"Run Auto-Test", auto_stop:"Stop", auto_apply:"Apply & Enable Best",
+    stats_title:"TRAFFIC & ENGINE STATISTICS", st_state:"Engine state", st_quic:"QUIC blocked",
+    set_lists:"BLOCKLISTS (RKN / ANTIFILTER / GIST)", import_list:"📂 Import .txt / .lst", clear_lists:"Clear external lists",
+    set_params:"STRATEGY PARAMETERS (ZAPRET2 ENGINE)",
+    p_ttl:"Fake TTL (fallback)", p_autottl:"AutoTTL delta (0 = off, 2 = hops-2)", p_split:"Split position (0 = mid-SNI)",
+    p_rep:"Fake repeats", p_frags:"Multisplit / Multidisorder fragments", p_seqovl:"SeqOvl overlap (bytes, 0 = off)",
+    p_wssize:"WSSize TCP window (0 = off, 1..4)", p_udplen:"UDPLen UDP padding (bytes)", p_fool:"Fooling method",
+    p_quic:"QUIC / HTTP3 handling", p_fhost:"Fake Host SNI (for HostFakeSplit)",
+    q_frag:"Fragment IPv4 / Block IPv6", q_block:"Block all QUIC (TCP fallback)", q_pass:"Pass through (disabled)",
+    p_alldom:"Bypass all HTTPS domains (ignore hostlist)", p_syndata:"Enable Syndata on SYN (disable on mobile tether!)",
+    p_smarttls:"Dynamic TLS fake (rnd + dupsid — fresh fake per connection)",
+    p_circular:"Smart Circular Auto-Bypass (auto-switches strategy per domain on RST/retransmit)",
+    p_wgobfs:"WireGuard / VPN UDP handshake obfuscation (wgobfs)",
+    set_lua:"EMBEDDED LUA 5.4 SCRIPTS (ZAPRET2 HOOKS)", lua_folder:"📂 Open scripts/",
+    lua_apply:"⚡ Apply Lua Script Live", lua_save:"💾 Save .lua", lua_off:"Off (built-in C/Rust engine)",
+    lua_hint:"Sandboxed Lua 5.4 VM embedded inside BypassDPI.exe (4 MB RAM cap, no os/io/bytecode). Hooks: on_tls_client_hello(ctx) & on_udp_packet(ctx).",
+    save:"Save & Apply", reset:"Reset to defaults",
+    diag_title:"SYSTEM DIAGNOSTICS", diag_rerun:"Re-run Diagnostics",
+    d_admin:"Administrator Rights", d_wd:"WinDivert Driver", d_dns:"System DNS (Discord / YouTube)", d_hosts:"Windows hosts file (conflicts)",
+    about_title:"ABOUT BYPASSDPI",
+    about_desc:"Ultra-light Windows build of BypassDPI 3.0 with zero Qt DLLs: native Win32 + WebView2 (auto-unloads in tray to ~5 MB RAM), C11 WinDivert core, sandboxed Lua 5.4.7 & Rust Telegram WS proxy.",
+    about_feats:"• 6 bespoke visual themes (Obsidian, Porcelain Light, Amethyst Nebula, Sakura Anime, Cyberpunk, Ocean)\n• HostFakeSplit / FakedSplit / FakedDisorder + SeqOvl — zapret2 DPI evasion\n• Dynamic TLS Fakes (rnd / dupsid / rndsni / fake_host) + BadTS (PAWS)\n• Circular Auto-Bypass — self-learning per-domain failover on RST/retransmit\n• Embedded Sandboxed Lua 5.4.7 + 4 ready scripts in scripts/\n• WSSize + UDPLen + WG Obfs + Telegram WS Proxy + Phone QR + RKN / AntiFilter blocklists"
+  }
+};
+
+const SUITES = [
+  "www.youtube.com, i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg, discord.com, x.com, rutracker.org",
+  "www.youtube.com, i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg, discord.com, gateway.discord.gg, x.com, instagram.com, roblox.com, rutracker.org, soundcloud.com, twitch.tv, chatgpt.com, open.spotify.com",
+  "www.youtube.com, i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg, discord.com, gateway.discord.gg, x.com, instagram.com, facebook.com, roblox.com, rbxcdn.com, rutracker.org, nnmclub.to, jut.su, animego.org, soundcloud.com, open.spotify.com, chatgpt.com, twitch.tv, medium.com",
+  "www.youtube.com, i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg, discord.com, roblox.com, rbxcdn.com, twitch.tv, store.steampowered.com, epicgames.com"
+];
+
+const DOH_SERVERS = [
+  ["Google DNS", "https://dns.google/dns-query", "doh_google"],
+  ["AdGuard DNS", "https://dns.adguard-dns.com/dns-query", "doh_adguard"],
+  ["DNS.SB", "https://doh.dns.sb/dns-query", "doh_dnssb"],
+  ["Comss (AI Geo-Unblock)", "https://dns.comss.one/dns-query", "doh_comss"],
+  ["Xbox-DNS (AI Geo-Unblock)", "https://xbox-dns.ru/dns-query", "doh_xbox"],
+  ["Malw DNS (AI Geo-Unblock)", "https://dns.malw.link/dns-query", "doh_malw"]
+];
+
+/* ---- Friendly bilingual (?) explanations for EVERY technical feature & DoH server ---- */
+const HELP_TIPS = {
+  ru: {
+    doh_hdr: ["Что такое DNS-over-HTTPS (DoH) и куда его вставлять?",
+      "Обычный DNS провайдера может подменять IP заблокированных сайтов (YouTube, Discord) на заглушку — тогда обход DPI не сработает. DoH шифрует DNS-запросы через HTTPS, чтобы провайдер не мог их подменить.",
+      "Куда вставить: в Chrome / Edge → Настройки → Конфиденциальность → Безопасность → Безопасный DNS → Другой поставщик (вставь скопированную ссылку)."],
+    doh_google: ["Google Public DNS (8.8.8.8)",
+      "Самый стабильный и быстрый зашифрованный DNS от Google. Защищает от подмены DNS провайдером и не режет домены.",
+      "Кому подойдёт: всем как надёжный базовый вариант для YouTube, Discord и игр с минимальным пингом."],
+    doh_adguard: ["AdGuard DNS (без рекламы)",
+      "Зашифрованный DNS, который помимо защиты от подмены провайдера автоматически блокирует рекламу, трекеры и вредоносные сайты.",
+      "Кому подойдёт: если хочешь одновременно чистый DNS для обхода + меньше рекламы в браузере и приложениях."],
+    doh_dnssb: ["DNS.SB (независимый, без логов)",
+      "Быстрый европейский DoH-сервер с упором на приватность — не ведёт логи запросов и редко попадает под фильтрацию.",
+      "Кому подойдёт: если Google DNS или AdGuard у твоего провайдера подтормаживают."],
+    doh_comss: ["Comss DNS — обход гео-блокировок AI и сервисов",
+      "Умный DNS, который направляет запросы к сервисам с гео-ограничениями (ChatGPT, Claude, Gemini, Copilot, Intel, Microsoft, Spotify) через зарубежный прокси — БЕЗ VPN!",
+      "Кому подойдёт: тем, кому нужны ChatGPT / Gemini / нейросети и зарубежные сайты, которые пишут «недоступно в вашей стране»."],
+    doh_xbox: ["Xbox-DNS — игры, консоли и AI без VPN",
+      "Популярный российский проект смарт-DNS. Открывает Xbox Live, игры, Microsoft Store, ChatGPT, Claude, Gemini и Copilot без потери скорости обычного интернета.",
+      "Кому подойдёт: геймерам (Xbox / PC Game Pass / Steam) и для работы с нейросетями без VPN."],
+    doh_malw: ["Malw DNS — резервный AI Geo-Unblock",
+      "Альтернативный умный DoH-сервер для обхода региональных ограничений ChatGPT, Gemini, Spotify, Notion, Canva и других сервисов.",
+      "Кому подойдёт: как быстрая замена Comss или Xbox-DNS, если те временно перегружены."],
+
+    d_admin: ["Права администратора",
+      "Драйвер WinDivert работает на уровне ядра Windows, чтобы перехватывать и аккуратно модифицировать сетевые пакеты. Без прав администратора Windows не даст его запустить.",
+      "BypassDPI сам запрашивает права при запуске — здесь всегда должно быть OK."],
+    d_wd: ["Драйвер WinDivert (WinDivert64.sys)",
+      "Это сердце обхода DPI. Он перехватывает только нужные пакеты (TLS/QUIC/UDP) и отправляет их обратно в сеть уже модифицированными.",
+      "Если ошибка: проверь, что антивирус (Defender / Kaspersky) не удалил WinDivert64.sys в карантин."],
+    d_dns: ["Системный DNS (проверка подмены)",
+      "Проверяет, не подменяет ли твой провайдер адреса YouTube / Discord на фейковые (например 127.0.0.1 или заглушку провайдера).",
+      "Если горит WARN — скопируй любой DoH-сервер ниже и включи его в браузере или Windows 11."],
+    d_hosts: ["Файл hosts (конфликты)",
+      "Проверяет системный файл C:\\Windows\\System32\\drivers\\etc\\hosts на старые прописанные IP от других обходов (goodbyedpi / zapret / старых скриптов), которые могут ломать сайты.",
+      "Если нашлись конфликты — лучше очистить лишние строки в файле hosts."],
+
+    params_hdr: ["Параметры движка zapret2",
+      "Тонкие настройки обхода DPI. Обычному пользователю их трогать НЕ обязательно — проще нажать «Автоподбор» и выбрать лучшую стратегию автоматически.",
+      "Если меняешь вручную — нажми «Сохранить и применить» в самом низу страницы."],
+    ttl: ["Fake TTL (время жизни фейкового пакета)",
+      "Представь, что интернет — это цепочка роутеров (хопов) от твоего ПК до сайта. TTL — это счётчик, сколько роутеров пакет может пройти, прежде чем исчезнуть.\nФейковый пакет должен дойти до оборудования провайдера (ТСПУ), запутать его и «умереть» ДО настоящего сайта, чтобы сайт получил только твой настоящий запрос.",
+      "Как подбирать: если AutoTTL = 0, обычно ставят от 4 до 8. Сайт не открывается? Пробуй снижать: 8 → 6 → 5 → 4."],
+    autottl: ["AutoTTL дельта (умный авто-TTL)",
+      "Сам автоматически замеряет, на каком расстоянии находится сайт, и выставляет идеальный Fake TTL по формуле: (расстояние до сайта − дельта). Тебе не нужно гадать число вручную!",
+      "Как подбирать: ставь 2 (идеально для 90% провайдеров). Если провайдер жёсткий — попробуй 1 или 3. Поставь 0, чтобы выключить и использовать ручной Fake TTL."],
+    split: ["Позиция разреза пакета (Split Pos)",
+      "Режет первый зашифрованный пакет (TLS ClientHello) на две части, чтобы система провайдера не смогла прочитать имя сайта целиком в одном пакете.",
+      "Как подбирать: оставь 0 — движок сам разрежет ровно посередине имени сайта (например «you» + «tube.com»). Значение 1–2 режет в самом начале пакета."],
+    repeats: ["Повторы фейк-пакетов (Repeats)",
+      "Сколько раз подряд отправить обманный фейковый пакет перед настоящим. Иногда ТСПУ пропускает первый фейк, но гарантированно «ведётся» на 2–3 штуки.",
+      "Как подбирать: оптимально 2–3. На очень капризных провайдерах можно поднять до 4–6 (больше не нужно)."],
+    frags: ["Фрагменты Multisplit / Multidisorder",
+      "На сколько мелких кусочков разрезать пакет в режимах Multisplit и Multidisorder. В Multidisorder кусочки ещё и летят в обратном порядке — сервер их склеит правильно, а ТСПУ запутается.",
+      "Как подбирать: 8 — быстрее, 16 — надёжнее против нового ТСПУ."],
+    seqovl: ["SeqOvl — перекрытие байтов (техника zapret2)",
+      "Очень мощный трюк против блокировки после 16 КБ: отправляет кусочек с мусорными байтами, который перекрывает начало настоящего пакета по номеру TCP Sequence. Сервер отбросит мусор, а ТСПУ увидит кашу вместо домена.",
+      "Как подбирать: 0 = выкл. Для режима FakedDisorder / FakedSplit ставь 12–16 (или до 32)."],
+    wssize: ["WSSize — уменьшение TCP-окна",
+      "Говорит удалённому серверу слать ответ более мелкими пакетами (маленький TCP Window Size). Помогает пробить жёсткое замедление видео и картинок (например на YouTube или Cloudflare).",
+      "Как подбирать: 0 = выкл. Если видео бесконечно крутится — попробуй 1 или 2 (максимум 4)."],
+    udplen: ["UDPLen — добавка шума в UDP-пакеты",
+      "Дописывает несколько случайных байтов в конец UDP-пакетов, меняя их размер. Сбивает сигнатурные фильтры голосовых каналов Discord, звонков и игр.",
+      "Как подбирать: 0 = выкл. Если не подключается голос в Discord — попробуй 4, 8 или 16."],
+    fool: ["Метод обмана фейка (Fooling)",
+      "Как именно «испортить» фейковый пакет, чтобы настоящий сервер его проигнорировал, а ТСПУ провайдера принял за чистую монету:\n• BadSeq — неверный номер пакета (работает почти везде)\n• BadSum — сломанная контрольная сумма (супер против ТСПУ, но режут некоторые роутеры)\n• BadTS (PAWS) — устаревшая метка времени TCP (новый метод zapret2!)\n• DataNoAck — пакет без флага ACK",
+      "Рекомендация: оставь Auto (берётся из пресета) или пробуй BadSeq + BadTS / BadSum + DataNoAck."],
+    quic: ["Обработка QUIC / HTTP3 (UDP 443)",
+      "Браузеры (Chrome/Edge/Firefox) пытаются открывать YouTube и Google через быстрый протокол QUIC (по UDP), который ТСПУ легко глушит. Блокировка QUIC мгновенно заставляет браузер перейти на обычный TCP, где работает наш обход DPI!",
+      "Рекомендация: почти всегда выбирай «Блокировать весь QUIC»."],
+    fhost: ["Fake Host SNI (прикрытие для HostFakeSplit)",
+      "Какой разрешённый в РФ сайт подставить внутрь обманного пакета в стратегии HostFakeSplit. ТСПУ видит «ya.ru» и спокойно пропускает соединение.",
+      "Как подбирать: ya.ru, vk.com, ozon.ru, gosuslugi.ru или max.ru — любой крупный белый сайт."],
+    alldom: ["Обходить ВСЕ HTTPS-домены",
+      "Если выключено — обход работает только для сайтов из базы (270+ сервисов + скачанные списки), не трогая банки и Госуслуги. Если включено — обход применяется ко ВСЕМ сайтам подряд.",
+      "Когда включать: если пользуешься приложением Discord Desktop или открываешь редкие сайты, которых нет в списке."],
+    syndata: ["Syndata на стадии SYN",
+      "Прикрепляет фейковые данные прямо к первому TCP SYN-пакету рукопожатия. Очень мощно против жёстких домашних провайдеров (Ростелеком / МГТС / Дом.ру).",
+      "ВАЖНО: при раздаче интернета с телефона (мобильный оператор) ОБЯЗАТЕЛЬНО выключи — мобильные сети часто сбрасывают SYN с данными!"],
+    smarttls: ["Динамический TLS-фейк (rnd + dupsid)",
+      "Вместо одного и того же шаблонного фейка каждый раз генерирует свежий рандомный TLS ClientHello с копией Session ID твоего соединения. ТСПУ не может распознать его по шаблону.",
+      "Рекомендация: держи включённым для современных стратегий zapret2."],
+    circular: ["Умный Circular Auto-Bypass (автопилот)",
+      "Самообучающийся режим: если при открытии конкретного сайта прилетел сброс (TCP RST) или повтор пакета, движок прямо на лету переключает стратегию ТОЛЬКО для этого домена (из 6 лучших вариантов) и запоминает рабочую!",
+      "Кому подойдёт: если одни сайты работают на одной стратегии, а другие — на другой."],
+    wgobfs: ["Маскировка WireGuard / VPN UDP (wgobfs)",
+      "Меняет сигнатуру первых пакетов WireGuard / AmneziaWG / игровых UDP-протоколов, которые ТСПУ блокирует по заголовку.",
+      "Кому подойдёт: если используешь свой VPN на WireGuard или играешь в игры с блокировкой UDP."],
+
+    lists_hdr: ["Базы блокировок (РКН / AntiFilter / Gist)",
+      "BypassDPI уже содержит 268 популярных доменов. Здесь можно в 1 клик докачать расширенные базы доменов и IP-подсетей, чтобы открывались вообще все заблокированные сайты.",
+      "После скачивания база применяется сразу, даже без перезапуска программы."],
+    dl_af_comm: ["AntiFilter Community (домены)",
+      "Народный список самых нужных заблокированных доменов (YouTube, соцсети, медиа, IT-ресурсы). Лёгкий и быстрый.",
+      "Рекомендация: отличный выбор для большинства пользователей."],
+    dl_af_rkn: ["Полный реестр РКН (AntiFilter)",
+      "Максимально полная выгрузка заблокированных доменов из реестра. Содержит сотни тысяч сайтов.",
+      "Кому подойдёт: если нужно, чтобы открывались вообще любые редкие заблокированные сайты."],
+    dl_af_ips: ["AntiFilter IP-подсети (allyouneed)",
+      "Список заблокированных IP-адресов и подсетей. Нужен для программ, которые подключаются напрямую по IP (без имени домена).",
+      "Кому подойдёт: для игр, мессенджеров и десктопных приложений."],
+    dl_gist: ["Wildtuna Gist IP (AI / Meta / YT / Discord)",
+      "Свежая подборка IP-подсетей для ChatGPT, Claude, Meta, YouTube, Discord и Cloudflare.",
+      "Рекомендация: очень полезно скачать вместе с AntiFilter Community."],
+
+    lua_hdr: ["Встроенные Lua 5.4 скрипты (хуки zapret2)",
+      "Позволяют писать гибкие правила обхода для отдельных сайтов или UDP-портов прямо на языке Lua (как в zapret2). Скрипты работают в строгой безопасной песочнице (лимит 4 МБ RAM, без доступа к файлам и системе).",
+      "Для обычной работы можно оставить «Выкл» — стандартный движок уже включает все стратегии."],
+    hostlist: ["Свои списки доменов (Hostlist) и IP (IPSet)",
+      "Верхнее поле — домены (по одному на строку), для которых включается обход. Нижнее поле — IP-подсети в формате CIDR (например 162.159.128.0/17).",
+      "Сюда можно просто дописать любой нужный сайт (например rutracker.org) и нажать «Сохранить»."],
+    profile: ["Профиль обхода и строка флагов",
+      "Здесь можно выбрать один из 13 готовых пресетов или отредактировать флаги вручную в стиле zapret / zapret2, а также импортировать/экспортировать профиль в файл.",
+      "Совет: если не знаешь какой выбрать — запусти «Автоподбор» в левом меню."],
+    tg_pro: ["Pro-настройки Telegram WS Proxy",
+      "Позволяют сменить локальный порт прокси, подключить собственный Cloudflare Worker (если официальные WebSocket-шлюзы Telegram ограничены) и пропинговать все 5 дата-центров Telegram.",
+      "Обычно всё работает из коробки — менять нужно только если порт 1080 занят."],
+    tg_port: ["Локальный порт SOCKS5",
+      "Порт на твоём ПК (по умолчанию 1080), к которому подключается Telegram Desktop / AyuGram / телефон по Wi-Fi.",
+      "Меняй только если порт 1080 уже занят другим VPN или прокси."],
+    tg_worker: ["Свой Cloudflare Worker (опционально)",
+      "Если провайдер заблокировал даже стандартный web.telegram.org, сюда можно вписать домен своего бесплатного Cloudflare Worker — весь трафик Telegram пойдёт через него.",
+      "Если Telegram уже работает — оставь поле пустым."],
+    auto_hdr: ["Как работает умный Автоподбор 3.0?",
+      "1. Сначала проверяет сайты БЕЗ обхода (строка Baseline) и отмечает красной точкой реально заблокированные.\n2. Читает до 48 КБ реального трафика (включая YouTube 100KB CDN), чтобы поймать скрытое замедление ТСПУ 16 КБ.\n3. Показывает точную причину провала: DNS (подмена DNS), 16KB (троттлинг), RST (сброс ТСПУ), TIME (таймаут), RDIR (заглушка).\n4. Если стратегия пробила 0 заблокированных сайтов — сразу пропускает остальные (ускорение в 2–3×) и в конце поднимает лучшие стратегии вверх!",
+      "Победитель выбирается честно: сначала по количеству РАЗБЛОКИРОВАННЫХ сайтов, затем по отсутствию поломок остальных и минимальному пингу."],
+    auto_faststop: ["Быстрый стоп при 100%",
+      "Если включено — как только попадётся стратегия, пробившая 100% заблокированных и 100% остальных сайтов с хорошим пингом, тест сразу завершается (обычно за 5–12 секунд вместо минуты).",
+      "Выключи галочку, если хочешь прогнать все 22 стратегии и сравнить их пинг."]
+  },
+  en: {
+    doh_hdr: ["What is DNS-over-HTTPS (DoH) & where to paste it?",
+      "Regular ISP DNS can spoof blocked sites (YouTube, Discord) to fake IPs so DPI bypass fails. DoH encrypts DNS over HTTPS so your ISP cannot tamper with it.",
+      "How to use: Chrome / Edge → Settings → Privacy → Security → Use secure DNS → Custom provider (paste copied URL)."],
+    doh_google: ["Google Public DNS (8.8.8.8)",
+      "Fastest, most reliable encrypted DNS from Google. Prevents ISP DNS poisoning.",
+      "Best for: everyone as a rock-solid default for YouTube, Discord & gaming."],
+    doh_adguard: ["AdGuard DNS (Ad-blocking)",
+      "Encrypted DNS that prevents ISP spoofing and automatically blocks ads & trackers.",
+      "Best for: clean DNS + fewer ads across browser & apps."],
+    doh_dnssb: ["DNS.SB (Privacy, no logs)",
+      "Fast European no-log DoH resolver that is rarely throttled.",
+      "Best for: great alternative if Google or AdGuard is slow on your ISP."],
+    doh_comss: ["Comss DNS — AI & Geo-Unblock",
+      "Smart DNS that routes geo-restricted services (ChatGPT, Claude, Gemini, Copilot, Spotify) without needing a VPN.",
+      "Best for: unlocking AI tools & geo-blocked websites without slowing down normal traffic."],
+    doh_xbox: ["Xbox-DNS — Gaming & AI Unblock",
+      "Popular smart DoH for Xbox Live, PC Game Pass, Microsoft Store, ChatGPT & Gemini without VPN.",
+      "Best for: gamers & AI users who want full speed."],
+    doh_malw: ["Malw DNS — Backup AI Geo-Unblock",
+      "Alternative smart DoH for ChatGPT, Gemini, Spotify, Notion & Canva.",
+      "Best for: quick backup if Comss or Xbox-DNS is busy."],
+    d_admin: ["Administrator Rights", "WinDivert operates as a Windows kernel driver and requires Administrator privileges to filter packets.", "BypassDPI requests elevation automatically — should always show OK."],
+    d_wd: ["WinDivert Driver", "Core packet interception driver (WinDivert64.sys) that modifies TLS/QUIC/UDP packets on the fly.", "If missing: check that Windows Defender / antivirus didn't quarantine WinDivert64.sys."],
+    d_dns: ["System DNS Check", "Checks whether your ISP is poisoning DNS responses for Discord or YouTube.", "If WARN: copy any DoH server below into your browser or Windows 11."],
+    d_hosts: ["Hosts File Conflicts", "Scans Windows hosts file for leftover static IPs from old bypass tools that may break sites.", "If conflicts appear, remove outdated entries from the hosts file."],
+    params_hdr: ["zapret2 Strategy Parameters", "Fine-grained DPI bypass settings. Most users don't need manual tuning — run Auto-Test instead.", "Click «Save & Apply» at the bottom after editing."],
+    ttl: ["Fake TTL (Time To Live)", "Controls how many router hops a decoy packet lives before expiring. It should reach the ISP's DPI box to confuse it, but expire BEFORE reaching the real website.", "Tuning: if AutoTTL is 0, try 8 → 6 → 5 → 4."],
+    autottl: ["AutoTTL Delta", "Automatically measures hop distance to each server and sets Fake TTL = (hops − delta).", "Recommended: 2 (works for ~90% of ISPs). Set 0 to disable and use manual Fake TTL."],
+    split: ["Split Position", "Byte offset where the TLS ClientHello packet is split so DPI can't see the full hostname.", "Recommended: 0 (auto-splits right in the middle of SNI, e.g. «you» + «tube.com»)."],
+    repeats: ["Fake Packet Repeats", "How many decoy packets to send before the real packet.", "Recommended: 2–3 (up to 4–6 on strict ISPs)."],
+    frags: ["Multisplit / Multidisorder Fragments", "Number of tiny TCP chunks to fragment the ClientHello into.", "Recommended: 8 (fast) or 16 (strongest against modern DPI)."],
+    seqovl: ["SeqOvl (Sequence Overlap)", "zapret2 anti-16KB throttle trick: injects overlapping decoy bytes with a shifted TCP sequence number.", "Tuning: 0 = off, or 12–16 for FakedDisorder / FakedSplit."],
+    wssize: ["WSSize (TCP Window Size)", "Shrinks the TCP receive window to force smaller server responses, bypassing heavy throttling.", "Tuning: 0 = off, or 1–4 if videos buffer endlessly."],
+    udplen: ["UDPLen (UDP Padding)", "Appends random bytes to UDP packets to break voice/gaming DPI signatures.", "Tuning: 0 = off, or 4–16 for Discord voice."],
+    fool: ["Fooling Method", "How to make the real server discard the decoy packet while DPI accepts it: BadSeq (wrong seq), BadSum (bad checksum), BadTS (old PAWS timestamp), DataNoAck.", "Recommended: Auto or BadSeq + BadTS."],
+    quic: ["QUIC / HTTP3 Handling", "Browsers use UDP QUIC for YouTube, which DPI easily throttles. Blocking QUIC forces TCP fallback where DPI bypass works.", "Recommended: Block all QUIC."],
+    fhost: ["Fake Host SNI", "Allowed decoy hostname placed inside HostFakeSplit fake packets (e.g. ya.ru, vk.com, ozon.ru).", "Pick any large unblocked local domain."],
+    alldom: ["Bypass All HTTPS Domains", "Applies DPI bypass to EVERY website instead of only the hostlist.", "Useful for Discord Desktop and unlisted sites."],
+    syndata: ["Syndata on SYN", "Attaches decoy payload to the initial TCP SYN packet. Very strong on strict home ISPs.", "IMPORTANT: disable when tethering from a mobile phone!"],
+    smarttls: ["Dynamic TLS Fake", "Generates a fresh randomized TLS ClientHello (rnd + dupsid) per connection so DPI can't fingerprint it.", "Recommended: keep enabled for zapret2 presets."],
+    circular: ["Smart Circular Auto-Bypass", "Self-learning per-domain failover: if a site gets TCP RST or stalls, automatically rotates through 6 strategies for that domain.", "Great when different sites need different strategies."],
+    wgobfs: ["WG Obfs (WireGuard / UDP)", "Obfuscates WireGuard / AmneziaWG / gaming UDP handshake signatures.", "Enable if your WireGuard VPN or game UDP is blocked."],
+    lists_hdr: ["Online Blocklists", "Download extended domain and IP lists in 1 click on top of the 268 built-in services.", "Applied immediately without restarting."],
+    dl_af_comm: ["AntiFilter Community", "Curated list of popular blocked domains. Lightweight & fast.", "Recommended for most users."],
+    dl_af_rkn: ["Full RKN Registry", "Complete registry export with hundreds of thousands of domains.", "Use if you visit many rare blocked sites."],
+    dl_af_ips: ["AntiFilter IP Subnets", "Blocked IP ranges for apps connecting directly by IP.", "Great for desktop apps & games."],
+    dl_gist: ["Wildtuna Gist IP", "Up-to-date IP ranges for AI (ChatGPT/Claude), Meta, YouTube & Discord.", "Recommended alongside AntiFilter Community."],
+    lua_hdr: ["Embedded Lua 5.4 Hooks", "Write custom per-domain/UDP bypass rules in a safe sandbox (4 MB RAM cap, no file/OS access).", "Leave Off to use the built-in C/Rust engine."],
+    hostlist: ["Custom Hostlist & IPSet", "Top box: domains (one per line). Bottom box: CIDR IP subnets.", "Add any domain and click Save."],
+    profile: ["Bypass Profile & Flags", "Pick one of 13 presets or edit raw zapret2 flags directly.", "Tip: use Auto-Test to find the best strategy automatically."],
+    tg_pro: ["Telegram Pro Settings", "Change SOCKS5 port, set a custom Cloudflare Worker, or probe DC1–DC5 latency.", "Defaults work out of the box."],
+    tg_port: ["Local SOCKS5 Port", "Local port (default 1080) used by Telegram Desktop / Wi-Fi devices.", "Only change if port 1080 is busy."],
+    tg_worker: ["Custom Cloudflare Worker", "Optional custom Worker domain if official web.telegram.org WS gateways are blocked.", "Leave blank if Telegram works already."],
+    auto_hdr: ["How Smart Auto-Test 3.0 works",
+      "1. Runs a Baseline check without bypass first and highlights blocked sites with a red dot.\n2. Reads up to 48 KB of real payload (including 100KB YouTube CDN) to catch 16KB DPI throttling.\n3. Shows exact failure codes: DNS, 16KB, RST, TIME, RDIR, TLS.\n4. Skips open sites when a strategy unblocks 0 blocked sites (2–3x faster) and auto-sorts winners to the top!",
+      "Ranking prioritizes actually UNBLOCKED sites first, zero regressions second, and lowest latency third."],
+    auto_faststop: ["Fast stop at 100%", "Stops immediately once a strategy achieves 100% unblocked + 100% total passed with low latency (usually 5–12s).", "Uncheck to benchmark all 22 strategies."]
+  }
+};
+
+let S = {
+  lang:"ru", theme:"obsidian", pro:false, eng:false, tg:false, autoRun:false, luaActive:false,
+  presets:[], cands:[], scripts:[], cfg:{}, bestRow:-1, diagLoaded:false
+};
+
+const $ = id => document.getElementById(id);
+const post = obj => { if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage(JSON.stringify(obj)); };
+const tr = k => (I18N[S.lang] || I18N.ru)[k] || k;
+
+function fmtBytes(b){
+  if(b < 1024) return b + " B";
+  if(b < 1048576) return (b/1024).toFixed(1) + " KB";
+  if(b < 1073741824) return (b/1048576).toFixed(2) + " MB";
+  return (b/1073741824).toFixed(2) + " GB";
+}
+
+let toastTimer = null;
+function showToast(msg, isErr){
+  const t = $("toast");
+  t.textContent = msg;
+  t.className = "toast show" + (isErr ? " err" : "");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.className = "toast", 2600);
+}
+
+/* ---- Build 24 depth-layered CSS-only Sakura petals drifting OVER glass panels ---- */
+(function initSakura(){
+  const layer = $("sakuraLayer");
+  for (let i = 0; i < 24; i++) {
+    const p = document.createElement("div");
+    const isSoft = (i % 3 === 0);
+    p.className = "petal" + (isSoft ? " blur" : "");
+    p.style.left = ((i * 4.35 + (i % 5) * 1.7) % 102 - 4) + "%";
+    p.style.animationDuration = (8.5 + (i % 7) * 1.8) + "s";
+    p.style.animationDelay = (-1 * (i * 0.95)) + "s";
+    const w = isSoft ? (13 + (i % 4) * 3) : (8 + (i % 4) * 2);
+    p.style.width = w + "px";
+    p.style.height = Math.round(w * 0.68) + "px";
+    layer.appendChild(p);
+  }
+})();
+
+/* ---- Render visual theme profile cards (titlebar popover + settings page) ---- */
+function buildThemeCard(t){
+  const el = document.createElement("button");
+  el.type = "button";
+  el.className = "theme-card" + (S.theme === t.id ? " active" : "");
+  el.dataset.themeId = t.id;
+
+  const chk = document.createElement("span"); chk.className = "theme-check"; chk.textContent = "✓"; el.appendChild(chk);
+
+  const prev = document.createElement("div"); prev.className = "theme-preview";
+  const side = document.createElement("div"); side.className = "tp-side"; side.style.background = t.side;
+  const main = document.createElement("div"); main.className = "tp-main"; main.style.background = t.bg;
+  const orb = document.createElement("div"); orb.className = "tp-orb";
+  orb.style.background = `linear-gradient(135deg,${t.acc},${t.acc2})`;
+  orb.style.boxShadow = `0 0 12px ${t.acc}99`;
+  const bar = document.createElement("div"); bar.className = "tp-bar"; bar.style.background = t.acc;
+  main.appendChild(orb); main.appendChild(bar);
+  prev.appendChild(side); prev.appendChild(main);
+  el.appendChild(prev);
+
+  const meta = document.createElement("div"); meta.className = "theme-meta";
+  const nm = document.createElement("span"); nm.className = "theme-name"; nm.textContent = S.lang === "ru" ? t.ru : t.en;
+  const tg = document.createElement("span"); tg.className = "theme-tag"; tg.textContent = S.lang === "ru" ? t.subRu : t.subEn;
+  meta.appendChild(nm); meta.appendChild(tg);
+  el.appendChild(meta);
+
+  el.onclick = () => {
+    applyTheme(t.id, true);
+    $("themePopover").classList.remove("open");
+  };
+  return el;
+}
+
+function renderThemeGrids(){
+  const g1 = $("themeGrid"), g2 = $("themeSettingsGrid");
+  g1.textContent = ""; g2.textContent = "";
+  for (const t of THEMES) {
+    g1.appendChild(buildThemeCard(t));
+    g2.appendChild(buildThemeCard(t));
+  }
+  const cur = THEMES.find(x => x.id === S.theme) || THEMES[0];
+  $("themeBtnLbl").textContent = S.lang === "ru" ? cur.ru : cur.en;
+}
+
+function applyTheme(themeId, persist){
+  const valid = THEMES.some(t => t.id === themeId) ? themeId : "obsidian";
+  S.theme = valid;
+  document.documentElement.setAttribute("data-theme", valid);
+  renderThemeGrids();
+  if (persist) {
+    post({ cmd: "set_theme", theme: valid });
+  }
+}
+
+/* ---- Minimal pure-JS QR Code SVG generator ---- */
+function makeQrSvg(text) {
+  const data = new TextEncoder().encode(text);
+  const VERS = [
+    [1,21,19,7,1],[2,25,34,10,1],[3,29,55,15,1],[4,33,80,20,1],
+    [5,37,108,26,1],[6,41,136,18,2],[7,45,156,20,2],[8,49,194,24,2]
+  ];
+  let vi = VERS.find(v => data.length + 3 <= v[2]) || VERS[VERS.length-1];
+  const [ver, sz, dataCap, ecPerBlk, blocks] = vi;
+
+  const bits = [];
+  const pushBits = (val, n) => { for (let i = n - 1; i >= 0; i--) bits.push((val >> i) & 1); };
+  pushBits(4, 4); pushBits(data.length, 8);
+  for (const b of data) pushBits(b, 8);
+  pushBits(0, Math.min(4, dataCap * 8 - bits.length));
+  while (bits.length % 8) bits.push(0);
+  const bytes = [];
+  for (let i = 0; i < bits.length; i += 8) {
+    let v = 0; for (let j = 0; j < 8; j++) v = (v << 1) | bits[i + j]; bytes.push(v);
+  }
+  const pads = [0xEC, 0x11];
+  for (let i = 0; bytes.length < dataCap; i++) bytes.push(pads[i & 1]);
+
+  const gfMul = (a, b) => { let r = 0; for (let i = 0; i < 8; i++) { if (b & 1) r ^= a; const hi = a & 0x80; a = (a << 1) & 0xFF; if (hi) a ^= 0x1D; b >>= 1; } return r; };
+  let gen = [1];
+  for (let i = 0, root = 1; i < ecPerBlk; i++) {
+    const nxt = new Array(gen.length + 1).fill(0);
+    for (let j = 0; j < gen.length; j++) { nxt[j] ^= gen[j]; nxt[j + 1] ^= gfMul(gen[j], root); }
+    gen = nxt; root = gfMul(root, 2);
+  }
+  const rsEncode = blk => {
+    const res = new Array(ecPerBlk).fill(0);
+    for (const b of blk) {
+      const f = b ^ res.shift(); res.push(0);
+      for (let i = 0; i < ecPerBlk; i++) res[i] ^= gfMul(gen[i + 1], f);
+    }
+    return res;
+  };
+
+  const dBlks = [], eBlks = [], per = Math.floor(dataCap / blocks), extra = dataCap % blocks;
+  let off = 0;
+  for (let b = 0; b < blocks; b++) {
+    const len = per + (b >= blocks - extra ? 1 : 0);
+    const slice = bytes.slice(off, off + len); off += len;
+    dBlks.push(slice); eBlks.push(rsEncode(slice));
+  }
+  const stream = [];
+  for (let i = 0; i < per + 1; i++) for (const b of dBlks) if (i < b.length) stream.push(b[i]);
+  for (let i = 0; i < ecPerBlk; i++) for (const e of eBlks) stream.push(e[i]);
+
+  const m = Array.from({length: sz}, () => new Int8Array(sz));
+  const f = Array.from({length: sz}, () => new Uint8Array(sz));
+  const setF = (r, c, v) => { if (r >= 0 && r < sz && c >= 0 && c < sz) { m[r][c] = v ? 1 : 0; f[r][c] = 1; } };
+  const finder = (r, c) => {
+    for (let dy = -1; dy <= 7; dy++) for (let dx = -1; dx <= 7; dx++) {
+      const d = Math.max(Math.abs(dx - 3), Math.abs(dy - 3));
+      setF(r + dy, c + dx, d !== 2 && d !== 4);
+    }
+  };
+  finder(0, 0); finder(0, sz - 7); finder(sz - 7, 0);
+  for (let i = 8; i < sz - 8; i++) { setF(6, i, !(i & 1)); setF(i, 6, !(i & 1)); }
+  const aligns = [[],[6,18],[6,22],[6,26],[6,30],[6,34],[6,22,38],[6,24,42]][ver - 1] || [];
+  for (const r of aligns) for (const c of aligns) {
+    if (f[r][c]) continue;
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) setF(r + dy, c + dx, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+  }
+  setF(sz - 8, 8, 1);
+  for (let i = 0; i < 9; i++) { if (i !== 6) { f[8][i] = 1; f[i][8] = 1; } }
+  for (let i = 0; i < 8; i++) { f[8][sz - 1 - i] = 1; f[sz - 1 - i][8] = 1; }
+  if (ver >= 7) {
+    let rem = ver; for (let i = 0; i < 12; i++) rem = (rem << 1) ^ ((rem >> 11) * 0x1F25);
+    const vbits = (ver << 12) | rem;
+    for (let i = 0; i < 18; i++) {
+      const bit = (vbits >> i) & 1, a = sz - 11 + (i % 3), b = Math.floor(i / 3);
+      setF(a, b, bit); setF(b, a, bit);
+    }
+  }
+
+  let bi = 0;
+  for (let right = sz - 1; right >= 1; right -= 2) {
+    if (right === 6) right = 5;
+    for (let vert = 0; vert < sz; vert++) {
+      const r = (((right + 1) & 2) === 0) ? sz - 1 - vert : vert;
+      for (let j = 0; j < 2; j++) {
+        const c = right - j;
+        if (!f[r][c]) {
+          const bit = bi < stream.length * 8 ? ((stream[bi >> 3] >> (7 - (bi & 7))) & 1) : 0;
+          m[r][c] = bit ^ (((r + c) % 2 === 0) ? 1 : 0);
+          bi++;
+        }
+      }
+    }
+  }
+  const fmt = 0x77C4;
+  for (let i = 0; i <= 5; i++) setF(8, i, (fmt >> i) & 1);
+  setF(8, 7, (fmt >> 6) & 1); setF(8, 8, (fmt >> 7) & 1); setF(7, 8, (fmt >> 8) & 1);
+  for (let i = 9; i < 15; i++) setF(14 - i, 8, (fmt >> i) & 1);
+  for (let i = 0; i < 8; i++) setF(8, sz - 1 - i, (fmt >> i) & 1);
+  for (let i = 8; i < 15; i++) setF(sz - 15 + i, 8, (fmt >> i) & 1);
+
+  let rects = "";
+  for (let r = 0; r < sz; r++) for (let c = 0; c < sz; c++) if (m[r][c]) rects += `<rect x="${c}" y="${r}" width="1" height="1"/>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 -2 ${sz+4} ${sz+4}" width="150" height="150" fill="#090B10">${rects}</svg>`;
+}
+
+function applyTranslations(){
+  document.querySelectorAll("[data-i]").forEach(el => { el.textContent = tr(el.dataset.i); });
+  $("modeBtn").textContent = S.pro ? tr("mode_pro") : tr("mode_simple");
+  $("modeBtn").className = "mode-pill" + (S.pro ? " pro" : "");
+  $("langRu").className = S.lang === "ru" ? "act" : "";
+  $("langEn").className = S.lang === "en" ? "act" : "";
+  $("aboutFeatures").textContent = tr("about_feats");
+  $("autoRunBtn").textContent = tr("auto_run");
+  $("autoStopBtn").textContent = tr("auto_stop");
+  $("autoApplyBtn").textContent = tr("auto_apply");
+  $("tgConnectBtn").textContent = tr("tg_connect");
+  renderThemeGrids();
+  renderLiveVisuals();
+}
+
+function applyProMode(){
+  document.querySelectorAll(".pro-only").forEach(el => el.classList.toggle("hidden", !S.pro));
+  $("dashSimple").style.display = S.pro ? "none" : "flex";
+  $("dashPro").style.display = S.pro ? "flex" : "none";
+  $("tgProCard").style.display = S.pro ? "flex" : "none";
+  if (!S.pro) {
+    const activeNav = document.querySelector(".nav-item.active");
+    if (activeNav && activeNav.classList.contains("pro-only")) switchPage("dash");
+  }
+  applyTranslations();
+}
+
+function renderLiveVisuals(){
+  document.body.classList.toggle("active-glow", S.eng);
+  $("topDot").classList.toggle("on", S.eng);
+  $("heroOrb").classList.toggle("on", S.eng);
+  $("heroOrbWrap").classList.toggle("on", S.eng);
+  $("proOrb").classList.toggle("on", S.eng);
+  $("heroStatus").textContent = S.eng ? tr("prot_on") : tr("prot_off");
+  $("heroStatus").className = "hero-title" + (S.eng ? " on" : "");
+  $("proStatus").textContent = S.eng ? tr("prot_on") : tr("prot_off");
+  $("proStatus").style.color = S.eng ? "var(--accent)" : "var(--text)";
+  $("proToggleBtn").textContent = S.eng ? tr("btn_off") : tr("btn_on");
+  $("proToggleBtn").className = "btn sm" + (S.eng ? " primary" : "");
+  $("heroHint").textContent = S.eng ? tr("hint_on") : tr("hint_off");
+  $("stState").textContent = S.eng ? (S.lang==="ru" ? "ВКЛЮЧЕНО" : "ENABLED") : (S.lang==="ru" ? "ОТКЛЮЧЕНО" : "DISABLED");
+  $("stState").style.color = S.eng ? "var(--ok)" : "var(--dim)";
+
+  $("sbDotEng").className = S.eng ? "on" : "";
+  $("sbTxtEng").textContent = S.eng ? (S.lang==="ru" ? "ВКЛ" : "ON") : (S.lang==="ru" ? "ВЫКЛ" : "OFF");
+  $("sbDotTg").className = S.tg ? "on" : "";
+  $("sbTxtTg").textContent = S.tg ? (S.lang==="ru" ? "ВКЛ" : "ON") : (S.lang==="ru" ? "ВЫКЛ" : "OFF");
+
+  $("mTg").textContent = S.tg ? tr("tg_on") : tr("tg_off");
+  $("mTg").style.color = S.tg ? "var(--ok)" : "var(--dim)";
+  $("quickAutoBtn").textContent = tr("q_auto");
+  $("quickTgBtn").textContent = S.tg ? tr("q_tg_on") : tr("q_tg_off");
+  $("quickTgBtn").className = "btn " + (S.tg ? "emerald" : "sky");
+
+  $("tgOrb").classList.toggle("on", S.tg);
+  $("tgStatusTxt").textContent = S.tg
+    ? (S.lang==="ru" ? `АКТИВЕН (127.0.0.1:${S.cfg.tg_port||1080})` : `ACTIVE (127.0.0.1:${S.cfg.tg_port||1080})`)
+    : (S.lang==="ru" ? "ОТКЛЮЧЁН" : "OFF");
+  $("tgStatusTxt").style.color = S.tg ? "var(--ok)" : "var(--muted)";
+
+  const lock = S.autoRun;
+  ["heroOrb","proOrb","proToggleBtn","quickAutoBtn","presetCombo","cmdlineInput","applyCmdBtn","importProfBtn",
+   "saveSetBtn","resetSetBtn","luaCombo","luaApplyBtn","luaSaveBtn","importListBtn","clearListsBtn"].forEach(id => {
+    const el = $(id); if (el) el.disabled = lock;
+  });
+  document.querySelectorAll("[data-dl]").forEach(b => b.disabled = lock);
+  $("autoRunBtn").disabled = lock;
+  $("autoStopBtn").disabled = !lock;
+  $("autoApplyBtn").disabled = lock || S.bestRow < 0;
+}
+
+function switchPage(name){
+  document.querySelectorAll(".nav-item").forEach(n => n.classList.toggle("active", n.dataset.page === name));
+  document.querySelectorAll(".page").forEach(p => p.classList.toggle("active", p.id === "page-" + name));
+  if (name === "diag" && !S.diagLoaded) {
+    S.diagLoaded = true;
+    post({ cmd: "diag_run" });
+  }
+}
+
+function appendLogItems(items, clearFirst){
+  const b1 = $("dashLogBox"), b2 = $("fullLogBox");
+  if (clearFirst) { b1.textContent = ""; b2.textContent = ""; }
+  const frag1 = document.createDocumentFragment(), frag2 = document.createDocumentFragment();
+  const tags = ["DEBUG","INFO","OK","WARN","ERROR"];
+  for (const it of items) {
+    const lvl = Math.max(0, Math.min(4, it.level || 1));
+    const line = `[${it.time}] [${tags[lvl]}] ${it.msg}\n`;
+    const s1 = document.createElement("span"); s1.className = "l" + lvl; s1.textContent = line;
+    const s2 = s1.cloneNode(true);
+    frag1.appendChild(s1); frag2.appendChild(s2);
+  }
+  b1.appendChild(frag1); b2.appendChild(frag2);
+  while (b1.childNodes.length > 300) b1.removeChild(b1.firstChild);
+  while (b2.childNodes.length > 900) b2.removeChild(b2.firstChild);
+  b1.scrollTop = b1.scrollHeight;
+  b2.scrollTop = b2.scrollHeight;
+}
+
+function shortHostLabel(h){
+  const clean = h.replace(/^https?:\/\//i,"").replace(/^www\./i,"");
+  if (clean.indexOf("i.ytimg.com/") === 0) return "ytimg 100KB";
+  const hostOnly = clean.split("/")[0];
+  return hostOnly.length > 13 ? hostOnly.slice(0, 12) + "…" : hostOnly;
+}
+
+function renderProbeCell(td, c){
+  if (c.skipped || c.code === "SKIP") {
+    td.textContent = "·";
+    td.style.color = "var(--dim)";
+    td.title = S.lang==="ru" ? "Пропущено (0 заблокированных пробито)" : "Skipped (0 blocked unblocked)";
+    return;
+  }
+  if (c.ok) {
+    td.textContent = `✓ ${c.ms}ms`;
+    td.style.color = "var(--ok)";
+    td.title = `OK (${c.ms} ms)`;
+    return;
+  }
+  const code = c.code || "ERR";
+  td.textContent = `✗ ${code}`;
+  if (code === "DNS" || code === "RDIR") td.style.color = "var(--warn)";
+  else if (code === "16KB") td.style.color = "#FB923C";
+  else td.style.color = "var(--err)";
+  td.title = code === "DNS"  ? (S.lang==="ru"?"Подмена DNS / не резолвится":"DNS spoofed / unresolved")
+           : code === "16KB" ? (S.lang==="ru"?"Обрыв потока на 16–32 КБ (ТСПУ)":"16–32KB TSPU stream stall")
+           : code === "RST"  ? (S.lang==="ru"?"Мгновенный сброс TCP RST от ТСПУ":"TCP RST by DPI")
+           : code === "TIME" ? (S.lang==="ru"?"Таймаут (чёрная дыра)":"Timeout (blackhole)")
+           : code === "RDIR" ? (S.lang==="ru"?"Редирект на заглушку провайдера":"ISP stub redirect")
+           : (S.lang==="ru"?"Ошибка TLS / соединения":"TLS / connection error");
+}
+
+function rebuildAutoTestTable(hosts){
+  const thead = $("autoTable").querySelector("thead");
+  const tbody = $("autoTable").querySelector("tbody");
+  thead.textContent = "";
+  const htr = document.createElement("tr");
+  [S.lang==="ru"?"Стратегия":"Strategy", S.lang==="ru"?"Пробито / Итог":"Unblocked / Score", S.lang==="ru"?"Пинг":"Ping"].forEach(lbl => {
+    const th = document.createElement("th"); th.textContent = lbl; htr.appendChild(th);
+  });
+  for (const h of hosts) {
+    const th = document.createElement("th");
+    th.className = "host-th";
+    th.title = h;
+    th.textContent = shortHostLabel(h);
+    htr.appendChild(th);
+  }
+  thead.appendChild(htr);
+
+  tbody.textContent = "";
+
+  /* Закреплённая строка #0 — Baseline (Без обхода) */
+  const btr = document.createElement("tr");
+  btr.id = "autoBaselineRow";
+  btr.className = "baseline-row";
+  const bName = document.createElement("td");
+  bName.textContent = S.lang==="ru" ? "📊 Без обхода (Baseline)" : "📊 Without bypass (Baseline)";
+  btr.appendChild(bName);
+  const bSc = document.createElement("td"); bSc.className = "sc"; bSc.textContent = "—"; btr.appendChild(bSc);
+  const bPg = document.createElement("td"); bPg.className = "pg"; bPg.textContent = "—"; btr.appendChild(bPg);
+  for (let i = 0; i < hosts.length; i++) {
+    const td = document.createElement("td"); td.className = "hc"; td.textContent = "—"; btr.appendChild(td);
+  }
+  tbody.appendChild(btr);
+
+  S.cands.forEach((c, idx) => {
+    const trEl = document.createElement("tr");
+    trEl.dataset.row = idx;
+    trEl.dataset.unblocked = "-1";
+    trEl.dataset.passed = "-1";
+    trEl.dataset.avg = "99999";
+    trEl.title = c.cmdline;
+    const tdName = document.createElement("td"); tdName.textContent = c.name; trEl.appendChild(tdName);
+    const tdSc = document.createElement("td"); tdSc.className = "sc"; tdSc.textContent = "—"; trEl.appendChild(tdSc);
+    const tdPg = document.createElement("td"); tdPg.className = "pg"; tdPg.textContent = "—"; trEl.appendChild(tdPg);
+    for (let i = 0; i < hosts.length; i++) {
+      const td = document.createElement("td"); td.className = "hc"; td.textContent = "—"; trEl.appendChild(td);
+    }
+    trEl.ondblclick = () => {
+      if (S.autoRun) return;
+      post({ cmd: "apply_cmdline", cmdline: c.cmdline, start: true, preserve_all_domains: true });
+      showToast((S.lang==="ru"?"Применено: ":"Applied: ") + c.name);
+    };
+    tbody.appendChild(trEl);
+  });
+}
+
+function populateFromInit(d){
+  S.lang = d.lang || "ru";
+  S.theme = d.theme || "obsidian";
+  S.pro = !!d.pro_mode;
+  S.eng = !!d.engine_running;
+  S.tg = !!d.tg_running;
+  S.autoRun = !!d.autotest_running;
+  S.luaActive = !!d.lua_active;
+  S.presets = d.presets || [];
+  S.cands = d.candidates || [];
+  S.scripts = d.scripts || [];
+  S.cfg = d.cfg || {};
+
+  applyTheme(S.theme, false);
+
+  const pc = $("presetCombo");
+  pc.textContent = "";
+  S.presets.forEach((p, i) => {
+    const o = document.createElement("option"); o.value = i; o.textContent = p.name; pc.appendChild(o);
+  });
+  const co = document.createElement("option"); co.value = S.presets.length;
+  co.textContent = S.lang==="ru" ? "Свой профиль (cmdline)" : "Custom (cmdline)";
+  pc.appendChild(co);
+  pc.value = String(d.active_preset);
+
+  $("heroModePill").textContent = (d.active_preset < S.presets.length) ? S.presets[d.active_preset].name : (S.lang==="ru"?"Подобранный / свой":"Custom");
+  $("cmdlineInput").value = d.cmdline || "";
+  $("dashAllDom").checked = !!S.cfg.all_domains;
+
+  $("sTtl").value = S.cfg.fake_ttl ?? 8;
+  $("sAutoTtl").value = S.cfg.auto_ttl_delta ?? 2;
+  $("sSplit").value = S.cfg.split_pos ?? 0;
+  $("sRep").value = S.cfg.repeats ?? 3;
+  $("sFrags").value = S.cfg.fragment_count ?? 16;
+  $("sSeqovl").value = S.cfg.seqovl ?? 0;
+  $("sWssize").value = S.cfg.wssize ?? 0;
+  $("sUdplen").value = S.cfg.udplen_inc ?? 0;
+  $("sFool").value = String(S.cfg.fooling_mode ?? 0);
+  $("sQuic").value = String(S.cfg.quic_mode ?? 1);
+  $("sFakeHost").value = S.cfg.fake_host || "";
+  $("sAllDom").checked = !!S.cfg.all_domains;
+  $("sSyndata").checked = !!S.cfg.syndata_on_syn;
+  $("sSmartTls").checked = !!S.cfg.smart_tls_fake;
+  $("sCircular").checked = !!S.cfg.auto_circular;
+  $("sWgobfs").checked = !!S.cfg.wgobfs;
+  $("hostlistEdit").value = S.cfg.hostlist || "";
+  $("ipRangesEdit").value = S.cfg.ip_ranges || "";
+
+  if (d.lists_summary) {
+    const ls = d.lists_summary;
+    $("listsSummary").textContent = S.lang==="ru"
+      ? `Домены: ${ls.user_domains} базовых + ${ls.ext_domains} внешних  •  IP-подсети: ${ls.user_ips} базовых + ${ls.ext_ips} внешних`
+      : `Domains: ${ls.user_domains} built-in + ${ls.ext_domains} external  •  IP subnets: ${ls.user_ips} built-in + ${ls.ext_ips} external`;
+  }
+
+  const lc = $("luaCombo");
+  lc.textContent = "";
+  const offOpt = document.createElement("option"); offOpt.value = ""; offOpt.textContent = tr("lua_off"); lc.appendChild(offOpt);
+  S.scripts.forEach(sc => {
+    const o = document.createElement("option"); o.value = sc.path; o.textContent = "⚡ " + sc.name; o.dataset.name = sc.name; lc.appendChild(o);
+  });
+  if (d.active_lua_script) {
+    for (const o of lc.options) {
+      if (o.value === d.active_lua_script || o.dataset.name === d.active_lua_script) { lc.value = o.value; break; }
+    }
+  }
+  if (d.lua_code) $("luaEditor").value = d.lua_code;
+  else if (!$("luaEditor").value.trim()) {
+    $("luaEditor").value = "-- BypassDPI 3.0 Sandboxed Lua 5.4 Hook\n-- function on_tls_client_hello(ctx)\n--   if dpi.match_domain(ctx.sni, \"youtube.com\") then\n--     return dpi.run(\"hostfakesplit\", { fake_host=\"ya.ru\", fooling=\"badseq,badts\" })\n--   end\n--   return dpi.pass()\n-- end\n";
+  }
+  $("luaStatus").textContent = S.luaActive
+    ? (S.lang==="ru" ? "Lua 5.4 хук активен (sandboxed)" : "Lua 5.4 hook active (sandboxed)")
+    : (S.lang==="ru" ? "Lua 5.4 выключен — работает стандартная стратегия" : "Lua 5.4 off — built-in strategy active");
+  $("luaStatus").style.color = S.luaActive ? "var(--ok)" : "var(--dim)";
+
+  $("tgLanChk").checked = !!S.cfg.tg_allow_lan;
+  $("tgLanBody").style.display = S.cfg.tg_allow_lan ? "flex" : "none";
+  $("tgPortSpin").value = S.cfg.tg_port || 1080;
+  $("tgWorkerEdit").value = S.cfg.tg_custom_domain || "";
+  $("tgLanInfo").textContent = `Server: ${S.cfg.tg_lan_ip || "127.0.0.1"}\nPort: ${S.cfg.tg_port || 1080}\nUser: ${S.cfg.tg_lan_user || "tg"}\nPass: ${S.cfg.tg_lan_pass || ""}`;
+  if (S.cfg.tg_lan_uri) $("tgQrBox").innerHTML = makeQrSvg(S.cfg.tg_lan_uri);
+
+  $("autoSuite").value = String(S.cfg.autotest_suite ?? 1);
+  if (!$("autoHosts").value.trim()) $("autoHosts").value = S.cfg.autotest_hosts || SUITES[1];
+  const hosts = $("autoHosts").value.split(/[,\s]+/).filter(Boolean);
+  if ($("autoTable").querySelector("tbody").children.length === 0) rebuildAutoTestTable(hosts);
+
+  applyProMode();
+}
+
+/* ---- Native Win32 Clipboard Copy (works 100% reliably inside about:blank WebView2) ---- */
+function copyText(txt, toastMsg){
+  const s = String(txt || "");
+  if (window.chrome && window.chrome.webview) {
+    post({ cmd: "copy_text", text: s });
+  } else if (navigator.clipboard) {
+    navigator.clipboard.writeText(s).catch(() => {});
+  }
+  if (toastMsg) showToast(toastMsg);
+}
+
+/* ---- Smart Viewport-Aware (?) Help Tooltip Engine ---- */
+(function initHelpTooltips(){
+  const tip = $("helpTip");
+  let activeEl = null;
+
+  function showTipFor(el){
+    const key = el.dataset.tip;
+    const dict = HELP_TIPS[S.lang] || HELP_TIPS.ru;
+    const entry = dict[key] || HELP_TIPS.ru[key];
+    if (!entry) return;
+    activeEl = el;
+    tip.textContent = "";
+    const t = document.createElement("div"); t.className = "ht-title"; t.textContent = entry[0]; tip.appendChild(t);
+    const b = document.createElement("div"); b.className = "ht-body"; b.textContent = entry[1]; tip.appendChild(b);
+    if (entry[2]) {
+      const r = document.createElement("div"); r.className = "ht-rec"; r.textContent = entry[2]; tip.appendChild(r);
+    }
+    tip.classList.add("show");
+    /* Measure & clamp strictly inside viewport so it NEVER clips */
+    const rect = el.getBoundingClientRect();
+    const tw = tip.offsetWidth || 340, th = tip.offsetHeight || 140;
+    const pad = 12;
+    let left = rect.right + 10;
+    if (left + tw + pad > window.innerWidth) left = rect.left - tw - 10;
+    if (left < pad) left = Math.max(pad, Math.min(window.innerWidth - tw - pad, rect.left - tw / 2));
+    let top = rect.top - 10;
+    if (top + th + pad > window.innerHeight) top = window.innerHeight - th - pad;
+    if (top < pad) top = pad;
+    tip.style.left = Math.round(left) + "px";
+    tip.style.top = Math.round(top) + "px";
+  }
+
+  function hideTip(){
+    activeEl = null;
+    tip.classList.remove("show");
+  }
+
+  document.addEventListener("mouseover", e => {
+    const q = e.target.closest && e.target.closest(".help-q");
+    if (q) showTipFor(q);
+  });
+  document.addEventListener("mouseout", e => {
+    if (!activeEl) return;
+    const q = e.target.closest && e.target.closest(".help-q");
+    if (q === activeEl) hideTip();
+  });
+  document.addEventListener("scroll", hideTip, true);
+})();
+
+/* ---- Build DoH cards ---- */
+(function initDoh(){
+  const box = $("dohList");
+  DOH_SERVERS.forEach(([name, url, tipKey]) => {
+    const r = document.createElement("div");
+    r.className = "mini-card row-between";
+    r.style.flexDirection = "row"; r.style.alignItems = "center";
+    const left = document.createElement("div");
+    left.className = "row"; left.style.minWidth = "230px"; left.style.gap = "8px";
+    const nm = document.createElement("strong"); nm.style.fontSize = "12px"; nm.textContent = name;
+    const q = document.createElement("span"); q.className = "help-q"; q.dataset.tip = tipKey; q.textContent = "?";
+    left.appendChild(nm); left.appendChild(q);
+    const sp = document.createElement("span"); sp.className = "mono-input"; sp.style.flex = "1"; sp.style.color = "var(--sky)"; sp.textContent = url;
+    const b = document.createElement("button"); b.className = "btn sm"; b.textContent = "Copy";
+    b.onclick = () => {
+      copyText(url, tr("copied") + " " + url);
+      b.textContent = "OK ✓";
+      setTimeout(() => b.textContent = "Copy", 1400);
+    };
+    r.appendChild(left); r.appendChild(sp); r.appendChild(b); box.appendChild(r);
+  });
+})();
+
+/* ---- Events ---- */
+$("tbDrag").addEventListener("mousedown", e => { if (e.button === 0) post({ cmd: "win_drag" }); });
+$("tbDrag").addEventListener("dblclick", () => post({ cmd: "win_max" }));
+$("btnTray").onclick = () => post({ cmd: "win_tray" });
+$("btnMin").onclick = () => post({ cmd: "win_min" });
+$("btnMax").onclick = () => post({ cmd: "win_max" });
+$("btnClose").onclick = () => post({ cmd: "win_close" });
+
+$("themeBtn").onclick = e => {
+  e.stopPropagation();
+  $("themePopover").classList.toggle("open");
+};
+document.addEventListener("click", e => {
+  const pop = $("themePopover");
+  if (pop.classList.contains("open") && !pop.contains(e.target) && e.target !== $("themeBtn")) {
+    pop.classList.remove("open");
+  }
+});
+
+$("modeBtn").onclick = () => { S.pro = !S.pro; post({ cmd: "set_pro_mode", pro: S.pro }); applyProMode(); };
+$("langBtn").onclick = () => { S.lang = S.lang === "ru" ? "en" : "ru"; post({ cmd: "set_lang", lang: S.lang }); applyTranslations(); };
+
+document.querySelectorAll(".nav-item").forEach(n => n.onclick = () => switchPage(n.dataset.page));
+
+$("heroOrb").onclick = $("proOrb").onclick = $("proToggleBtn").onclick = () => post({ cmd: "toggle_bypass" });
+$("quickTgBtn").onclick = () => switchPage("tg");
+$("quickAutoBtn").onclick = () => {
+  switchPage("autotest");
+  const hostsStr = $("autoHosts").value.trim() || SUITES[1];
+  $("autoBaseline").textContent = "";
+  $("autoLeader").textContent = "";
+  $("autoStatus").textContent = "";
+  $("autoVerdict").className = "auto-verdict";
+  $("autoProg").style.width = "0%";
+  rebuildAutoTestTable(hostsStr.split(/[,\s]+/).filter(Boolean));
+  post({ cmd: "autotest_start", hosts: hostsStr, suite: parseInt($("autoSuite").value,10), quick: true, fast_stop: true });
+};
+
+$("presetCombo").onchange = () => {
+  const idx = parseInt($("presetCombo").value, 10);
+  if (idx < S.presets.length) post({ cmd: "set_preset", index: idx });
+};
+$("dashAllDom").onchange = () => post({ cmd: "set_all_domains", value: $("dashAllDom").checked });
+$("applyCmdBtn").onclick = () => post({ cmd: "apply_cmdline", cmdline: $("cmdlineInput").value.trim(), start: false });
+$("copyCmdBtn").onclick = () => copyText($("cmdlineInput").value.trim(), tr("copied"));
+$("importProfBtn").onclick = () => post({ cmd: "import_profile" });
+$("exportProfBtn").onclick = () => post({ cmd: "export_profile" });
+
+$("tgOrb").onclick = () => post({ cmd: "tg_toggle" });
+$("tgConnectBtn").onclick = () => post({ cmd: "tg_connect_uri" });
+$("tgCopyBtn").onclick = () => copyText(S.cfg.tg_local_uri || "", tr("copied"));
+$("tgCopyLanBtn").onclick = () => copyText(S.cfg.tg_lan_uri || "", tr("copied"));
+$("tgLanChk").onchange = () => post({ cmd: "tg_set_lan", lan: $("tgLanChk").checked });
+$("tgApplyProBtn").onclick = () => post({ cmd: "tg_apply_pro", port: parseInt($("tgPortSpin").value,10)||1080, worker: $("tgWorkerEdit").value.trim() });
+$("tgTestDcsBtn").onclick = () => {
+  $("tgTestDcsBtn").disabled = true;
+  document.querySelectorAll("#tgDcPills .dc-pill").forEach((p, i) => { p.className = "dc-pill"; p.textContent = `DC${i+1}: ...`; });
+  post({ cmd: "tg_test_dcs", worker: $("tgWorkerEdit").value.trim() });
+};
+
+$("autoSuite").onchange = () => {
+  const idx = parseInt($("autoSuite").value, 10);
+  if (SUITES[idx]) $("autoHosts").value = SUITES[idx];
+  $("autoBaseline").textContent = "";
+  $("autoLeader").textContent = "";
+  $("autoStatus").textContent = "";
+  $("autoVerdict").className = "auto-verdict";
+  $("autoProg").style.width = "0%";
+  rebuildAutoTestTable($("autoHosts").value.split(/[,\s]+/).filter(Boolean));
+};
+$("autoRunBtn").onclick = () => {
+  S.bestRow = -1;
+  const hostsStr = $("autoHosts").value.trim() || SUITES[1];
+  $("autoBaseline").textContent = S.lang==="ru" ? "Проверяем интернет и Baseline..." : "Checking internet & Baseline...";
+  $("autoLeader").textContent = "";
+  $("autoStatus").textContent = "";
+  $("autoVerdict").className = "auto-verdict";
+  rebuildAutoTestTable(hostsStr.split(/[,\s]+/).filter(Boolean));
+  $("autoProg").style.width = "0%";
+  post({ cmd: "autotest_start", hosts: hostsStr, suite: parseInt($("autoSuite").value,10), quick: false, fast_stop: $("autoFastStop").checked });
+};
+$("autoStopBtn").onclick = () => post({ cmd: "autotest_stop" });
+$("autoApplyBtn").onclick = () => {
+  if (S.autoRun || S.bestRow < 0 || !S.cands[S.bestRow]) return;
+  post({ cmd: "apply_cmdline", cmdline: S.cands[S.bestRow].cmdline, start: true, preserve_all_domains: true });
+  showToast((S.lang==="ru"?"Применено и включено: ":"Applied & enabled: ") + S.cands[S.bestRow].name);
+};
+
+$("clearLogsBtn").onclick = () => { $("fullLogBox").textContent = ""; $("dashLogBox").textContent = ""; };
+
+document.querySelectorAll("[data-dl]").forEach(b => b.onclick = () => post({ cmd: "download_list", which: b.dataset.dl }));
+$("importListBtn").onclick = () => post({ cmd: "import_list_file" });
+$("clearListsBtn").onclick = () => post({ cmd: "clear_lists" });
+
+$("luaCombo").onchange = () => post({ cmd: "lua_read", path: $("luaCombo").value });
+$("luaApplyBtn").onclick = () => {
+  const opt = $("luaCombo").selectedOptions[0];
+  const name = (opt && opt.dataset.name) ? opt.dataset.name : "inline.lua";
+  post({ cmd: "lua_apply", code: $("luaEditor").value, name });
+};
+$("luaSaveBtn").onclick = () => {
+  const opt = $("luaCombo").selectedOptions[0];
+  const name = (opt && opt.dataset.name) ? opt.dataset.name : "custom_bypass.lua";
+  post({ cmd: "lua_save", code: $("luaEditor").value, name });
+};
+$("luaFolderBtn").onclick = () => post({ cmd: "lua_open_folder" });
+
+$("saveSetBtn").onclick = () => {
+  post({
+    cmd: "save_settings",
+    fake_ttl: parseInt($("sTtl").value,10)||8,
+    auto_ttl_delta: parseInt($("sAutoTtl").value,10)||0,
+    split_pos: parseInt($("sSplit").value,10)||0,
+    repeats: parseInt($("sRep").value,10)||2,
+    fragment_count: parseInt($("sFrags").value,10)||16,
+    seqovl: parseInt($("sSeqovl").value,10)||0,
+    wssize: parseInt($("sWssize").value,10)||0,
+    udplen_inc: parseInt($("sUdplen").value,10)||0,
+    fooling_mode: parseInt($("sFool").value,10)||0,
+    quic_mode: parseInt($("sQuic").value,10)||1,
+    fake_host: $("sFakeHost").value.trim(),
+    all_domains: $("sAllDom").checked,
+    syndata_on_syn: $("sSyndata").checked,
+    smart_tls_fake: $("sSmartTls").checked,
+    auto_circular: $("sCircular").checked,
+    wgobfs: $("sWgobfs").checked,
+    hostlist: $("hostlistEdit").value,
+    ip_ranges: $("ipRangesEdit").value
+  });
+};
+$("resetSetBtn").onclick = () => post({ cmd: "reset_settings" });
+$("diagRunBtn").onclick = () => post({ cmd: "diag_run" });
+$("ghBtn").onclick = () => post({ cmd: "open_url", url: "https://github.com/Vova84848/BypassDPI" });
+
+/* ---- Receive messages from C++ host ---- */
+if (window.chrome && window.chrome.webview) {
+  window.chrome.webview.addEventListener("message", ev => {
+    const d = typeof ev.data === "string" ? JSON.parse(ev.data) : ev.data;
+    switch (d.type) {
+      case "init": populateFromInit(d); break;
+      case "engine_state": S.eng = !!d.running; renderLiveVisuals(); break;
+      case "tg_state":
+        S.tg = !!d.running;
+        if (d.error) showToast(d.error, true);
+        renderLiveVisuals();
+        break;
+      case "stats":
+        S.eng = !!d.engine_running;
+        S.luaActive = !!d.lua_active;
+        $("mBytes").textContent = $("pBytes").textContent = $("stBytes").textContent = fmtBytes(d.bytes || 0);
+        $("mMod").textContent = $("pMod").textContent = $("stMod").textContent = String(d.modified || 0);
+        $("pPkts").textContent = $("stPkts").textContent = String(d.packets || 0);
+        $("stQuic").textContent = String(d.quic_blocked || 0);
+        $("stCircLua").textContent = `${d.circular_learned || 0} / ${S.luaActive ? "ON" : "OFF"}`;
+        if (d.tg) {
+          S.tg = !!d.tg.running;
+          $("tgActiveVal").textContent = String(d.tg.active || 0);
+          $("tgWsVal").textContent = String(d.tg.ws || 0);
+          $("tgTrafficVal").textContent = `↑ ${fmtBytes(d.tg.up || 0)} / ↓ ${fmtBytes(d.tg.down || 0)}`;
+          $("tgDcBadge").textContent = d.tg.last_dc ? `DC${Math.abs(d.tg.last_dc)} + WS` : "WS Ready";
+        }
+        renderLiveVisuals();
+        break;
+      case "logs": appendLogItems(d.items || [], false); break;
+      case "logs_replay": appendLogItems(d.items || [], true); break;
+      case "lua_loaded":
+        if (d.code) $("luaEditor").value = d.code;
+        S.luaActive = !!d.active;
+        $("luaStatus").textContent = d.path ? (S.lang==="ru" ? "Открыт файл — нажми «Применить»" : "Loaded — click Apply") : (S.lang==="ru"?"Lua отключён":"Lua disabled");
+        break;
+      case "lua_status":
+        S.luaActive = !!d.active;
+        $("luaStatus").style.color = d.ok ? (d.active ? "var(--ok)" : "var(--dim)") : "var(--err)";
+        $("luaStatus").textContent = d.ok
+          ? (d.active ? (S.lang==="ru"?`Lua 5.4 «${d.msg}» активен на лету!`:`Lua 5.4 «${d.msg}» active live!`) : (S.lang==="ru"?"Lua выгружен":"Lua unloaded"))
+          : ("Lua error: " + d.msg);
+        break;
+      case "list_progress":
+        $("listsStatus").style.color = "var(--sky)";
+        $("listsStatus").textContent = (S.lang==="ru"?"Скачиваем «":"Downloading «") + d.source + "»...";
+        break;
+      case "list_done":
+        if (d.error) { $("listsStatus").style.color = "var(--err)"; $("listsStatus").textContent = d.error; }
+        else {
+          $("listsStatus").style.color = "var(--ok)";
+          $("listsStatus").textContent = `OK! ${d.source}: +${d.added} (ext domains: ${d.ext_domains}, IP: ${d.ext_ips})`;
+        }
+        break;
+      case "tg_dc_result": {
+        $("tgTestDcsBtn").disabled = false;
+        const pills = document.querySelectorAll("#tgDcPills .dc-pill");
+        if (!d.probes || !d.probes.length) {
+          pills.forEach((p, i) => { p.className = "dc-pill fail"; p.textContent = `DC${i+1}: ✗`; });
+        } else {
+          d.probes.forEach((pr, i) => {
+            if (!pills[i]) return;
+            pills[i].className = "dc-pill " + (pr.ok ? "ok" : "fail");
+            pills[i].textContent = pr.ok ? `DC${pr.dc}: ${pr.ms}ms ✓` : `DC${pr.dc}: ✗`;
+          });
+        }
+        break;
+      }
+      case "autotest_state": S.autoRun = !!d.running; renderLiveVisuals(); break;
+      case "autotest_baseline": {
+        $("autoBaseline").style.color = d.open < d.total ? "var(--warn)" : "var(--ok)";
+        $("autoBaseline").textContent = S.lang==="ru"
+          ? `Без обхода: ${d.open}/${d.total} открыто • заблокировано: ${d.blocked_count ?? (d.total - d.open)}`
+          : `Without bypass: ${d.open}/${d.total} open • blocked: ${d.blocked_count ?? (d.total - d.open)}`;
+        /* Отмечаем красной точкой заголовки заблокированных сайтов */
+        const ths = document.querySelectorAll("#autoTable thead th.host-th");
+        (d.blocked_flags || []).forEach((isBlk, i) => {
+          if (ths[i]) ths[i].classList.toggle("th-blocked", !!isBlk);
+        });
+        /* Заполняем строку #0 Baseline */
+        const br = $("autoBaselineRow");
+        if (br && d.cells) {
+          const bsc = br.querySelector(".sc");
+          bsc.textContent = `${d.open}/${d.total}`;
+          bsc.style.color = d.open < d.total ? "var(--warn)" : "var(--ok)";
+          const hcs = br.querySelectorAll(".hc");
+          d.cells.forEach((c, i) => { if (hcs[i]) renderProbeCell(hcs[i], c); });
+        }
+        /* Умные предупреждения DNS / 16KB */
+        const vd = $("autoVerdict");
+        if (d.dns_warning) {
+          vd.className = "auto-verdict show warn";
+          vd.textContent = S.lang==="ru"
+            ? "⚠ Обнаружена подмена DNS у провайдера — обязательно включи зашифрованный DNS (DoH) во вкладке «Диагностика»!"
+            : "⚠ ISP DNS poisoning detected — enable encrypted DNS (DoH) in the Diagnostics tab!";
+        } else if (d.stall16k_detected) {
+          vd.className = "auto-verdict show";
+          vd.textContent = S.lang==="ru"
+            ? "⚡ Обнаружено замедление ТСПУ 16 КБ — первыми тестируются стратегии zapret2 (SeqOvl / WSSize / HostFakeSplit)"
+            : "⚡ 16KB DPI throttling detected — testing zapret2 strategies (SeqOvl / WSSize / HostFakeSplit) first";
+        }
+        break;
+      }
+      case "autotest_row_start":
+        document.querySelectorAll("#autoTable tbody tr").forEach(r => r.classList.remove("running"));
+        const sr = document.querySelector(`#autoTable tbody tr[data-row="${d.row}"]`);
+        if (sr) { sr.classList.add("running"); sr.scrollIntoView({block:"nearest"}); }
+        $("autoStatus").textContent = `(${d.row+1}/${S.cands.length}) ${d.name}... · ${d.elapsed_sec||0}s`;
+        break;
+      case "autotest_row_done": {
+        const pct = S.cands.length ? Math.round(((d.row + 1) / S.cands.length) * 100) : 0;
+        $("autoProg").style.width = pct + "%";
+        const r = document.querySelector(`#autoTable tbody tr[data-row="${d.row}"]`);
+        if (r) {
+          r.classList.remove("running");
+          r.dataset.unblocked = String(d.unblocked ?? 0);
+          r.dataset.passed = String(d.passed ?? 0);
+          r.dataset.avg = String(d.passed > 0 ? d.avg_ms : 99999);
+          const p = d.total ? Math.round(100 * d.passed / d.total) : 0;
+          const sc = r.querySelector(".sc");
+          if ((d.blocked_total || 0) > 0) {
+            sc.textContent = `+${d.unblocked}/${d.blocked_total} (${d.passed}/${d.total})`;
+            sc.style.color = d.unblocked === d.blocked_total ? "var(--ok)" : (d.unblocked > 0 ? "var(--warn)" : "var(--err)");
+          } else {
+            sc.textContent = `${d.passed}/${d.total} (${p}%)`;
+            sc.style.color = p === 100 ? "var(--ok)" : (p >= 60 ? "var(--warn)" : "var(--err)");
+          }
+          r.querySelector(".pg").textContent = d.passed > 0 ? (d.avg_ms + " ms") : "—";
+          const hcs = r.querySelectorAll(".hc");
+          (d.cells || []).forEach((c, i) => { if (hcs[i]) renderProbeCell(hcs[i], c); });
+        }
+        if (d.best_row >= 0 && d.best_name) {
+          $("autoLeader").textContent = (S.lang==="ru" ? "🏆 Лидер: " : "🏆 Leader: ") +
+            ((d.blocked_total || 0) > 0
+              ? `${d.best_name} (+${d.best_unblocked}/${d.blocked_total})`
+              : `${d.best_name} (${d.best_passed}/${d.total})`);
+        }
+        break;
+      }
+      case "autotest_done": {
+        S.autoRun = false;
+        S.bestRow = d.best_row ?? -1;
+        if (!d.cancelled) $("autoProg").style.width = "100%";
+        document.querySelectorAll("#autoTable tbody tr").forEach(r => r.classList.remove("running","best"));
+
+        /* Автосортировка лучших стратегий наверх (строка Baseline остаётся закреплённой #0) */
+        const tbody = $("autoTable").querySelector("tbody");
+        const baseRow = $("autoBaselineRow");
+        const rows = Array.from(tbody.querySelectorAll("tr[data-row]"));
+        rows.sort((a, b) => {
+          const ua = parseInt(a.dataset.unblocked, 10), ub = parseInt(b.dataset.unblocked, 10);
+          if (ub !== ua) return ub - ua;
+          const pa = parseInt(a.dataset.passed, 10), pb = parseInt(b.dataset.passed, 10);
+          if (pb !== pa) return pb - pa;
+          return parseInt(a.dataset.avg, 10) - parseInt(b.dataset.avg, 10);
+        });
+        rows.forEach(r => tbody.appendChild(r));
+        if (baseRow) tbody.insertBefore(baseRow, tbody.firstChild);
+
+        const vd = $("autoVerdict");
+        if (d.all_open_baseline && !d.cancelled) {
+          vd.className = "auto-verdict show";
+          vd.textContent = S.lang==="ru"
+            ? "✓ Все сайты из списка открылись даже БЕЗ обхода (возможно, включён VPN или выбери «Полный» список сайтов)."
+            : "✓ All tested sites opened even WITHOUT bypass (VPN may be active, or try the Full suite).";
+        } else if (d.early_stopped && S.bestRow >= 0) {
+          vd.className = "auto-verdict show";
+          vd.textContent = S.lang==="ru"
+            ? `⚡ Быстрый стоп за ${d.elapsed_sec||0}с: найдена идеальная 100% стратегия — ${d.best_name}!`
+            : `⚡ Fast stop in ${d.elapsed_sec||0}s: found a 100% winning strategy — ${d.best_name}!`;
+        }
+
+        if (S.bestRow >= 0) {
+          const br = document.querySelector(`#autoTable tbody tr[data-row="${S.bestRow}"]`);
+          if (br) { br.classList.add("best"); br.scrollIntoView({block:"nearest"}); }
+          const blkTxt = (d.blocked_total || 0) > 0 ? `+${d.best_unblocked}/${d.blocked_total} · ` : "";
+          $("autoStatus").textContent = (S.lang==="ru"?"Готово за ":"Done in ") + `${d.elapsed_sec||0}s`;
+          $("autoLeader").textContent = (S.lang==="ru"?"🏆 Лучшая: ":"🏆 Best: ") + `${d.best_name} (${blkTxt}${d.best_passed}/${d.best_total})`;
+          if (d.quick && !d.cancelled) { switchPage("dash"); showToast((S.lang==="ru"?"Включён режим: ":"Enabled: ") + d.best_name); }
+        } else {
+          $("autoStatus").textContent = d.cancelled ? (S.lang==="ru"?"Остановлено":"Stopped") : (S.lang==="ru"?"Рабочая стратегия не найдена":"No working strategy found");
+        }
+        renderLiveVisuals();
+        break;
+      }
+      case "autotest_aborted":
+        S.autoRun = false;
+        $("autoStatus").textContent = d.reason || "Aborted";
+        showToast(d.reason || "AutoTest aborted", true);
+        renderLiveVisuals();
+        break;
+      case "diag_result":
+        $("dAdminSt").textContent = d.is_admin ? "OK" : "ERROR";
+        $("dAdminSt").style.color = d.is_admin ? "var(--ok)" : "var(--err)";
+        $("dAdminDet").textContent = d.is_admin ? (S.lang==="ru"?"Запущено от Администратора":"Running as Administrator") : (S.lang==="ru"?"Нужны права Администратора":"Administrator privileges required");
+        $("dWdSt").textContent = d.windivert_ok ? "OK" : `ERR ${d.windivert_err}`;
+        $("dWdSt").style.color = d.windivert_ok ? "var(--ok)" : "var(--err)";
+        $("dWdDet").textContent = d.windivert_ok ? "WinDivert64.sys ready" : "WinDivert open failed (run as Admin)";
+        $("dDnsSt").textContent = d.dns_suspicious ? "WARN" : "OK";
+        $("dDnsSt").style.color = d.dns_suspicious ? "var(--warn)" : "var(--ok)";
+        $("dDnsDet").textContent = d.dns_summary || "";
+        $("dHostsSt").textContent = d.hosts_suspicious ? "WARN" : "OK";
+        $("dHostsSt").style.color = d.hosts_suspicious ? "var(--warn)" : "var(--ok)";
+        $("dHostsDet").textContent = d.hosts_suspicious ? (d.hosts_conflicts || []).join(" | ") : "Clean";
+        break;
+      case "toast":
+        showToast(d.msg === "saved" ? (S.lang==="ru"?"Настройки сохранены и применены":"Settings saved") :
+                  d.msg === "imported" ? (S.lang==="ru"?"Профиль импортирован":"Profile imported") :
+                  d.msg === "exported" ? (S.lang==="ru"?"Профиль экспортирован":"Profile exported") : d.msg,
+                  d.level === "error");
+        break;
+    }
+  });
+}
+
+renderThemeGrids();
+post({ cmd: "ready" });
+</script>
+</body>
+</html>

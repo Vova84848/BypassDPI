@@ -1,7 +1,27 @@
+# Build directories
+build/
+out/
 cmake-build-debug/
 cmake-build-debug-visual-studio/
 cmake-build-release/
-build/
 dist/
+
+# Rust build artifacts
+target/
+fast_ports/bypassdpi_fast/target/
+
+# Archives & temporary files
 *.zip
+*.7z
+*.log
+*.tmp
+*.pdb
+*.ilk
+WebView2Data/
+
+# IDE metadata
 .idea/
+.vs/
+.vscode/
+*.user
+*.suo

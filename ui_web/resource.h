@@ -1,0 +1,6 @@
+#ifndef UI_WEB_RESOURCE_H
+#define UI_WEB_RESOURCE_H
+
+#define IDR_WEB_UI 101
+
+#endif // UI_WEB_RESOURCE_H

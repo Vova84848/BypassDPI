@@ -2,6 +2,7 @@
 #define _WIN32_WINNT 0x0601
 #endif
 #include "engine.h"
+#include "lua_engine.h"
 #include "logger.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -18,10 +19,11 @@
 #define MAX_PACKET 65535
 #define MAX_FRAGMENTS 64
 #define SEQOVL_LEN 652
-#define MAX_HOSTLIST_ENTRIES 512
-#define HOSTLIST_BUF_SIZE 16384
-#define MAX_IP_RANGES 512
-#define IP_RANGES_BUF_SIZE 16384
+#define MAX_HOSTLIST_ENTRIES 250000
+#define MAX_HOSTLIST_BYTES (16u * 1024u * 1024u)
+#define DEFAULT_HOSTLIST_BUF_SIZE 32768
+#define MAX_IP_RANGES 100000
+#define MAX_IP_RANGES_BYTES (8u * 1024u * 1024u)
 #define BADSEQ_OFFSET 0x10000u
 #define HOP_CACHE_SIZE 256
 #define TLS_FRAG_SLOTS 32
@@ -73,8 +75,8 @@ static uint8_t g_work_buf1[MAX_PACKET];
 static uint8_t g_work_buf2[MAX_PACKET];
 static uint8_t g_work_buf3[MAX_PACKET];
 
-static char g_hostlist_buf[HOSTLIST_BUF_SIZE] = {0};
-static const char *g_hostlist_ptrs[MAX_HOSTLIST_ENTRIES];
+static char *g_hostlist_buf = NULL;
+static const char **g_hostlist_ptrs = NULL;
 static int g_hostlist_count = 0;
 
 static const char *g_default_hostlist[] = {
@@ -90,9 +92,11 @@ static const char *g_default_hostlist[] = {
     "discord.store", "discordmerch.com", "discordstatus.com",
     "discord-activities.com", "discordpartygames.com", "discord.app",
     "watchanimeattheoffice.com", "sentry.io",
-    /* Telegram / WhatsApp / Messengers */
+    /* Telegram / WhatsApp / Viber / Messengers */
     "web.telegram.org", "telegram.org", "t.me", "telesco.pe", "cdn-telegram.org",
-    "telegram.me", "telegra.ph", "tdesktop.com",
+    "telegram.me", "telegram.dog", "telegram.space", "telegra.ph", "tdesktop.com",
+    "telega.one", "tg.dev", "tx.me", "comments.app", "contest.com",
+    "fragment.com", "graph.org", "quiz.directory",
     "whatsapp.com", "whatsapp.net", "wa.me",
     "viber.com", "signal.org",
     /* Instagram / Facebook / Meta / X (Twitter) */
@@ -111,14 +115,18 @@ static const char *g_default_hostlist[] = {
     "supercell.com", "brawlstars.com", "clashroyale.com", "clashofclans.com",
     "minecraft.net", "mojang.com", "modrinth.com", "curseforge.com",
     "nexusmods.com", "faceit.com", "parsec.app", "itch.io", "gog.com",
-    /* Видео, музыка, стримы, аниме */
-    "twitch.tv", "ttvnw.net", "jtvnw.net", "vimeo.com", "dailymotion.com",
+    /* Видео, музыка, стримы, аниме, кино */
+    "twitch.tv", "ttvnw.net", "jtvnw.net", "live-video.net", "vimeo.com", "dailymotion.com",
     "tiktok.com", "tiktokcdn.com", "tiktokv.com", "musical.ly",
     "soundcloud.com", "sndcdn.com", "spotify.com", "scdn.co", "spotifycdn.com",
     "deezer.com", "bandcamp.com", "last.fm",
     "crunchyroll.com", "myanimelist.net", "anilist.co", "shikimori.one",
-    "jut.su", "anilibria.tv", "rezka.ag", "hdrezka.ag",
-    "netflix.com", "nflxvideo.net", "imdb.com",
+    "jut.su", "anilibria.tv", "animego.org", "animevost.org", "anidub.pro",
+    "amedia.site", "kodik.info", "mangahub.ru", "mangapark.net",
+    "nyaa.si", "nyaa.land", "yummyanime.tv", "kara.su", "bbato.to",
+    "rezka.ag", "hdrezka.ag", "filmix.fm", "kinobase.org", "lostfilm.tv",
+    "daramalive.life", "doramy.club", "pkino.pub", "kkinovod.pro", "zeflix.online",
+    "netflix.com", "nflxvideo.net", "imdb.com", "themoviedb.org",
     /* AI / нейросети */
     "openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com",
     "anthropic.com", "claude.ai", "perplexity.ai", "midjourney.com",
@@ -130,16 +138,22 @@ static const char *g_default_hostlist[] = {
     "crates.io", "stackoverflow.com", "medium.com", "notion.so",
     "figma.com", "canva.com", "miro.com", "trello.com",
     "vercel.app", "netlify.app", "digitalocean.com", "hetzner.com",
+    "cloudfront.net", "s3.amazonaws.com",
     "cloudflare.com", "cloudflare-dns.com", "cloudflare.net",
     "cloudflareinsights.com", "workers.dev", "pages.dev", "recaptcha.net",
     "dns.google", "dns.nextdns.io", "quad9.net", "adguard-dns.io",
+    "dns.comss.one", "xbox-dns.ru", "dns.malw.link",
     /* Сообщества, трекеры, книги, сервисы */
     "reddit.com", "redd.it", "redditstatic.com", "redditmedia.com",
     "quora.com", "pinterest.com", "pinimg.com", "tumblr.com",
     "patreon.com", "deviantart.com", "artstation.com", "behance.net",
     "dribbble.com", "flickr.com", "imgur.com", "giphy.com", "tenor.com",
-    "rutracker.org", "rutracker-net.ru", "rutor.info", "rutor.is",
-    "nnmclub.to", "kinozal.tv", "flibusta.is", "libgen.is",
+    "rutracker.org", "rutracker.net", "rutracker.ru", "rutracker.wiki",
+    "rutracker-net.ru", "rutrk.org", "t-ru.org", "rutor.info", "rutor.is", "rutor.org",
+    "nnmclub.to", "nnmstatic.win", "kinozal.tv", "kinozal.me", "rustorka.com",
+    "booktracker.org", "filmitorrent.net", "freetp.org", "newstudio.tv",
+    "1337x.to", "thepiratebay.org", "torrent.by",
+    "flibusta.is", "libgen.is",
     "ntc.party", "proton.me", "protonmail.com", "tuta.com",
     "linkedin.com", "chess.com", "lichess.org", "duolingo.com",
     "coursera.org", "udemy.com",
@@ -179,7 +193,7 @@ typedef struct {
 static tls_frag_slot_t g_tls_slots[TLS_FRAG_SLOTS];
 static int g_tls_slot_cursor = 0;
 
-static char g_default_hostlist_joined[HOSTLIST_BUF_SIZE] = {0};
+static char g_default_hostlist_joined[DEFAULT_HOSTLIST_BUF_SIZE] = {0};
 static char g_default_ip_ranges_joined[2048] = {0};
 
 static void ensure_defaults_initialized(void);
@@ -313,11 +327,10 @@ typedef struct {
     uint32_t mask;    // host byte order
 } ip_range_t;
 
-static ip_range_t g_ip_ranges[MAX_IP_RANGES];
-static uint32_t g_ip_range_nets[MAX_IP_RANGES];
-static uint32_t g_ip_range_masks[MAX_IP_RANGES];
+static ip_range_t *g_ip_ranges = NULL;
+static uint32_t *g_ip_range_nets = NULL;
+static uint32_t *g_ip_range_masks = NULL;
 static int g_ip_range_count = 0;
-static char g_ip_ranges_buf[IP_RANGES_BUF_SIZE] = {0};
 
 static const char *g_default_ip_ranges[] = {
     "162.159.128.0/17",
@@ -440,62 +453,129 @@ const char *engine_get_default_ip_ranges(void) {
     return g_default_ip_ranges_joined;
 }
 
+int engine_get_hostlist_count(void) {
+    ensure_defaults_initialized();
+    AcquireSRWLockShared(&g_lock);
+    int c = (g_hostlist_count > 0) ? g_hostlist_count : g_default_hostlist_count;
+    ReleaseSRWLockShared(&g_lock);
+    return c;
+}
+
+int engine_get_ip_range_count(void) {
+    ensure_defaults_initialized();
+    AcquireSRWLockShared(&g_lock);
+    int c = (g_ip_range_count > 0) ? g_ip_range_count : g_default_ip_range_count;
+    ReleaseSRWLockShared(&g_lock);
+    return c;
+}
+
 void engine_set_hostlist(const char *newline_separated_domains) {
     ensure_defaults_initialized();
+
+    if (newline_separated_domains == NULL || newline_separated_domains[0] == '\0') {
+        char *old_buf = NULL;
+        const char **old_ptrs = NULL;
+
+        AcquireSRWLockExclusive(&g_lock);
+        old_buf = g_hostlist_buf;
+        old_ptrs = g_hostlist_ptrs;
+        g_hostlist_buf = NULL;
+        g_hostlist_ptrs = NULL;
+        g_hostlist_count = 0;
+        if (fast_bridge_is_loaded()) {
+            g_fast_bridge.hostlist_set_entries(g_default_hostlist, (uint32_t)g_default_hostlist_count);
+        }
+        ReleaseSRWLockExclusive(&g_lock);
+
+        free(old_buf);
+        free(old_ptrs);
+        return;
+    }
 
     int truncated = 0;
     int limit_hit = 0;
 
-    AcquireSRWLockExclusive(&g_lock);
-
-    g_hostlist_count = 0;
-
-    if (newline_separated_domains == NULL || newline_separated_domains[0] == '\0') {
-        for (int i = 0; g_default_hostlist[i] != NULL && g_hostlist_count < MAX_HOSTLIST_ENTRIES; i++) {
-            g_hostlist_ptrs[g_hostlist_count++] = g_default_hostlist[i];
-        }
-        if (fast_bridge_is_loaded()) {
-            g_fast_bridge.hostlist_set_entries(g_hostlist_ptrs, (uint32_t)g_hostlist_count);
-        }
-        ReleaseSRWLockExclusive(&g_lock);
-        return;
-    }
-
     size_t src_len = strlen(newline_separated_domains);
-    if (src_len >= sizeof(g_hostlist_buf)) {
+    if (src_len >= MAX_HOSTLIST_BYTES) {
+        src_len = MAX_HOSTLIST_BYTES - 1;
         truncated = 1;
     }
 
-    strncpy_s(g_hostlist_buf, sizeof(g_hostlist_buf), newline_separated_domains, _TRUNCATE);
+    char *new_buf = (char *)malloc(src_len + 1);
+    if (!new_buf) {
+        LOG_E("engine_set_hostlist: out of memory (%u bytes)", (unsigned)src_len);
+        return;
+    }
+    memcpy(new_buf, newline_separated_domains, src_len);
+    new_buf[src_len] = '\0';
 
+    /* Оцениваем число строк для точного выделения массива указателей */
+    size_t line_est = 1;
+    for (size_t i = 0; i < src_len; i++) {
+        if (new_buf[i] == '\n' || new_buf[i] == '\r') line_est++;
+    }
+    if (line_est > (size_t)MAX_HOSTLIST_ENTRIES) line_est = (size_t)MAX_HOSTLIST_ENTRIES;
+
+    const char **new_ptrs = (const char **)malloc(line_est * sizeof(const char *));
+    if (!new_ptrs) {
+        free(new_buf);
+        LOG_E("engine_set_hostlist: out of memory for pointers (%u)", (unsigned)line_est);
+        return;
+    }
+
+    int new_count = 0;
     char *saveptr = NULL;
-    char *tok = strtok_s(g_hostlist_buf, "\r\n", &saveptr);
+    char *tok = strtok_s(new_buf, "\r\n", &saveptr);
     while (tok != NULL) {
         tok = trim_whitespace_inplace(tok);
-        if (*tok != '\0' && *tok != '#') {
-            if (g_hostlist_count >= MAX_HOSTLIST_ENTRIES) {
-                limit_hit = 1;
-                break;
+        /* Пропускаем комментарии (# и //) */
+        if (*tok != '\0' && *tok != '#' && !(tok[0] == '/' && tok[1] == '/')) {
+            /* Убираем wildcard-префиксы (*.domain.com или .domain.com) */
+            while (*tok == '*' || *tok == '.') tok++;
+            if (*tok != '\0') {
+                if (new_count >= (int)line_est) {
+                    limit_hit = 1;
+                    break;
+                }
+                new_ptrs[new_count++] = tok;
             }
-            g_hostlist_ptrs[g_hostlist_count++] = tok;
         }
         tok = strtok_s(NULL, "\r\n", &saveptr);
     }
 
-    if (fast_bridge_is_loaded()) {
-        if (g_hostlist_count == 0) {
+    char *old_buf = NULL;
+    const char **old_ptrs = NULL;
+
+    AcquireSRWLockExclusive(&g_lock);
+    old_buf = g_hostlist_buf;
+    old_ptrs = g_hostlist_ptrs;
+    if (new_count == 0) {
+        g_hostlist_buf = NULL;
+        g_hostlist_ptrs = NULL;
+        g_hostlist_count = 0;
+        if (fast_bridge_is_loaded()) {
             g_fast_bridge.hostlist_set_entries(g_default_hostlist, (uint32_t)g_default_hostlist_count);
-        } else {
+        }
+    } else {
+        g_hostlist_buf = new_buf;
+        g_hostlist_ptrs = new_ptrs;
+        g_hostlist_count = new_count;
+        new_buf = NULL;
+        new_ptrs = NULL;
+        if (fast_bridge_is_loaded()) {
             g_fast_bridge.hostlist_set_entries(g_hostlist_ptrs, (uint32_t)g_hostlist_count);
         }
     }
-
     ReleaseSRWLockExclusive(&g_lock);
 
-    /* Логируем строго вне эксклюзивной блокировки g_lock (исключает вызов внешнего Qt-колбэка под локом) */
+    free(old_buf);
+    free(old_ptrs);
+    free(new_buf);
+    free(new_ptrs);
+
     if (truncated) {
-        LOG_W("engine_set_hostlist: список доменов превышает %u байт и будет усечён",
-              (unsigned)sizeof(g_hostlist_buf));
+        LOG_W("engine_set_hostlist: список доменов превышает %u байт и усечён",
+              (unsigned)MAX_HOSTLIST_BYTES);
     }
     if (limit_hit) {
         LOG_W("engine_set_hostlist: достигнут лимит в %d доменов, остальные пропущены",
@@ -506,72 +586,142 @@ void engine_set_hostlist(const char *newline_separated_domains) {
 void engine_set_ip_ranges(const char *newline_separated_cidrs) {
     ensure_defaults_initialized();
 
+    if (newline_separated_cidrs == NULL || newline_separated_cidrs[0] == '\0') {
+        ip_range_t *old_r = NULL;
+        uint32_t *old_n = NULL;
+        uint32_t *old_m = NULL;
+
+        AcquireSRWLockExclusive(&g_lock);
+        old_r = g_ip_ranges;
+        old_n = g_ip_range_nets;
+        old_m = g_ip_range_masks;
+        g_ip_ranges = NULL;
+        g_ip_range_nets = NULL;
+        g_ip_range_masks = NULL;
+        g_ip_range_count = 0;
+        if (fast_bridge_is_loaded()) {
+            g_fast_bridge.ip_ranges_set_raw(g_default_ip_nets, g_default_ip_masks, (uint32_t)g_default_ip_range_count);
+        }
+        ReleaseSRWLockExclusive(&g_lock);
+
+        free(old_r);
+        free(old_n);
+        free(old_m);
+        return;
+    }
+
     int truncated = 0;
     int limit_hit = 0;
     int invalid_count = 0;
     char first_invalid[64] = {0};
 
-    AcquireSRWLockExclusive(&g_lock);
-
-    g_ip_range_count = 0;
-
-    if (newline_separated_cidrs == NULL || newline_separated_cidrs[0] == '\0') {
-        for (int i = 0; i < g_default_ip_range_count && g_ip_range_count < MAX_IP_RANGES; i++) {
-            g_ip_ranges[g_ip_range_count] = g_default_ip_ranges_parsed[i];
-            g_ip_range_nets[g_ip_range_count] = g_default_ip_ranges_parsed[i].network;
-            g_ip_range_masks[g_ip_range_count] = g_default_ip_ranges_parsed[i].mask;
-            g_ip_range_count++;
-        }
-        if (fast_bridge_is_loaded()) {
-            g_fast_bridge.ip_ranges_set_raw(g_ip_range_nets, g_ip_range_masks, (uint32_t)g_ip_range_count);
-        }
-        ReleaseSRWLockExclusive(&g_lock);
-        return;
-    }
-
     size_t src_len = strlen(newline_separated_cidrs);
-    if (src_len >= sizeof(g_ip_ranges_buf)) {
+    if (src_len >= MAX_IP_RANGES_BYTES) {
+        src_len = MAX_IP_RANGES_BYTES - 1;
         truncated = 1;
     }
 
-    strncpy_s(g_ip_ranges_buf, sizeof(g_ip_ranges_buf), newline_separated_cidrs, _TRUNCATE);
+    char *tmp_buf = (char *)malloc(src_len + 1);
+    if (!tmp_buf) {
+        LOG_E("engine_set_ip_ranges: out of memory (%u bytes)", (unsigned)src_len);
+        return;
+    }
+    memcpy(tmp_buf, newline_separated_cidrs, src_len);
+    tmp_buf[src_len] = '\0';
 
-    char *saveptr = NULL;
-    char *tok = strtok_s(g_ip_ranges_buf, "\r\n", &saveptr);
-    while (tok != NULL) {
-        tok = trim_whitespace_inplace(tok);
-        if (*tok != '\0' && *tok != '#') {
-            if (g_ip_range_count >= MAX_IP_RANGES) {
-                limit_hit = 1;
-                break;
-            }
-            if (parse_cidr(tok, &g_ip_ranges[g_ip_range_count])) {
-                g_ip_range_nets[g_ip_range_count] = g_ip_ranges[g_ip_range_count].network;
-                g_ip_range_masks[g_ip_range_count] = g_ip_ranges[g_ip_range_count].mask;
-                g_ip_range_count++;
-            } else {
-                if (invalid_count == 0) {
-                    strncpy_s(first_invalid, sizeof(first_invalid), tok, _TRUNCATE);
-                }
-                invalid_count++;
-            }
-        }
-        tok = strtok_s(NULL, "\r\n", &saveptr);
+    /* Оцениваем количество записей (поддерживаем все разделители strtok_s: \n, \r, запятые, ;, пробелы, табы) */
+    size_t est = 1;
+    for (size_t i = 0; i < src_len; i++) {
+        char c = tmp_buf[i];
+        if (c == '\n' || c == '\r' || c == ',' || c == ';' || c == ' ' || c == '\t') est++;
+    }
+    if (est > (size_t)MAX_IP_RANGES) est = (size_t)MAX_IP_RANGES;
+
+    ip_range_t *new_r = (ip_range_t *)malloc(est * sizeof(ip_range_t));
+    uint32_t *new_n = (uint32_t *)malloc(est * sizeof(uint32_t));
+    uint32_t *new_m = (uint32_t *)malloc(est * sizeof(uint32_t));
+    if (!new_r || !new_n || !new_m) {
+        free(tmp_buf);
+        free(new_r);
+        free(new_n);
+        free(new_m);
+        LOG_E("engine_set_ip_ranges: out of memory for %u entries", (unsigned)est);
+        return;
     }
 
-    if (fast_bridge_is_loaded()) {
-        if (g_ip_range_count == 0) {
+    int new_count = 0;
+    char *line_save = NULL;
+    char *line = strtok_s(tmp_buf, "\r\n", &line_save);
+    while (line != NULL) {
+        line = trim_whitespace_inplace(line);
+        /* Пропускаем комментарии # и // (в т.ч. заголовки секций из Gist) */
+        if (*line != '\0' && *line != '#' && !(line[0] == '/' && line[1] == '/')) {
+            char *item_save = NULL;
+            char *tok = strtok_s(line, ",; \t", &item_save);
+            while (tok != NULL) {
+                if (*tok == '#' || (tok[0] == '/' && tok[1] == '/')) break;
+                if (new_count >= (int)est) {
+                    limit_hit = 1;
+                    break;
+                }
+                if (parse_cidr(tok, &new_r[new_count])) {
+                    new_n[new_count] = new_r[new_count].network;
+                    new_m[new_count] = new_r[new_count].mask;
+                    new_count++;
+                } else {
+                    if (invalid_count == 0) {
+                        strncpy_s(first_invalid, sizeof(first_invalid), tok, _TRUNCATE);
+                    }
+                    invalid_count++;
+                }
+                tok = strtok_s(NULL, ",; \t", &item_save);
+            }
+            if (limit_hit) break;
+        }
+        line = strtok_s(NULL, "\r\n", &line_save);
+    }
+    free(tmp_buf);
+
+    ip_range_t *old_r = NULL;
+    uint32_t *old_n = NULL;
+    uint32_t *old_m = NULL;
+
+    AcquireSRWLockExclusive(&g_lock);
+    old_r = g_ip_ranges;
+    old_n = g_ip_range_nets;
+    old_m = g_ip_range_masks;
+    if (new_count == 0) {
+        g_ip_ranges = NULL;
+        g_ip_range_nets = NULL;
+        g_ip_range_masks = NULL;
+        g_ip_range_count = 0;
+        if (fast_bridge_is_loaded()) {
             g_fast_bridge.ip_ranges_set_raw(g_default_ip_nets, g_default_ip_masks, (uint32_t)g_default_ip_range_count);
-        } else {
+        }
+    } else {
+        g_ip_ranges = new_r;
+        g_ip_range_nets = new_n;
+        g_ip_range_masks = new_m;
+        g_ip_range_count = new_count;
+        new_r = NULL;
+        new_n = NULL;
+        new_m = NULL;
+        if (fast_bridge_is_loaded()) {
             g_fast_bridge.ip_ranges_set_raw(g_ip_range_nets, g_ip_range_masks, (uint32_t)g_ip_range_count);
         }
     }
-
     ReleaseSRWLockExclusive(&g_lock);
 
+    free(old_r);
+    free(old_n);
+    free(old_m);
+    free(new_r);
+    free(new_n);
+    free(new_m);
+
     if (truncated) {
-        LOG_W("engine_set_ip_ranges: список IP-диапазонов превышает %u байт и будет усечён",
-              (unsigned)sizeof(g_ip_ranges_buf));
+        LOG_W("engine_set_ip_ranges: список IP-диапазонов превышает %u байт и усечён",
+              (unsigned)MAX_IP_RANGES_BYTES);
     }
     if (limit_hit) {
         LOG_W("engine_set_ip_ranges: достигнут лимит в %d диапазонов, остальные пропущены",
@@ -751,8 +901,164 @@ static const uint8_t g_real_google_clienthello[] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    /* +41 байт padding для точного соответствия TLS record len 512 (517B total) и padding ext 0x00c6 (198B) */
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
 };
+
+static uint32_t g_prng_state = 0x5A17C3E9u;
+
+static uint32_t fast_rand_u32(void) {
+    uint32_t x = g_prng_state;
+    if (x == 0) x = (uint32_t)GetTickCount() ^ 0x9E3779B9u;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    g_prng_state = x;
+    return x;
+}
+
+static const char *g_decoy_snis[] = {
+    "ya.ru", "vk.com", "ozon.ru", "max.ru", "mail.ru", "sberbank.ru", "gosuslugi.ru"
+};
+
+static const char *pick_decoy_sni(const strategy_t *strat) {
+    if (strat != NULL && strat->fake_host[0] != '\0') {
+        return strat->fake_host;
+    }
+    const size_t n = sizeof(g_decoy_snis) / sizeof(g_decoy_snis[0]);
+    return g_decoy_snis[fast_rand_u32() % n];
+}
+
+/* Применяет FOOL_BADTS: находит TCP Timestamp option (Kind=8, Len=10) и уменьшает TSval на 600000
+ * (вызывает отбрасывание фейкового пакета сервером по RFC 7323 PAWS, пока ТСПУ его принимает). */
+static int apply_badts_to_tcp_options(PWINDIVERT_TCPHDR tcp, UINT header_len, const uint8_t *pkt_base) {
+    if (tcp == NULL || pkt_base == NULL) return 0;
+    UINT tcp_off = (UINT)((const uint8_t *)tcp - pkt_base);
+    UINT tcp_hdr_bytes = (UINT)tcp->HdrLength * 4u;
+    if (tcp_hdr_bytes <= 20u || tcp_off + tcp_hdr_bytes > header_len) return 0;
+
+    uint8_t *opts = (uint8_t *)tcp + 20u;
+    UINT opt_len = tcp_hdr_bytes - 20u;
+    UINT pos = 0;
+    while (pos < opt_len) {
+        uint8_t kind = opts[pos];
+        if (kind == 0) break; /* EOL */
+        if (kind == 1) { pos++; continue; } /* NOP */
+        if (pos + 1 >= opt_len) break;
+        uint8_t len = opts[pos + 1];
+        if (len < 2 || pos + len > opt_len) break;
+        if (kind == 8 && len == 10 && pos + 10 <= opt_len) {
+            uint32_t tsval = ((uint32_t)opts[pos + 2] << 24) |
+                             ((uint32_t)opts[pos + 3] << 16) |
+                             ((uint32_t)opts[pos + 4] << 8)  |
+                             ((uint32_t)opts[pos + 5]);
+            tsval -= 600000u;
+            opts[pos + 2] = (uint8_t)((tsval >> 24) & 0xFFu);
+            opts[pos + 3] = (uint8_t)((tsval >> 16) & 0xFFu);
+            opts[pos + 4] = (uint8_t)((tsval >> 8)  & 0xFFu);
+            opts[pos + 5] = (uint8_t)(tsval & 0xFFu);
+            return 1;
+        }
+        pos += len;
+    }
+    return 0;
+}
+
+/* Динамическая сборка TLS ClientHello-фейка с поддержкой zapret2 tls_mod (rnd, dupsid, rndsni) и custom fake_host. */
+static uint8_t g_fake_ch_buf[768];
+
+static UINT build_dynamic_fake_clienthello(const strategy_t *strat,
+                                           const uint8_t *real_payload, UINT real_payload_len,
+                                           uint8_t *out_buf, UINT out_cap) {
+    const UINT base_len = (UINT)sizeof(g_real_google_clienthello);
+    if (out_buf == NULL || out_cap < base_len + 64u) return 0;
+
+    memcpy(out_buf, g_real_google_clienthello, base_len);
+    UINT cur_len = base_len;
+
+    const uint8_t tmod = strat ? strat->tls_mod : 0;
+
+    /* 1. TLS_MOD_RND: рандомизируем 32 байта ClientRandom (offset 11..42) */
+    if (tmod & TLS_MOD_RND) {
+        for (UINT i = 11; i < 43; i += 4) {
+            uint32_t r = fast_rand_u32();
+            out_buf[i]     = (uint8_t)(r & 0xFFu);
+            out_buf[i + 1] = (uint8_t)((r >> 8) & 0xFFu);
+            out_buf[i + 2] = (uint8_t)((r >> 16) & 0xFFu);
+            out_buf[i + 3] = (uint8_t)((r >> 24) & 0xFFu);
+        }
+    }
+
+    /* 2. TLS_MOD_DUPSID: копируем реальный SessionID из текущего TLS ClientHello */
+    if ((tmod & TLS_MOD_DUPSID) && real_payload != NULL && real_payload_len >= 76u &&
+        real_payload[43] == 32u && out_buf[43] == 32u) {
+        memcpy(out_buf + 44, real_payload + 44, 32u);
+    }
+
+    /* 3. TLS_MOD_RNDSNI или явный fake_host: корректно перепаковываем SNI extension с обновлением всех длин */
+    if (strat != NULL && ((tmod & TLS_MOD_RNDSNI) || strat->fake_host[0] != '\0')) {
+        const char *decoy = pick_decoy_sni(strat);
+        UINT new_sni_len = (UINT)strlen(decoy);
+        if (new_sni_len >= 3u && new_sni_len <= 60u) {
+            UINT old_off = 0, old_len = 0;
+            if (c_find_sni(out_buf, cur_len, &old_off, &old_len) && old_off >= 9u) {
+                int delta = (int)new_sni_len - (int)old_len;
+                UINT next_len = (UINT)((int)cur_len + delta);
+                if (next_len <= out_cap && next_len > 150u) {
+                    UINT tail_start = old_off + old_len;
+                    UINT tail_bytes = cur_len - tail_start;
+                    memmove(out_buf + old_off + new_sni_len, out_buf + tail_start, tail_bytes);
+                    memcpy(out_buf + old_off, decoy, new_sni_len);
+                    cur_len = next_len;
+
+                    /* Патчим 6 big-endian полей длины в TLS ClientHello */
+                    /* TLS record length (bytes 3..4) */
+                    uint16_t rec_len = (uint16_t)(cur_len - 5u);
+                    out_buf[3] = (uint8_t)((rec_len >> 8) & 0xFFu);
+                    out_buf[4] = (uint8_t)(rec_len & 0xFFu);
+                    /* Handshake length (bytes 6..8) */
+                    uint32_t hs_len = (uint32_t)(cur_len - 9u);
+                    out_buf[6] = (uint8_t)((hs_len >> 16) & 0xFFu);
+                    out_buf[7] = (uint8_t)((hs_len >> 8) & 0xFFu);
+                    out_buf[8] = (uint8_t)(hs_len & 0xFFu);
+                    /* Extensions total length: вычисляем смещение динамически (в g_real_google_clienthello это 112..113) */
+                    UINT ext_len_off = 43u;
+                    if (ext_len_off < base_len) {
+                        ext_len_off += 1u + (UINT)g_real_google_clienthello[ext_len_off]; /* SessionID */
+                    }
+                    if (ext_len_off + 2u <= base_len) {
+                        uint16_t cs_len = ((uint16_t)g_real_google_clienthello[ext_len_off] << 8) |
+                                          g_real_google_clienthello[ext_len_off + 1u];
+                        ext_len_off += 2u + (UINT)cs_len; /* CipherSuites */
+                    }
+                    if (ext_len_off < base_len) {
+                        ext_len_off += 1u + (UINT)g_real_google_clienthello[ext_len_off]; /* Compression */
+                    }
+                    if (ext_len_off + 2u <= cur_len) {
+                        uint16_t ext_total = (uint16_t)((((uint16_t)g_real_google_clienthello[ext_len_off] << 8) |
+                                                         g_real_google_clienthello[ext_len_off + 1u]) + delta);
+                        out_buf[ext_len_off]     = (uint8_t)((ext_total >> 8) & 0xFFu);
+                        out_buf[ext_len_off + 1] = (uint8_t)(ext_total & 0xFFu);
+                    }
+                    /* SNI extension length (old_off - 7..6), SNI list length (old_off - 5..4), name length (old_off - 2..1) */
+                    uint16_t sni_ext_len  = (uint16_t)(new_sni_len + 5u);
+                    uint16_t sni_list_len = (uint16_t)(new_sni_len + 3u);
+                    out_buf[old_off - 7] = (uint8_t)((sni_ext_len >> 8) & 0xFFu);
+                    out_buf[old_off - 6] = (uint8_t)(sni_ext_len & 0xFFu);
+                    out_buf[old_off - 5] = (uint8_t)((sni_list_len >> 8) & 0xFFu);
+                    out_buf[old_off - 4] = (uint8_t)(sni_list_len & 0xFFu);
+                    out_buf[old_off - 2] = (uint8_t)((new_sni_len >> 8) & 0xFFu);
+                    out_buf[old_off - 1] = (uint8_t)(new_sni_len & 0xFFu);
+                }
+            }
+        }
+    }
+
+    return cur_len;
+}
 
 static int build_fake_tcp_packet(const uint8_t *orig_packet, UINT header_len,
                                  uint32_t real_seq, const uint8_t *fake_payload,
@@ -790,9 +1096,16 @@ static int build_fake_tcp_packet(const uint8_t *orig_packet, UINT header_len,
     }
 
     if (tcp != NULL) {
+        int badts_applied = 0;
+        if (fooling & FOOL_BADTS) {
+            badts_applied = apply_badts_to_tcp_options(tcp, header_len, out_buf);
+        }
+
         if (is_seqovl && fake_payload_len > 0) {
             tcp->SeqNum = htonl(real_seq - fake_payload_len);
-        } else if (fooling & FOOL_BADSEQ) {
+        } else if ((fooling & FOOL_BADSEQ) || ((fooling & FOOL_BADTS) && !badts_applied &&
+                   !(fooling & (FOOL_BADSUM | FOOL_DATANOACK)))) {
+            /* Если пакет без TCP Timestamp опции, а badts был единственным fooling — мягкий fallback на badseq */
             tcp->SeqNum = htonl(real_seq - BADSEQ_OFFSET);
         }
 
@@ -811,23 +1124,27 @@ static int build_fake_tcp_packet(const uint8_t *orig_packet, UINT header_len,
     return 1;
 }
 
-static void send_fake_clienthello(HANDLE divert, const WINDIVERT_ADDRESS *addr,
-                                  const uint8_t *packet, UINT header_len,
-                                  PWINDIVERT_TCPHDR tcp_hdr, uint8_t fake_ttl,
-                                  fooling_flags_t fooling, int is_seqovl,
-                                  uint16_t max_len, uint8_t repeats) {
+static void send_fake_clienthello_ex(HANDLE divert, const WINDIVERT_ADDRESS *addr,
+                                     const uint8_t *packet, UINT header_len,
+                                     PWINDIVERT_TCPHDR tcp_hdr, uint32_t seq_offset,
+                                     const strategy_t *strat,
+                                     const uint8_t *real_payload, UINT real_payload_len,
+                                     uint8_t fake_ttl, fooling_flags_t fooling,
+                                     int is_seqovl, uint16_t max_len, uint8_t repeats) {
     if (addr == NULL || tcp_hdr == NULL || repeats == 0) return;
 
-    UINT ch_len = (UINT)sizeof(g_real_google_clienthello);
+    UINT ch_len = build_dynamic_fake_clienthello(strat, real_payload, real_payload_len,
+                                                 g_fake_ch_buf, sizeof(g_fake_ch_buf));
+    if (ch_len == 0) return;
     UINT use_len = (max_len > 0 && max_len < ch_len) ? max_len : ch_len;
     if (use_len == 0) return;
 
     UINT total_len = 0;
-    uint32_t real_seq = ntohl(tcp_hdr->SeqNum);
+    uint32_t target_seq = ntohl(tcp_hdr->SeqNum) + seq_offset;
     WINDIVERT_ADDRESS fake_addr = *addr;
 
-    if (!build_fake_tcp_packet(packet, header_len, real_seq,
-                               g_real_google_clienthello, use_len,
+    if (!build_fake_tcp_packet(packet, header_len, target_seq,
+                               g_fake_ch_buf, use_len,
                                fake_ttl, fooling, is_seqovl,
                                g_work_buf1, &total_len, &fake_addr)) {
         return;
@@ -839,6 +1156,215 @@ static void send_fake_clienthello(HANDLE divert, const WINDIVERT_ADDRESS *addr,
             LOG_W("WinDivertSend (fake) failed, error=%lu", (unsigned long)GetLastError());
         }
     }
+}
+
+static void send_fake_raw_segment(HANDLE divert, const WINDIVERT_ADDRESS *addr,
+                                  const uint8_t *packet, UINT header_len,
+                                  uint32_t target_seq,
+                                  const uint8_t *fake_data, UINT fake_len,
+                                  uint8_t fake_ttl, fooling_flags_t fooling,
+                                  uint8_t repeats) {
+    if (addr == NULL || fake_data == NULL || fake_len == 0 || repeats == 0) return;
+    UINT total_len = 0;
+    WINDIVERT_ADDRESS fake_addr = *addr;
+    if (!build_fake_tcp_packet(packet, header_len, target_seq,
+                               fake_data, fake_len,
+                               fake_ttl, fooling, 0,
+                               g_work_buf1, &total_len, &fake_addr)) {
+        return;
+    }
+    UINT sent = 0;
+    for (uint8_t r = 0; r < repeats; r++) {
+        if (!WinDivertSend(divert, g_work_buf1, total_len, &sent, &fake_addr)) {
+            LOG_W("WinDivertSend (fake segment) failed, error=%lu", (unsigned long)GetLastError());
+        }
+    }
+}
+
+static void send_real_tcp_slice(HANDLE divert, WINDIVERT_ADDRESS *addr,
+                                const uint8_t *packet, UINT header_len,
+                                uint32_t target_seq,
+                                const uint8_t *slice_data, UINT slice_len,
+                                uint16_t wssize, uint16_t seqovl) {
+    if (slice_data == NULL || slice_len == 0 || header_len == 0 || header_len > MAX_PACKET) return;
+    UINT ovl = (seqovl > 0 && seqovl <= SEQOVL_LEN) ? (UINT)seqovl : 0u;
+    /* Ограничиваем seqovl, чтобы не вылезти за 1480B MTU (PQ ClientHello с DF=1 / IPv6) и MAX_PACKET */
+    if (ovl > 0) {
+        const UINT mtu_cap = 1480u;
+        if (header_len + slice_len >= mtu_cap) {
+            ovl = 0;
+        } else if (header_len + slice_len + ovl > mtu_cap) {
+            ovl = mtu_cap - (header_len + slice_len);
+        }
+    }
+    UINT total_payload = ovl + slice_len;
+    UINT total_len = header_len + total_payload;
+    if (total_len > MAX_PACKET) {
+        ovl = 0;
+        total_len = header_len + slice_len;
+        if (total_len > MAX_PACKET) return;
+    }
+
+    memcpy(g_work_buf2, packet, header_len);
+    if (ovl > 0) {
+        for (UINT i = 0; i < ovl; i++) {
+            g_work_buf2[header_len + i] = g_real_google_clienthello[i % sizeof(g_real_google_clienthello)];
+        }
+    }
+    memcpy(g_work_buf2 + header_len + ovl, slice_data, slice_len);
+
+    patch_ip_length_pre_parse(g_work_buf2, total_len, 1);
+
+    PWINDIVERT_IPHDR ip = NULL;
+    PWINDIVERT_IPV6HDR ip6 = NULL;
+    PWINDIVERT_TCPHDR tcp = NULL;
+    WinDivertHelperParsePacket(g_work_buf2, total_len, &ip, &ip6, NULL, NULL, NULL,
+                               &tcp, NULL, NULL, NULL, NULL, NULL);
+
+    if (ip != NULL) ip->Length = htons((uint16_t)total_len);
+    else if (ip6 != NULL) ip6->Length = htons((uint16_t)(total_len - 40));
+    if (tcp != NULL) {
+        tcp->SeqNum = htonl(target_seq - ovl);
+        if (wssize > 0) {
+            tcp->Window = htons(wssize);
+        }
+    }
+
+    WinDivertHelperCalcChecksums(g_work_buf2, total_len, addr, 0);
+
+    UINT sent = 0;
+    if (!WinDivertSend(divert, g_work_buf2, total_len, &sent, addr)) {
+        LOG_W("WinDivertSend (real slice) failed, error=%lu", (unsigned long)GetLastError());
+    }
+}
+
+/* zapret2 hostfakesplit: разрезает ClientHello вокруг SNI, в середину вставляет фейк-домен (ya.ru/vk.com/...) */
+static int send_hostfakesplit(HANDLE divert, WINDIVERT_ADDRESS *addr,
+                              const uint8_t *packet, UINT header_len,
+                              PWINDIVERT_TCPHDR tcp_hdr,
+                              const uint8_t *payload, UINT payload_len,
+                              UINT sni_offset, UINT sni_len,
+                              const strategy_t *strat, uint8_t eff_ttl,
+                              uint8_t repeats, int allow_fake) {
+    if (tcp_hdr == NULL || payload == NULL || payload_len < 4) return 0;
+    uint32_t base_seq = ntohl(tcp_hdr->SeqNum);
+
+    if (sni_len == 0 || sni_offset >= payload_len || sni_offset + sni_len > payload_len) {
+        UINT mid = payload_len / 2;
+        send_real_tcp_slice(divert, addr, packet, header_len, base_seq, payload, mid, strat->wssize, strat->seqovl);
+        send_real_tcp_slice(divert, addr, packet, header_len, base_seq + mid, payload + mid, payload_len - mid, strat->wssize, 0);
+        return 1;
+    }
+
+    UINT sni_end = sni_offset + sni_len;
+    UINT sni_mid = sni_offset + (sni_len / 2);
+    if (sni_mid <= sni_offset) sni_mid = sni_offset + 1;
+    if (sni_mid >= sni_end) sni_mid = sni_end;
+
+    /* Формируем фейковый SNI буфер той же длины (sni_len) с «белым» доменом */
+    uint8_t fake_sni[256];
+    UINT fs_len = (sni_len < sizeof(fake_sni)) ? sni_len : (UINT)sizeof(fake_sni);
+    const char *decoy = pick_decoy_sni(strat);
+    UINT dlen = (UINT)strlen(decoy);
+    for (UINT i = 0; i < fs_len; i++) {
+        fake_sni[i] = (i < dlen) ? (uint8_t)decoy[i] : (uint8_t)'a';
+    }
+
+    /* Для hostfakesplit фейковый SNI должен иметь ТОТ ЖЕ SeqNum, что реальный SNI (иначе ТСПУ не перекроет его),
+     * поэтому убираем FOOL_BADSEQ (-64КБ сдвиг) и полагаемся на TTL / BadTS / BadSum / DataNoAck! */
+    fooling_flags_t hfs_fool = (fooling_flags_t)(strat->fooling & ~FOOL_BADSEQ);
+    uint8_t hfs_ttl = eff_ttl;
+    if (hfs_ttl == 0 && hfs_fool == FOOL_NONE) {
+        hfs_ttl = (strat->fake_ttl > 0) ? strat->fake_ttl : 8u;
+    }
+
+    /* 1. Часть до SNI (с опциональным seqovl) */
+    if (sni_offset > 0) {
+        send_real_tcp_slice(divert, addr, packet, header_len, base_seq,
+                            payload, sni_offset, strat->wssize, strat->seqovl);
+    }
+
+    /* 2. Фейковый SNI-пакет перед реальным доменом */
+    if (allow_fake) {
+        send_fake_raw_segment(divert, addr, packet, header_len,
+                              base_seq + sni_offset, fake_sni, fs_len,
+                              hfs_ttl, hfs_fool, repeats);
+    }
+
+    /* 3. Реальный домен, разрезанный пополам (midhost) */
+    if (sni_mid > sni_offset) {
+        send_real_tcp_slice(divert, addr, packet, header_len, base_seq + sni_offset,
+                            payload + sni_offset, sni_mid - sni_offset, strat->wssize, 0);
+    }
+    if (sni_end > sni_mid) {
+        send_real_tcp_slice(divert, addr, packet, header_len, base_seq + sni_mid,
+                            payload + sni_mid, sni_end - sni_mid, strat->wssize, 0);
+    }
+
+    /* 4. Повторный фейковый SNI-пакет (ловит обратные DPI-реассемблеры) */
+    if (allow_fake) {
+        send_fake_raw_segment(divert, addr, packet, header_len,
+                              base_seq + sni_offset, fake_sni, fs_len,
+                              hfs_ttl, hfs_fool, 1);
+    }
+
+    /* 5. Хвост ClientHello после SNI */
+    if (sni_end < payload_len) {
+        send_real_tcp_slice(divert, addr, packet, header_len, base_seq + sni_end,
+                            payload + sni_end, payload_len - sni_end, strat->wssize, 0);
+    }
+    return 1;
+}
+
+/* zapret2 fakedsplit / fakeddisorder: оборачивает каждую половинку ClientHello фейками */
+static int send_faked_split_disorder(HANDLE divert, WINDIVERT_ADDRESS *addr,
+                                     const uint8_t *packet, UINT header_len,
+                                     PWINDIVERT_TCPHDR tcp_hdr,
+                                     const uint8_t *payload, UINT payload_len,
+                                     uint32_t split_pos,
+                                     const strategy_t *strat, uint8_t eff_ttl,
+                                     uint8_t repeats, int allow_fake, int disorder) {
+    if (tcp_hdr == NULL || payload == NULL || payload_len < 2) return 0;
+    if (split_pos == 0 || split_pos >= payload_len) split_pos = payload_len / 2;
+    if (split_pos == 0) split_pos = 1;
+
+    uint32_t base_seq = ntohl(tcp_hdr->SeqNum);
+    UINT part2_len = payload_len - split_pos;
+
+    /* Генерируем обманный паттерн для 2-й части */
+    UINT fch_len = build_dynamic_fake_clienthello(strat, payload, payload_len,
+                                                  g_fake_ch_buf, sizeof(g_fake_ch_buf));
+    UINT f2_len = (part2_len < fch_len) ? part2_len : fch_len;
+    if (f2_len > 256u) f2_len = 256u;
+
+    if (!disorder) {
+        if (allow_fake) {
+            send_fake_clienthello_ex(divert, addr, packet, header_len, tcp_hdr, 0,
+                                     strat, payload, payload_len, eff_ttl, strat->fooling, 0, 0, repeats);
+        }
+        send_real_tcp_slice(divert, addr, packet, header_len, base_seq,
+                            payload, split_pos, strat->wssize, strat->seqovl);
+        if (allow_fake && f2_len > 0) {
+            send_fake_raw_segment(divert, addr, packet, header_len, base_seq + split_pos,
+                                  g_fake_ch_buf, f2_len, eff_ttl, strat->fooling, repeats);
+        }
+        send_real_tcp_slice(divert, addr, packet, header_len, base_seq + split_pos,
+                            payload + split_pos, part2_len, strat->wssize, 0);
+    } else {
+        if (allow_fake && f2_len > 0) {
+            send_fake_raw_segment(divert, addr, packet, header_len, base_seq + split_pos,
+                                  g_fake_ch_buf, f2_len, eff_ttl, strat->fooling, repeats);
+        }
+        send_real_tcp_slice(divert, addr, packet, header_len, base_seq + split_pos,
+                            payload + split_pos, part2_len, strat->wssize, 0);
+        if (allow_fake) {
+            send_fake_clienthello_ex(divert, addr, packet, header_len, tcp_hdr, 0,
+                                     strat, payload, payload_len, eff_ttl, strat->fooling, 0, 0, repeats);
+        }
+        send_real_tcp_slice(divert, addr, packet, header_len, base_seq,
+                            payload, split_pos, strat->wssize, strat->seqovl);
+    }
+    return 1;
 }
 
 static void send_fake_syndata(HANDLE divert, const WINDIVERT_ADDRESS *addr,
@@ -1053,123 +1579,179 @@ static int apply_strategy_to_segment(HANDLE divert, WINDIVERT_ADDRESS *addr,
                                      PWINDIVERT_IPHDR ip_hdr, PWINDIVERT_TCPHDR tcp_hdr,
                                      const uint8_t *payload, UINT payload_len,
                                      UINT sni_offset, UINT sni_len,
-                                     int allow_fake, const char *log_label) {
-    uint32_t effective_split_pos = (g_strategy.split_pos > 0 && g_strategy.split_pos < payload_len)
-        ? g_strategy.split_pos
+                                     int allow_fake, const char *log_label,
+                                     const strategy_t *strat_in) {
+    const strategy_t *st = (strat_in != NULL) ? strat_in : &g_strategy;
+    uint32_t effective_split_pos = (st->split_pos > 0 && st->split_pos < payload_len)
+        ? st->split_pos
         : (sni_len > 0 ? (sni_offset + sni_len / 2) : (payload_len / 2));
+    if (payload_len >= 2) {
+        if (effective_split_pos < 1u) effective_split_pos = 1u;
+        if (effective_split_pos >= payload_len) effective_split_pos = payload_len - 1u;
+    }
     UINT header_len = (UINT)(payload - packet);
-    uint8_t reps = g_strategy.repeats > 0 ? g_strategy.repeats : 1;
-    uint8_t eff_ttl = resolve_effective_fake_ttl(&g_strategy, ip_hdr);
-    int fake_safe_first = (eff_ttl > 0 || (g_strategy.fooling & (FOOL_BADSUM | FOOL_BADSEQ | FOOL_DATANOACK)));
+    uint8_t reps = st->repeats > 0 ? st->repeats : 1;
+    uint8_t eff_ttl = resolve_effective_fake_ttl(st, ip_hdr);
+    int fake_safe_first = (eff_ttl > 0 || (st->fooling & (FOOL_BADSUM | FOOL_BADSEQ | FOOL_DATANOACK | FOOL_BADTS)));
     int do_log = hotpath_log_allow();
 
-    switch (g_strategy.method) {
+    switch (st->method) {
         case DESYNC_FAKE:
             if (allow_fake) {
                 if (do_log) {
-                    LOG_I("Target \"%s\" -> fake (ttl=%u fooling=0x%x)",
-                          log_label, (unsigned)eff_ttl, (unsigned)g_strategy.fooling);
+                    LOG_I("Target \"%s\" -> fake (ttl=%u fooling=0x%x mod=0x%x)",
+                          log_label, (unsigned)eff_ttl, (unsigned)st->fooling, (unsigned)st->tls_mod);
                 }
-                send_fake_clienthello(divert, addr, packet, header_len, tcp_hdr,
-                                      eff_ttl, g_strategy.fooling, 0, 0, reps);
+                send_fake_clienthello_ex(divert, addr, packet, header_len, tcp_hdr, 0,
+                                         st, payload, payload_len, eff_ttl, st->fooling, 0, 0, reps);
             }
-            if (!WinDivertSend(divert, packet, packet_len, NULL, addr)) {
+            if (st->wssize > 0 && tcp_hdr != NULL) {
+                send_real_tcp_slice(divert, addr, packet, header_len, ntohl(tcp_hdr->SeqNum),
+                                    payload, payload_len, st->wssize, st->seqovl);
+            } else if (!WinDivertSend(divert, packet, packet_len, NULL, addr)) {
                 LOG_W("WinDivertSend (fake real) failed, error=%lu", (unsigned long)GetLastError());
             }
             return 1;
 
+        case DESYNC_HOSTFAKESPLIT:
+            if (do_log) {
+                LOG_I("Target \"%s\" -> hostfakesplit (decoy=%s ttl=%u fooling=0x%x seqovl=%u)",
+                      log_label, st->fake_host[0] ? st->fake_host : "auto",
+                      (unsigned)eff_ttl, (unsigned)st->fooling, (unsigned)st->seqovl);
+            }
+            return send_hostfakesplit(divert, addr, packet, header_len, tcp_hdr,
+                                      payload, payload_len, sni_offset, sni_len,
+                                      st, eff_ttl, reps, allow_fake);
+
+        case DESYNC_FAKEDSPLIT:
+        case DESYNC_FAKEDDISORDER: {
+            int dis = (st->method == DESYNC_FAKEDDISORDER);
+            if (do_log) {
+                LOG_I("Target \"%s\" -> %s (pos=%u ttl=%u fooling=0x%x seqovl=%u)",
+                      log_label, dis ? "fakeddisorder" : "fakedsplit",
+                      (unsigned)effective_split_pos, (unsigned)eff_ttl,
+                      (unsigned)st->fooling, (unsigned)st->seqovl);
+            }
+            return send_faked_split_disorder(divert, addr, packet, header_len, tcp_hdr,
+                                             payload, payload_len, effective_split_pos,
+                                             st, eff_ttl, reps, allow_fake, dis);
+        }
+
         case DESYNC_FAKE_SPLIT:
             if (do_log) {
                 LOG_I("Target \"%s\" -> fake+split (pos=%u ttl=%u fooling=0x%x)",
-                      log_label, (unsigned)effective_split_pos, (unsigned)eff_ttl, (unsigned)g_strategy.fooling);
+                      log_label, (unsigned)effective_split_pos, (unsigned)eff_ttl, (unsigned)st->fooling);
             }
             if (allow_fake && fake_safe_first) {
-                send_fake_clienthello(divert, addr, packet, header_len, tcp_hdr,
-                                      eff_ttl, g_strategy.fooling, 1, SEQOVL_LEN, reps);
+                send_fake_clienthello_ex(divert, addr, packet, header_len, tcp_hdr, 0,
+                                         st, payload, payload_len, eff_ttl, st->fooling, 1, SEQOVL_LEN, reps);
             }
-            send_split(divert, addr, packet, packet_len, tcp_hdr,
-                       payload, payload_len, effective_split_pos, 0);
+            if (st->seqovl > 0 || st->wssize > 0) {
+                uint32_t bseq = tcp_hdr ? ntohl(tcp_hdr->SeqNum) : 0;
+                send_real_tcp_slice(divert, addr, packet, header_len, bseq, payload, effective_split_pos, st->wssize, st->seqovl);
+                send_real_tcp_slice(divert, addr, packet, header_len, bseq + effective_split_pos, payload + effective_split_pos, payload_len - effective_split_pos, st->wssize, 0);
+            } else {
+                send_split(divert, addr, packet, packet_len, tcp_hdr,
+                           payload, payload_len, effective_split_pos, 0);
+            }
             if (allow_fake && !fake_safe_first) {
-                send_fake_clienthello(divert, addr, packet, header_len, tcp_hdr,
-                                      eff_ttl, g_strategy.fooling, 1, SEQOVL_LEN, reps);
+                send_fake_clienthello_ex(divert, addr, packet, header_len, tcp_hdr, 0,
+                                         st, payload, payload_len, eff_ttl, st->fooling, 1, SEQOVL_LEN, reps);
             }
             return 1;
 
         case DESYNC_FAKE_DISORDER:
             if (do_log) {
                 LOG_I("Target \"%s\" -> fake+disorder (pos=%u ttl=%u fooling=0x%x)",
-                      log_label, (unsigned)effective_split_pos, (unsigned)eff_ttl, (unsigned)g_strategy.fooling);
+                      log_label, (unsigned)effective_split_pos, (unsigned)eff_ttl, (unsigned)st->fooling);
             }
             if (allow_fake) {
-                send_fake_clienthello(divert, addr, packet, header_len, tcp_hdr,
-                                      eff_ttl, g_strategy.fooling, 0, 0, reps);
+                send_fake_clienthello_ex(divert, addr, packet, header_len, tcp_hdr, 0,
+                                         st, payload, payload_len, eff_ttl, st->fooling, 0, 0, reps);
             }
-            send_split(divert, addr, packet, packet_len, tcp_hdr,
-                       payload, payload_len, effective_split_pos, 1);
+            if (st->seqovl > 0 || st->wssize > 0) {
+                uint32_t bseq = tcp_hdr ? ntohl(tcp_hdr->SeqNum) : 0;
+                send_real_tcp_slice(divert, addr, packet, header_len, bseq + effective_split_pos, payload + effective_split_pos, payload_len - effective_split_pos, st->wssize, 0);
+                send_real_tcp_slice(divert, addr, packet, header_len, bseq, payload, effective_split_pos, st->wssize, st->seqovl);
+            } else {
+                send_split(divert, addr, packet, packet_len, tcp_hdr,
+                           payload, payload_len, effective_split_pos, 1);
+            }
             return 1;
 
         case DESYNC_MULTISPLIT:
             if (do_log) {
                 LOG_I("Target \"%s\" -> multisplit (frags=%u)",
-                      log_label, (unsigned)g_strategy.fragment_count);
+                      log_label, (unsigned)st->fragment_count);
             }
             send_multisplit_impl(divert, addr, packet, packet_len, tcp_hdr,
                                  payload, payload_len,
-                                 sni_offset, sni_len, g_strategy.fragment_count, 0);
+                                 sni_offset, sni_len, st->fragment_count, 0);
             return 1;
 
         case DESYNC_MULTIDISORDER:
             if (do_log) {
                 LOG_I("Target \"%s\" -> multidisorder (frags=%u)",
-                      log_label, (unsigned)g_strategy.fragment_count);
+                      log_label, (unsigned)st->fragment_count);
             }
             send_multisplit_impl(divert, addr, packet, packet_len, tcp_hdr,
                                  payload, payload_len,
-                                 sni_offset, sni_len, g_strategy.fragment_count, 1);
+                                 sni_offset, sni_len, st->fragment_count, 1);
             return 1;
 
         case DESYNC_FAKE_MULTISPLIT:
             if (do_log) {
                 LOG_I("Target \"%s\" -> fake+multisplit (frags=%u ttl=%u fooling=0x%x)",
-                      log_label, (unsigned)g_strategy.fragment_count,
-                      (unsigned)eff_ttl, (unsigned)g_strategy.fooling);
+                      log_label, (unsigned)st->fragment_count,
+                      (unsigned)eff_ttl, (unsigned)st->fooling);
             }
             if (allow_fake) {
-                send_fake_clienthello(divert, addr, packet, header_len, tcp_hdr,
-                                      eff_ttl, g_strategy.fooling, 0, 0, reps);
+                send_fake_clienthello_ex(divert, addr, packet, header_len, tcp_hdr, 0,
+                                         st, payload, payload_len, eff_ttl, st->fooling, 0, 0, reps);
             }
             send_multisplit_impl(divert, addr, packet, packet_len, tcp_hdr,
                                  payload, payload_len,
-                                 sni_offset, sni_len, g_strategy.fragment_count, 0);
+                                 sni_offset, sni_len, st->fragment_count, 0);
             return 1;
 
         case DESYNC_FAKE_MULTIDISORDER:
             if (do_log) {
                 LOG_I("Target \"%s\" -> fake+multidisorder (frags=%u ttl=%u fooling=0x%x)",
-                      log_label, (unsigned)g_strategy.fragment_count,
-                      (unsigned)eff_ttl, (unsigned)g_strategy.fooling);
+                      log_label, (unsigned)st->fragment_count,
+                      (unsigned)eff_ttl, (unsigned)st->fooling);
             }
             if (allow_fake) {
-                send_fake_clienthello(divert, addr, packet, header_len, tcp_hdr,
-                                      eff_ttl, g_strategy.fooling, 0, 0, reps);
+                send_fake_clienthello_ex(divert, addr, packet, header_len, tcp_hdr, 0,
+                                         st, payload, payload_len, eff_ttl, st->fooling, 0, 0, reps);
             }
             send_multisplit_impl(divert, addr, packet, packet_len, tcp_hdr,
                                  payload, payload_len,
-                                 sni_offset, sni_len, g_strategy.fragment_count, 1);
+                                 sni_offset, sni_len, st->fragment_count, 1);
             return 1;
 
         case DESYNC_SPLIT:
         case DESYNC_DISORDER:
         case DESYNC_SYNDATA: {
-            int reverse = (g_strategy.method == DESYNC_DISORDER);
+            int reverse = (st->method == DESYNC_DISORDER);
             const char *mname = reverse ? "disorder"
-                : (g_strategy.method == DESYNC_SYNDATA ? "syndata+split" : "split");
+                : (st->method == DESYNC_SYNDATA ? "syndata+split" : "split");
             if (do_log) {
                 LOG_I("Target \"%s\" -> %s (pos=%u)",
                       log_label, mname, (unsigned)effective_split_pos);
             }
-            send_split(divert, addr, packet, packet_len, tcp_hdr,
-                       payload, payload_len, effective_split_pos, reverse);
+            if (st->seqovl > 0 || st->wssize > 0) {
+                uint32_t bseq = tcp_hdr ? ntohl(tcp_hdr->SeqNum) : 0;
+                if (!reverse) {
+                    send_real_tcp_slice(divert, addr, packet, header_len, bseq, payload, effective_split_pos, st->wssize, st->seqovl);
+                    send_real_tcp_slice(divert, addr, packet, header_len, bseq + effective_split_pos, payload + effective_split_pos, payload_len - effective_split_pos, st->wssize, 0);
+                } else {
+                    send_real_tcp_slice(divert, addr, packet, header_len, bseq + effective_split_pos, payload + effective_split_pos, payload_len - effective_split_pos, st->wssize, 0);
+                    send_real_tcp_slice(divert, addr, packet, header_len, bseq, payload, effective_split_pos, st->wssize, st->seqovl);
+                }
+            } else {
+                send_split(divert, addr, packet, packet_len, tcp_hdr,
+                           payload, payload_len, effective_split_pos, reverse);
+            }
             return 1;
         }
 
@@ -1354,7 +1936,7 @@ static int str_contains_ci_core(const char *haystack, const char *needle) {
 }
 
 static DWORD g_vpn_refresh_tick = 0;
-static DWORD g_known_non_vpn_if[16];
+static DWORD g_known_non_vpn_if[64];
 static int g_known_non_vpn_count = 0;
 
 static void add_vpn_if_index_unique(DWORD idx, const char *label) {
@@ -1424,10 +2006,10 @@ static void refresh_vpn_if_indices(void) {
             add_vpn_if_index_unique(cur->IfIndex, lbl);
             add_vpn_if_index_unique(cur->Ipv6IfIndex, lbl);
         } else {
-            if (cur->IfIndex != 0 && g_known_non_vpn_count < 16) {
+            if (cur->IfIndex != 0 && g_known_non_vpn_count < 64) {
                 g_known_non_vpn_if[g_known_non_vpn_count++] = cur->IfIndex;
             }
-            if (cur->Ipv6IfIndex != 0 && cur->Ipv6IfIndex != cur->IfIndex && g_known_non_vpn_count < 16) {
+            if (cur->Ipv6IfIndex != 0 && cur->Ipv6IfIndex != cur->IfIndex && g_known_non_vpn_count < 64) {
                 g_known_non_vpn_if[g_known_non_vpn_count++] = cur->Ipv6IfIndex;
             }
         }
@@ -1597,6 +2179,323 @@ static int inspect_tls_payload_for_strategy(const uint8_t *buf, UINT len,
     return c_hostlist_contains(hostname);
 }
 
+static int tg_voice_flow_should_fake(uint32_t dst_ip, uint16_t dst_port) {
+    typedef struct {
+        uint32_t ip;
+        uint16_t port;
+        uint16_t count;
+        DWORD    tick;
+    } tg_udp_slot_t;
+    static tg_udp_slot_t slots[32];
+    static int cursor = 0;
+
+    DWORD now = GetTickCount();
+    for (int i = 0; i < 32; i++) {
+        if (slots[i].ip == dst_ip && slots[i].port == dst_port) {
+            if (now - slots[i].tick > 10000u) {
+                slots[i].tick = now;
+                slots[i].count = 1;
+                return 1;
+            }
+            if (slots[i].count < 4u) {
+                slots[i].count++;
+                return 1;
+            }
+            return 0;
+        }
+    }
+    slots[cursor].ip = dst_ip;
+    slots[cursor].port = dst_port;
+    slots[cursor].count = 1;
+    slots[cursor].tick = now;
+    cursor = (cursor + 1) % 32;
+    return 1;
+}
+
+static int is_wireguard_handshake(const uint8_t *pl, UINT len) {
+    if (pl == NULL) return 0;
+    /* WireGuard Handshake Initiation (type=1, 148B) or Response (type=2, 92B) */
+    if (len == 148u && pl[0] == 1u && pl[1] == 0u && pl[2] == 0u && pl[3] == 0u) return 1;
+    if (len == 92u  && pl[0] == 2u && pl[1] == 0u && pl[2] == 0u && pl[3] == 0u) return 1;
+    return 0;
+}
+
+static void send_udp_padded(HANDLE divert, WINDIVERT_ADDRESS *addr,
+                            const uint8_t *packet, UINT packet_len,
+                            uint8_t pad_inc) {
+    /* Защита от выхода за 1480B MTU (IPv4 DF=1 / IPv6) и переполнения 16-битной UDP Length */
+    if (pad_inc == 0 || packet_len + pad_inc > 1480u || packet_len + pad_inc > MAX_PACKET) {
+        if (!WinDivertSend(divert, packet, packet_len, NULL, addr)) {
+            LOG_W("WinDivertSend (UDP passthrough) failed, error=%lu", (unsigned long)GetLastError());
+        }
+        return;
+    }
+
+    UINT total_len = packet_len + pad_inc;
+    memcpy(g_work_buf2, packet, packet_len);
+    for (UINT i = 0; i < pad_inc; i++) {
+        g_work_buf2[packet_len + i] = (uint8_t)(fast_rand_u32() & 0xFFu);
+    }
+
+    patch_ip_length_pre_parse(g_work_buf2, total_len, 0);
+
+    PWINDIVERT_IPHDR ip = NULL;
+    PWINDIVERT_IPV6HDR ip6 = NULL;
+    PWINDIVERT_UDPHDR udp = NULL;
+    WinDivertHelperParsePacket(g_work_buf2, total_len, &ip, &ip6, NULL, NULL, NULL,
+                               NULL, &udp, NULL, NULL, NULL, NULL);
+
+    if (ip != NULL) ip->Length = htons((uint16_t)total_len);
+    else if (ip6 != NULL) ip6->Length = htons((uint16_t)(total_len - 40));
+    if (udp != NULL) {
+        uint16_t old_ulen = ntohs(udp->Length);
+        if (old_ulen <= (uint16_t)(65535u - pad_inc)) {
+            udp->Length = htons((uint16_t)(old_ulen + pad_inc));
+        }
+    }
+
+    WinDivertHelperCalcChecksums(g_work_buf2, total_len, addr, 0);
+    if (!WinDivertSend(divert, g_work_buf2, total_len, NULL, addr)) {
+        LOG_W("WinDivertSend (UDP padded) failed, error=%lu", (unsigned long)GetLastError());
+    }
+}
+
+/* =========================================================================
+ * Самообучающийся авто-обход по кругу (zapret2 circular / zapret-auto.lua)
+ * ========================================================================= */
+#define CIRCULAR_MAX_DOMAINS 128
+#define CIRCULAR_MAX_FLOWS   64
+#define CIRCULAR_STRAT_COUNT 6
+
+typedef struct {
+    char  domain[128];
+    int   strat_idx;
+    int   fail_count;
+    DWORD last_fail_tick;
+    uint8_t active;
+} circular_domain_t;
+
+typedef struct {
+    uint32_t dst_ip;
+    uint16_t src_port;
+    uint16_t dst_port;
+    uint32_t last_seq;
+    DWORD    tick;
+    char     domain[128];
+    uint8_t  active;
+} circular_flow_t;
+
+static circular_domain_t g_circ_domains[CIRCULAR_MAX_DOMAINS];
+static int g_circ_domain_cursor = 0;
+static circular_flow_t g_circ_flows[CIRCULAR_MAX_FLOWS];
+static int g_circ_flow_cursor = 0;
+static SRWLOCK g_circ_lock = SRWLOCK_INIT;
+
+static const char *circular_strategy_name(int idx) {
+    switch (idx % CIRCULAR_STRAT_COUNT) {
+        case 0: return "hostfakesplit(ya.ru)";
+        case 1: return "fake+multidisorder(dupsid)";
+        case 2: return "fakeddisorder+seqovl(badts)";
+        case 3: return "fake+split(ttl=6,badsum,datanoack)";
+        case 4: return "fakedsplit(badseq,badsum)";
+        default: return "fake+multisplit(badseq,badts)";
+    }
+}
+
+static strategy_t circular_build_strategy(int idx, const strategy_t *base) {
+    strategy_t s = *base;
+    s.auto_circular = 1;
+    switch (idx % CIRCULAR_STRAT_COUNT) {
+        case 0:
+            s.method = DESYNC_HOSTFAKESPLIT;
+            s.fooling = FOOL_BADSEQ;
+            s.autottl_delta = 2; s.fake_ttl = 8; s.repeats = 2; s.seqovl = 0;
+            s.tls_mod = (uint8_t)(TLS_MOD_RND | TLS_MOD_DUPSID | TLS_MOD_RNDSNI);
+            _snprintf_s(s.fake_host, sizeof(s.fake_host), _TRUNCATE, "ya.ru");
+            break;
+        case 1:
+            s.method = DESYNC_FAKE_MULTIDISORDER;
+            s.fooling = FOOL_BADSEQ;
+            s.autottl_delta = 2; s.fake_ttl = 8; s.repeats = 3; s.fragment_count = 16; s.seqovl = 0;
+            s.tls_mod = (uint8_t)(TLS_MOD_RND | TLS_MOD_DUPSID);
+            break;
+        case 2:
+            s.method = DESYNC_FAKEDDISORDER;
+            s.fooling = (fooling_flags_t)(FOOL_BADSEQ | FOOL_BADTS);
+            s.autottl_delta = 2; s.fake_ttl = 8; s.repeats = 2; s.seqovl = 16;
+            s.tls_mod = (uint8_t)(TLS_MOD_RND | TLS_MOD_DUPSID | TLS_MOD_RNDSNI);
+            s.fake_host[0] = '\0';
+            break;
+        case 3:
+            s.method = DESYNC_FAKE_SPLIT;
+            s.fooling = (fooling_flags_t)(FOOL_BADSUM | FOOL_DATANOACK);
+            s.autottl_delta = 0; s.fake_ttl = 6; s.repeats = 4; s.seqovl = 0;
+            s.tls_mod = (uint8_t)(TLS_MOD_RND | TLS_MOD_DUPSID);
+            break;
+        case 4:
+            s.method = DESYNC_FAKEDSPLIT;
+            s.fooling = (fooling_flags_t)(FOOL_BADSEQ | FOOL_BADSUM);
+            s.autottl_delta = 2; s.fake_ttl = 8; s.repeats = 2; s.seqovl = 0;
+            s.tls_mod = (uint8_t)(TLS_MOD_RND | TLS_MOD_DUPSID | TLS_MOD_RNDSNI);
+            s.fake_host[0] = '\0';
+            break;
+        default:
+            s.method = DESYNC_FAKE_MULTISPLIT;
+            s.fooling = (fooling_flags_t)(FOOL_BADSEQ | FOOL_BADTS);
+            s.autottl_delta = 2; s.fake_ttl = 8; s.repeats = 3; s.fragment_count = 16; s.seqovl = 0;
+            s.tls_mod = TLS_MOD_RND;
+            break;
+    }
+    return s;
+}
+
+static void circular_mark_failure_locked(const char *domain, const char *reason,
+                                         int *out_rotated, int *out_new_idx) {
+    *out_rotated = 0;
+    *out_new_idx = 0;
+    if (!domain || !domain[0]) return;
+    DWORD now = GetTickCount();
+    int found = -1;
+    for (int i = 0; i < CIRCULAR_MAX_DOMAINS; i++) {
+        if (g_circ_domains[i].active && _stricmp(g_circ_domains[i].domain, domain) == 0) {
+            found = i;
+            break;
+        }
+    }
+    if (found < 0) {
+        found = g_circ_domain_cursor;
+        g_circ_domain_cursor = (g_circ_domain_cursor + 1) % CIRCULAR_MAX_DOMAINS;
+        memset(&g_circ_domains[found], 0, sizeof(g_circ_domains[found]));
+        _snprintf_s(g_circ_domains[found].domain, sizeof(g_circ_domains[found].domain), _TRUNCATE, "%s", domain);
+        g_circ_domains[found].active = 1;
+    }
+    circular_domain_t *d = &g_circ_domains[found];
+    if (now - d->last_fail_tick > 15000u) {
+        d->fail_count = 0;
+    }
+    d->last_fail_tick = now;
+    d->fail_count++;
+    if (d->fail_count >= 2) {
+        d->fail_count = 0;
+        d->strat_idx = (d->strat_idx + 1) % CIRCULAR_STRAT_COUNT;
+        *out_rotated = 1;
+        *out_new_idx = d->strat_idx;
+    }
+    (void)reason;
+}
+
+static int circular_on_outbound_ch(const char *domain, uint32_t dst_ip,
+                                   uint16_t src_port, uint16_t dst_port, uint32_t seq) {
+    int rotated = 0, new_idx = 0, cur_idx = 0;
+    DWORD now = GetTickCount();
+
+    AcquireSRWLockExclusive(&g_circ_lock);
+    /* Проверяем ретрансмит ClientHello по тому же потоку и SeqNum */
+    int flow_idx = -1;
+    for (int i = 0; i < CIRCULAR_MAX_FLOWS; i++) {
+        if (g_circ_flows[i].active &&
+            g_circ_flows[i].dst_ip == dst_ip &&
+            g_circ_flows[i].src_port == src_port &&
+            g_circ_flows[i].dst_port == dst_port) {
+            flow_idx = i;
+            if (g_circ_flows[i].last_seq == seq && (now - g_circ_flows[i].tick) < 12000u) {
+                circular_mark_failure_locked(domain, "retransmit", &rotated, &new_idx);
+            }
+            break;
+        }
+    }
+    if (flow_idx < 0) {
+        flow_idx = g_circ_flow_cursor;
+        g_circ_flow_cursor = (g_circ_flow_cursor + 1) % CIRCULAR_MAX_FLOWS;
+    }
+    g_circ_flows[flow_idx].dst_ip = dst_ip;
+    g_circ_flows[flow_idx].src_port = src_port;
+    g_circ_flows[flow_idx].dst_port = dst_port;
+    g_circ_flows[flow_idx].last_seq = seq;
+    g_circ_flows[flow_idx].tick = now;
+    g_circ_flows[flow_idx].active = 1;
+    _snprintf_s(g_circ_flows[flow_idx].domain, sizeof(g_circ_flows[flow_idx].domain), _TRUNCATE, "%s", domain);
+
+    for (int i = 0; i < CIRCULAR_MAX_DOMAINS; i++) {
+        if (g_circ_domains[i].active && _stricmp(g_circ_domains[i].domain, domain) == 0) {
+            cur_idx = g_circ_domains[i].strat_idx;
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_circ_lock);
+
+    if (rotated) {
+        LOG_W("AutoCircular: \"%s\" (retransmit) -> switched to #%d [%s]",
+              domain, new_idx + 1, circular_strategy_name(new_idx));
+    }
+    return cur_idx;
+}
+
+static void circular_on_inbound_rst(uint32_t src_ip, uint16_t src_port, uint16_t dst_port) {
+    char dom[128] = {0};
+    int rotated = 0, new_idx = 0;
+    DWORD now = GetTickCount();
+
+    AcquireSRWLockExclusive(&g_circ_lock);
+    for (int i = 0; i < CIRCULAR_MAX_FLOWS; i++) {
+        if (g_circ_flows[i].active &&
+            g_circ_flows[i].dst_ip == src_ip &&
+            g_circ_flows[i].dst_port == src_port &&
+            g_circ_flows[i].src_port == dst_port &&
+            (now - g_circ_flows[i].tick) < 6000u) {
+            _snprintf_s(dom, sizeof(dom), _TRUNCATE, "%s", g_circ_flows[i].domain);
+            g_circ_flows[i].active = 0;
+            circular_mark_failure_locked(dom, "RST", &rotated, &new_idx);
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_circ_lock);
+
+    if (rotated && dom[0] != '\0') {
+        LOG_W("AutoCircular: \"%s\" (TCP RST) -> switched to #%d [%s]",
+              dom, new_idx + 1, circular_strategy_name(new_idx));
+    }
+}
+
+void engine_circular_reset(void) {
+    AcquireSRWLockExclusive(&g_circ_lock);
+    memset(g_circ_domains, 0, sizeof(g_circ_domains));
+    memset(g_circ_flows, 0, sizeof(g_circ_flows));
+    g_circ_domain_cursor = 0;
+    g_circ_flow_cursor = 0;
+    ReleaseSRWLockExclusive(&g_circ_lock);
+}
+
+int engine_circular_learned_count(void) {
+    int count = 0;
+    AcquireSRWLockShared(&g_circ_lock);
+    for (int i = 0; i < CIRCULAR_MAX_DOMAINS; i++) {
+        if (g_circ_domains[i].active) count++;
+    }
+    ReleaseSRWLockShared(&g_circ_lock);
+    return count;
+}
+
+int engine_lua_load_file(const char *path, char *err_buf, size_t err_buf_len) {
+    return lua_engine_load_file(path, err_buf, err_buf_len);
+}
+
+int engine_lua_load_string(const char *code, const char *name, char *err_buf, size_t err_buf_len) {
+    return lua_engine_load_string(code, name, err_buf, err_buf_len);
+}
+
+void engine_lua_unload(void) {
+    lua_engine_unload();
+}
+
+int engine_lua_is_active(void) {
+    return lua_engine_is_active();
+}
+
+void engine_lua_set_suspended(int suspended) {
+    lua_engine_set_suspended(suspended);
+}
+
 static DWORD WINAPI engine_thread_proc(LPVOID param) {
     engine_start_ctx_t *start_ctx = (engine_start_ctx_t *)param;
 
@@ -1605,37 +2504,38 @@ static DWORD WINAPI engine_thread_proc(LPVOID param) {
     UINT packet_len;
     WINDIVERT_ADDRESS addr;
 
-    const int need_syn = (g_strategy.method == DESYNC_SYNDATA || g_strategy.syndata_on_syn);
-    const int need_autottl = (g_strategy.autottl_delta > 0);
+    const int need_syn     = (g_strategy.method == DESYNC_SYNDATA || g_strategy.syndata_on_syn);
+    const int need_autottl = (g_strategy.autottl_delta > 0 || g_strategy.auto_circular);
+    const int need_rst     = (g_strategy.auto_circular != 0);
+    const int need_wg      = (g_strategy.wgobfs != 0 || lua_engine_is_active());
 
-    /* UDP VoIP/STUN: Discord (50000-65535, 19294-19344) + Telegram Calls (596-599, 1400) */
-    const char *filter = NULL;
-    if (need_syn && need_autottl) {
-        filter = "(outbound and ((tcp.DstPort == 443 and (tcp.Syn or tcp.PayloadLength > 5)) or "
-                 "(udp.DstPort == 443 or (((udp.DstPort >= 50000 and udp.DstPort <= 65535) or "
-                 "(udp.DstPort >= 19294 and udp.DstPort <= 19344) or "
-                 "(udp.DstPort >= 596 and udp.DstPort <= 599) or udp.DstPort == 1400) and "
-                 "udp.PayloadLength >= 14 and udp.PayloadLength <= 600)))) "
-                 "or (inbound and tcp.SrcPort == 443 and tcp.Syn and tcp.Ack)";
-    } else if (need_syn) {
-        filter = "outbound and ((tcp.DstPort == 443 and (tcp.Syn or tcp.PayloadLength > 5)) or "
-                 "(udp.DstPort == 443 or (((udp.DstPort >= 50000 and udp.DstPort <= 65535) or "
-                 "(udp.DstPort >= 19294 and udp.DstPort <= 19344) or "
-                 "(udp.DstPort >= 596 and udp.DstPort <= 599) or udp.DstPort == 1400) and "
-                 "udp.PayloadLength >= 14 and udp.PayloadLength <= 600)))";
+    /* Динамически собираем точный WinDivert-фильтр (TCP:443 + UDP QUIC/Discord/Telegram/STUN + опционально WG & inbound RST) */
+    char filter[1024];
+    const char *tcp_out = need_syn
+        ? "(tcp.DstPort == 443 and (tcp.Syn or tcp.PayloadLength > 5))"
+        : "(tcp.DstPort == 443 and tcp.PayloadLength > 5)";
+    const char *udp_out = need_wg
+        ? "(udp.DstPort == 443 or udp.PayloadLength == 148 or udp.PayloadLength == 92 or "
+          "(((udp.DstPort >= 50000 and udp.DstPort <= 65535) or "
+          "(udp.DstPort >= 19294 and udp.DstPort <= 19344) or "
+          "(udp.DstPort >= 596 and udp.DstPort <= 599) or udp.DstPort == 1400 or udp.DstPort == 3478) and "
+          "udp.PayloadLength >= 14 and udp.PayloadLength <= 600))"
+        : "(udp.DstPort == 443 or (((udp.DstPort >= 50000 and udp.DstPort <= 65535) or "
+          "(udp.DstPort >= 19294 and udp.DstPort <= 19344) or "
+          "(udp.DstPort >= 596 and udp.DstPort <= 599) or udp.DstPort == 1400 or udp.DstPort == 3478) and "
+          "udp.PayloadLength >= 14 and udp.PayloadLength <= 600))";
+
+    if (need_autottl && need_rst) {
+        _snprintf_s(filter, sizeof(filter), _TRUNCATE,
+                    "(outbound and (%s or %s)) or (inbound and tcp.SrcPort == 443 and ((tcp.Syn and tcp.Ack) or tcp.Rst))",
+                    tcp_out, udp_out);
     } else if (need_autottl) {
-        filter = "(outbound and ((tcp.DstPort == 443 and tcp.PayloadLength > 5) or "
-                 "(udp.DstPort == 443 or (((udp.DstPort >= 50000 and udp.DstPort <= 65535) or "
-                 "(udp.DstPort >= 19294 and udp.DstPort <= 19344) or "
-                 "(udp.DstPort >= 596 and udp.DstPort <= 599) or udp.DstPort == 1400) and "
-                 "udp.PayloadLength >= 14 and udp.PayloadLength <= 600)))) "
-                 "or (inbound and tcp.SrcPort == 443 and tcp.Syn and tcp.Ack)";
+        _snprintf_s(filter, sizeof(filter), _TRUNCATE,
+                    "(outbound and (%s or %s)) or (inbound and tcp.SrcPort == 443 and tcp.Syn and tcp.Ack)",
+                    tcp_out, udp_out);
     } else {
-        filter = "outbound and ((tcp.DstPort == 443 and tcp.PayloadLength > 5) or "
-                 "(udp.DstPort == 443 or (((udp.DstPort >= 50000 and udp.DstPort <= 65535) or "
-                 "(udp.DstPort >= 19294 and udp.DstPort <= 19344) or "
-                 "(udp.DstPort >= 596 and udp.DstPort <= 599) or udp.DstPort == 1400) and "
-                 "udp.PayloadLength >= 14 and udp.PayloadLength <= 600)))";
+        _snprintf_s(filter, sizeof(filter), _TRUNCATE,
+                    "outbound and (%s or %s)", tcp_out, udp_out);
     }
 
     HANDLE divert = WinDivertOpen(filter, WINDIVERT_LAYER_NETWORK, 0, 0);
@@ -1675,12 +2575,13 @@ static DWORD WINAPI engine_thread_proc(LPVOID param) {
         return 0;
     }
 
-    LOG_S("WinDivert engine started (method=%d, ttl=%u, autottl=%u:%u-%u, fooling=0x%x, quic=%d, all=%u, syndata=%u, fast_rust=%s)",
+    LOG_S("WinDivert engine started (method=%d, ttl=%u, autottl=%u, fooling=0x%x, tls_mod=0x%x, seqovl=%u, wssize=%u, udplen=%u, wgobfs=%u, circular=%u, lua=%s, rust=%s)",
           (int)g_strategy.method, (unsigned)g_strategy.fake_ttl,
-          (unsigned)g_strategy.autottl_delta, (unsigned)g_strategy.autottl_min,
-          (unsigned)g_strategy.autottl_max, (unsigned)g_strategy.fooling,
-          (int)g_strategy.quic_mode, (unsigned)g_strategy.all_domains,
-          (unsigned)g_strategy.syndata_on_syn,
+          (unsigned)g_strategy.autottl_delta, (unsigned)g_strategy.fooling,
+          (unsigned)g_strategy.tls_mod, (unsigned)g_strategy.seqovl,
+          (unsigned)g_strategy.wssize, (unsigned)g_strategy.udplen_inc,
+          (unsigned)g_strategy.wgobfs, (unsigned)g_strategy.auto_circular,
+          lua_engine_is_active() ? "on" : "off",
           fast_bridge_is_active() ? "on" : "off");
 
     while (InterlockedCompareExchange(&g_running, 0, 0) != 0) {
@@ -1717,11 +2618,15 @@ static DWORD WINAPI engine_thread_proc(LPVOID param) {
         }
 
         if (!addr.Outbound) {
-            if (ip_hdr != NULL && tcp_hdr != NULL && tcp_hdr->Syn && tcp_hdr->Ack) {
-                hop_cache_record(ip_hdr->SrcAddr, ip_hdr->TTL);
+            if (ip_hdr != NULL && tcp_hdr != NULL) {
+                if (tcp_hdr->Syn && tcp_hdr->Ack) {
+                    hop_cache_record(ip_hdr->SrcAddr, ip_hdr->TTL);
+                } else if (tcp_hdr->Rst && g_strategy.auto_circular) {
+                    circular_on_inbound_rst(ip_hdr->SrcAddr, tcp_hdr->SrcPort, tcp_hdr->DstPort);
+                }
             }
             if (!WinDivertSend(divert, g_rx_packet, packet_len, NULL, &addr)) {
-                LOG_W("WinDivertSend (inbound SYN-ACK passthrough) failed, error=%lu",
+                LOG_W("WinDivertSend (inbound passthrough) failed, error=%lu",
                       (unsigned long)GetLastError());
             }
             continue;
@@ -1732,8 +2637,57 @@ static DWORD WINAPI engine_thread_proc(LPVOID param) {
 
         if (udp_hdr != NULL) {
             uint16_t udp_dst_port = ntohs(udp_hdr->DstPort);
+            uint16_t udp_src_port = ntohs(udp_hdr->SrcPort);
+            const int is_quic_pkt = (udp_dst_port == 443 && payload != NULL &&
+                                     is_quic_long_header((const uint8_t*)payload, payload_len));
+            const int is_wg_pkt   = (payload != NULL && is_wireguard_handshake((const uint8_t*)payload, payload_len));
+
+            /* Lua 5.4 UDP hook (если активен пользовательский скрипт с on_udp_packet) */
+            if (lua_engine_is_active() && payload != NULL) {
+                char dst_ip_str[64] = {0};
+                if (ip_hdr != NULL) InetNtopA(AF_INET, &ip_hdr->DstAddr, dst_ip_str, sizeof(dst_ip_str));
+                else if (ip6_hdr != NULL) InetNtopA(AF_INET6, ip6_hdr->DstAddr, dst_ip_str, sizeof(dst_ip_str));
+
+                uint8_t l_reps = 0, l_ttl = 0, l_pad = 0;
+                lua_action_t l_act = lua_engine_on_udp(dst_ip_str, udp_src_port, udp_dst_port,
+                                                       payload_len, ip6_hdr != NULL ? 1 : 0,
+                                                       is_quic_pkt, is_wg_pkt,
+                                                       &l_reps, &l_ttl, &l_pad);
+                if (l_act == LUA_ACT_DROP) {
+                    if (is_quic_pkt) InterlockedIncrement64(&g_stat_quic_packets_blocked);
+                    continue;
+                } else if (l_act == LUA_ACT_PASS) {
+                    WinDivertSend(divert, g_rx_packet, packet_len, NULL, &addr);
+                    continue;
+                } else if (l_act == LUA_ACT_UDP_FAKE) {
+                    UINT header_len = (UINT)((const uint8_t*)payload - g_rx_packet);
+                    if (l_reps > 0) {
+                        send_fake_udp_voice(divert, &addr, g_rx_packet, header_len, l_ttl, l_reps);
+                    }
+                    send_udp_padded(divert, &addr, g_rx_packet, packet_len, l_pad);
+                    InterlockedIncrement64(&g_stat_packets_modified);
+                    continue;
+                }
+            }
+
+            /* WireGuard handshake obfuscation (wgobfs) */
+            if (g_strategy.wgobfs && is_wg_pkt) {
+                UINT header_len = (UINT)((const uint8_t*)payload - g_rx_packet);
+                uint8_t wg_ttl = resolve_effective_fake_ttl(&g_strategy, ip_hdr);
+                send_fake_udp_voice(divert, &addr, g_rx_packet, header_len, wg_ttl, 4);
+                if (!WinDivertSend(divert, g_rx_packet, packet_len, NULL, &addr)) {
+                    LOG_W("WinDivertSend (wgobfs real) failed, error=%lu", (unsigned long)GetLastError());
+                }
+                InterlockedIncrement64(&g_stat_packets_modified);
+                if (hotpath_log_allow()) {
+                    LOG_I("WireGuard handshake UDP:%u (%uB) -> 4x wgobfs decoy (ttl=%u)",
+                          (unsigned)udp_dst_port, (unsigned)payload_len, (unsigned)wg_ttl);
+                }
+                continue;
+            }
+
             if (udp_dst_port == 443) {
-                if (payload != NULL && is_quic_long_header((const uint8_t*)payload, payload_len)) {
+                if (is_quic_pkt) {
                     if (g_strategy.quic_mode == QUIC_BLOCK) {
                         InterlockedIncrement64(&g_stat_quic_packets_blocked);
                         if (!g_quic_warning_logged) {
@@ -1759,32 +2713,54 @@ static DWORD WINAPI engine_thread_proc(LPVOID param) {
                         }
                     }
                 }
-            } else if (g_strategy.method != DESYNC_NONE && payload != NULL &&
-                       is_discord_voice_or_stun((const uint8_t*)payload, payload_len)) {
-                UINT header_len = (UINT)((const uint8_t*)payload - g_rx_packet);
-                /* fake_ttl = 0 сохраняет исходный TTL пакета (как в zapret --dpi-desync=fake для UDP),
-                 * чтобы фейк гарантированно доходил до ТСПУ на любых хопах (8..15), а Discord SFU
-                 * безопасно отбросит невалидный QUIC-фейк. */
-                send_fake_udp_voice(divert, &addr, g_rx_packet, header_len, 0, 6);
-                if (!WinDivertSend(divert, g_rx_packet, packet_len, NULL, &addr)) {
-                    LOG_W("WinDivertSend (Discord Voice/Stream real) failed, error=%lu", (unsigned long)GetLastError());
-                }
-                InterlockedIncrement64(&g_stat_packets_modified);
-                {
-                    static DWORD s_last_udp_log = 0;
-                    DWORD now = GetTickCount();
-                    if (now - s_last_udp_log >= 1000u) {
-                        s_last_udp_log = now;
-                        const uint8_t *upl = (const uint8_t*)payload;
-                        const char *kind = (upl[0] == 0x16) ? "DTLS-Stream" :
-                                           (payload_len == 74 || payload_len == 70) ? "IP-Discovery" : "STUN";
-                        const char *svc = ((udp_dst_port >= 596 && udp_dst_port <= 599) || udp_dst_port == 1400)
-                                          ? "Telegram Voice" : "Discord";
-                        LOG_I("%s %s UDP:%u (%uB) -> 6x QUIC-fake",
-                              svc, kind, (unsigned)udp_dst_port, (unsigned)payload_len);
+            } else if (g_strategy.method != DESYNC_NONE && payload != NULL) {
+                const int is_tg_voice_port = ((udp_dst_port >= 596 && udp_dst_port <= 599) ||
+                                              udp_dst_port == 1400 || udp_dst_port == 3478);
+                const int is_voip_sig = is_discord_voice_or_stun((const uint8_t*)payload, payload_len);
+                const uint32_t udp_dst_ip = (ip_hdr != NULL) ? ip_hdr->DstAddr : 0u;
+                const int is_tg_reflector_init = (is_tg_voice_port && !is_voip_sig && payload_len >= 16 &&
+                                                  tg_voice_flow_should_fake(udp_dst_ip, udp_dst_port));
+                if (is_voip_sig || is_tg_reflector_init) {
+                    UINT header_len = (UINT)((const uint8_t*)payload - g_rx_packet);
+                    uint8_t fake_reps = is_tg_reflector_init ? 4u : 6u;
+                    uint8_t udp_fake_ttl = is_tg_voice_port ? resolve_effective_fake_ttl(&g_strategy, ip_hdr) : 0u;
+                    send_fake_udp_voice(divert, &addr, g_rx_packet, header_len, udp_fake_ttl, fake_reps);
+                    if (g_strategy.udplen_inc > 0 && !is_tg_voice_port) {
+                        send_udp_padded(divert, &addr, g_rx_packet, packet_len, g_strategy.udplen_inc);
+                    } else if (!WinDivertSend(divert, g_rx_packet, packet_len, NULL, &addr)) {
+                        LOG_W("WinDivertSend (VoIP/Stream real) failed, error=%lu", (unsigned long)GetLastError());
                     }
+                    InterlockedIncrement64(&g_stat_packets_modified);
+                    {
+                        static DWORD s_last_udp_log = 0;
+                        DWORD now = GetTickCount();
+                        if (now - s_last_udp_log >= 1000u) {
+                            s_last_udp_log = now;
+                            const uint8_t *upl = (const uint8_t*)payload;
+                            const char *kind = is_tg_reflector_init ? "Reflector-Init" :
+                                               (upl[0] == 0x16) ? "DTLS-Stream" :
+                                               (payload_len == 74 || payload_len == 70) ? "IP-Discovery" : "STUN";
+                            const char *svc = is_tg_voice_port ? "Telegram Voice" : "Discord";
+                            LOG_I("%s %s UDP:%u (%uB) -> %ux QUIC-fake%s",
+                                  svc, kind, (unsigned)udp_dst_port, (unsigned)payload_len, (unsigned)fake_reps,
+                                  (g_strategy.udplen_inc > 0 && !is_tg_voice_port) ? " +udplen" : "");
+                        }
+                    }
+                    continue;
                 }
-                continue;
+            }
+
+            /* Не портим padding-ом голосовые пакеты Telegram и чужие DNS/системные пакеты, пойманные по длине 148/92B */
+            {
+                const int is_tg_voice_p = ((udp_dst_port >= 596 && udp_dst_port <= 599) ||
+                                           udp_dst_port == 1400 || udp_dst_port == 3478);
+                const int is_discord_game_p = ((udp_dst_port >= 50000 && udp_dst_port <= 65535) ||
+                                               (udp_dst_port >= 19294 && udp_dst_port <= 19344));
+                if (g_strategy.udplen_inc > 0 && is_discord_game_p && !is_tg_voice_p && payload != NULL) {
+                    send_udp_padded(divert, &addr, g_rx_packet, packet_len, g_strategy.udplen_inc);
+                    InterlockedIncrement64(&g_stat_packets_modified);
+                    continue;
+                }
             }
 
             if (!WinDivertSend(divert, g_rx_packet, packet_len, NULL, &addr)) {
@@ -1822,7 +2798,7 @@ static DWORD WINAPI engine_thread_proc(LPVOID param) {
         }
 
         if (tcp_hdr != NULL && payload != NULL && payload_len > 0 &&
-            g_strategy.method != DESYNC_NONE) {
+            (g_strategy.method != DESYNC_NONE || lua_engine_is_active())) {
             const uint8_t *pl = (const uint8_t*)payload;
             uint8_t dst_addr_key[16];
             memset(dst_addr_key, 0, sizeof(dst_addr_key));
@@ -1843,15 +2819,47 @@ static DWORD WINAPI engine_thread_proc(LPVOID param) {
 
             if (is_ch) {
                 if (has_sni) {
-                    if (domain_matched) {
-                        char hostname[256];
-                        UINT copy_len = (sni_len < sizeof(hostname) - 1) ? sni_len : sizeof(hostname) - 1;
-                        memcpy(hostname, pl + sni_offset, copy_len);
-                        hostname[copy_len] = '\0';
+                    char hostname[256];
+                    UINT copy_len = (sni_len < sizeof(hostname) - 1) ? sni_len : sizeof(hostname) - 1;
+                    memcpy(hostname, pl + sni_offset, copy_len);
+                    hostname[copy_len] = '\0';
 
+                    int lua_handled = 0;
+                    if (lua_engine_is_active()) {
+                        char dst_ip_str[64] = {0};
+                        if (ip_hdr != NULL) InetNtopA(AF_INET, &ip_hdr->DstAddr, dst_ip_str, sizeof(dst_ip_str));
+                        else if (ip6_hdr != NULL) InetNtopA(AF_INET6, ip6_hdr->DstAddr, dst_ip_str, sizeof(dst_ip_str));
+
+                        strategy_t lua_strat = g_strategy;
+                        lua_action_t act = lua_engine_on_tls(hostname, dst_ip_str,
+                                                             ntohs(tcp_hdr->SrcPort), ntohs(tcp_hdr->DstPort),
+                                                             payload_len, is_ipv6 ? 1 : 0,
+                                                             &g_strategy, &lua_strat);
+                        if (act == LUA_ACT_PASS) {
+                            lua_handled = 1;
+                            handled = 0; /* fall through to send untouched */
+                        } else if (act == LUA_ACT_DROP) {
+                            lua_handled = 1;
+                            handled = 1; /* drop packet */
+                        } else if (act == LUA_ACT_STRATEGY) {
+                            lua_handled = 1;
+                            handled = apply_strategy_to_segment(
+                                divert, &addr, g_rx_packet, packet_len, ip_hdr, tcp_hdr,
+                                pl, payload_len, sni_offset, sni_len, 1, hostname, &lua_strat);
+                        }
+                    }
+
+                    if (!lua_handled && domain_matched) {
+                        strategy_t active_strat = g_strategy;
+                        if (g_strategy.auto_circular && !is_ipv6) {
+                            int cidx = circular_on_outbound_ch(hostname, dst_ip,
+                                                               tcp_hdr->SrcPort, tcp_hdr->DstPort,
+                                                               ntohl(tcp_hdr->SeqNum));
+                            active_strat = circular_build_strategy(cidx, &g_strategy);
+                        }
                         handled = apply_strategy_to_segment(
                             divert, &addr, g_rx_packet, packet_len, ip_hdr, tcp_hdr,
-                            pl, payload_len, sni_offset, sni_len, 1, hostname);
+                            pl, payload_len, sni_offset, sni_len, 1, hostname, &active_strat);
                     }
                 } else if (ip_hdr != NULL || ip6_hdr != NULL) {
                     UINT tls_rec_len = 5u + (UINT)((pl[3] << 8) | pl[4]);
@@ -1867,7 +2875,7 @@ static DWORD WINAPI engine_thread_proc(LPVOID param) {
                         if (slot->ip_matched) {
                             handled = apply_strategy_to_segment(
                                 divert, &addr, g_rx_packet, packet_len, ip_hdr, tcp_hdr,
-                                pl, payload_len, 0, 0, 1, "split-CH-part1");
+                                pl, payload_len, 0, 0, 1, "split-CH-part1", &g_strategy);
                         }
                     }
                 }
@@ -1909,17 +2917,50 @@ static DWORD WINAPI engine_thread_proc(LPVOID param) {
                                 local_sni_off = 0;
                                 local_sni_len = (tail <= payload_len) ? tail : payload_len;
                             }
-                            // На 2-м сегменте режем/перемешиваем без повторного ClientHello-фейка.
-                            handled = apply_strategy_to_segment(
-                                divert, &addr, g_rx_packet, packet_len, ip_hdr, tcp_hdr,
-                                pl, payload_len, local_sni_off, local_sni_len, 0, hostname);
+                            // На 2-м сегменте (PQ ClientHello) тоже поддерживаем Lua и Circular, но без повторного ClientHello-фейка.
+                            int seg2_lua_handled = 0;
+                            if (lua_engine_is_active()) {
+                                char dst_ip_str[64] = {0};
+                                if (ip_hdr != NULL) InetNtopA(AF_INET, &ip_hdr->DstAddr, dst_ip_str, sizeof(dst_ip_str));
+                                else if (ip6_hdr != NULL) InetNtopA(AF_INET6, ip6_hdr->DstAddr, dst_ip_str, sizeof(dst_ip_str));
+
+                                strategy_t lua_strat = g_strategy;
+                                lua_action_t act = lua_engine_on_tls(hostname, dst_ip_str,
+                                                                     ntohs(tcp_hdr->SrcPort), ntohs(tcp_hdr->DstPort),
+                                                                     payload_len, is_ipv6 ? 1 : 0,
+                                                                     &g_strategy, &lua_strat);
+                                if (act == LUA_ACT_PASS) {
+                                    seg2_lua_handled = 1;
+                                    handled = 0;
+                                } else if (act == LUA_ACT_DROP) {
+                                    seg2_lua_handled = 1;
+                                    handled = 1;
+                                } else if (act == LUA_ACT_STRATEGY) {
+                                    seg2_lua_handled = 1;
+                                    handled = apply_strategy_to_segment(
+                                        divert, &addr, g_rx_packet, packet_len, ip_hdr, tcp_hdr,
+                                        pl, payload_len, local_sni_off, local_sni_len, 0, hostname, &lua_strat);
+                                }
+                            }
+                            if (!seg2_lua_handled) {
+                                strategy_t seg2_strat = g_strategy;
+                                if (g_strategy.auto_circular && !is_ipv6) {
+                                    int cidx = circular_on_outbound_ch(hostname, dst_ip,
+                                                                       tcp_hdr->SrcPort, tcp_hdr->DstPort,
+                                                                       ntohl(tcp_hdr->SeqNum));
+                                    seg2_strat = circular_build_strategy(cidx, &g_strategy);
+                                }
+                                handled = apply_strategy_to_segment(
+                                    divert, &addr, g_rx_packet, packet_len, ip_hdr, tcp_hdr,
+                                    pl, payload_len, local_sni_off, local_sni_len, 0, hostname, &seg2_strat);
+                            }
                         }
                         slot->active = 0;
                     } else if (slot->collected >= slot->total_expected || slot->collected >= TLS_FRAG_BUF_SIZE) {
                         if (slot->ip_matched) {
                             handled = apply_strategy_to_segment(
                                 divert, &addr, g_rx_packet, packet_len, ip_hdr, tcp_hdr,
-                                pl, payload_len, 0, 0, 0, "split-CH-part2");
+                                pl, payload_len, 0, 0, 0, "split-CH-part2", &g_strategy);
                         }
                         slot->active = 0;
                     }
@@ -2166,20 +3207,103 @@ int engine_resolve_host_ipv4(const char *host, char *out_ip, int out_ip_len) {
     return ok;
 }
 
-int engine_test_host_https(const char *host, int timeout_ms, int *out_latency_ms) {
-    if (out_latency_ms) *out_latency_ms = 0;
-    if (host == NULL || host[0] == '\0') {
+static int is_isp_block_location(const char *loc) {
+    if (!loc || loc[0] == '\0') return 0;
+    static const char *kBlockMarkers[] = {
+        "warning.rt.ru", "block.", "blocked.", "fz139", "rkn.gov.ru",
+        "eais.rkn", "nap.gov.ru", "zapret", "127.0.0.1", "0.0.0.0",
+        "mts.ru/block", "beeline.ru/block", "megafon.ru/block", "domru.ru/block",
+        "tele2.ru/block", "ttk.ru/block", "mgts.ru/block", "netbynet.ru/block"
+    };
+    for (size_t i = 0; i < sizeof(kBlockMarkers) / sizeof(kBlockMarkers[0]); ++i) {
+        if (str_contains_ci_core(loc, kBlockMarkers[i])) return 1;
+    }
+    return 0;
+}
+
+static probe_status_t classify_wininet_err(DWORD err, int during_body) {
+    if (during_body) return PROBE_ERR_STALL_16K;
+    switch (err) {
+        case ERROR_INTERNET_NAME_NOT_RESOLVED:
+            return PROBE_ERR_DNS;
+        case ERROR_INTERNET_TIMEOUT:
+            return PROBE_ERR_TIMEOUT;
+        case ERROR_INTERNET_CONNECTION_RESET:
+        case ERROR_INTERNET_CONNECTION_ABORTED:
+        case ERROR_HTTP_INVALID_SERVER_RESPONSE:
+        case ERROR_INTERNET_CANNOT_CONNECT:
+            return PROBE_ERR_RST;
+        case ERROR_INTERNET_SECURITY_CHANNEL_ERROR:
+        case ERROR_INTERNET_INVALID_CA:
+        case ERROR_INTERNET_SEC_CERT_CN_INVALID:
+        case ERROR_INTERNET_SEC_CERT_DATE_INVALID:
+        case ERROR_INTERNET_SEC_CERT_REVOKED:
+        case ERROR_INTERNET_SEC_CERT_ERRORS:
+        case ERROR_INTERNET_SEC_INVALID_CERT:
+            return PROBE_ERR_TLS;
+        default:
+            return PROBE_ERR_OTHER;
+    }
+}
+
+static int is_dns_sinkhole_ip(const char *ip) {
+    if (!ip || ip[0] == '\0') return 1;
+    if (strcmp(ip, "0.0.0.0") == 0) return 1;
+    if (strncmp(ip, "127.", 4) == 0) return 1;
+    if (strncmp(ip, "10.", 3) == 0) return 1;
+    if (strncmp(ip, "169.254.", 8) == 0) return 1;
+    return 0;
+}
+
+int engine_test_host_https_ex(const char *host_or_path, int timeout_ms, host_probe_result_t *out_res) {
+    host_probe_result_t res;
+    memset(&res, 0, sizeof(res));
+    res.status = PROBE_ERR_OTHER;
+
+    if (host_or_path == NULL || host_or_path[0] == '\0') {
+        if (out_res) *out_res = res;
         return 0;
     }
 
-    char url[300];
-    _snprintf_s(url, sizeof(url), _TRUNCATE, "https://%s/", host);
+    /* Извлекаем чистый hostname (поддержка путей вида i.ytimg.com/vi/.../maxresdefault.jpg) */
+    char hostname[256] = {0};
+    const char *slash = strchr(host_or_path, '/');
+    size_t hlen = slash ? (size_t)(slash - host_or_path) : strlen(host_or_path);
+    if (hlen == 0 || hlen >= sizeof(hostname)) {
+        if (out_res) *out_res = res;
+        return 0;
+    }
+    memcpy(hostname, host_or_path, hlen);
+    hostname[hlen] = '\0';
 
     DWORD startTick = GetTickCount();
 
-    HINTERNET hInternet = InternetOpenA("BypassDPI-Tester/1.0",
-                                        INTERNET_OPEN_TYPE_DIRECT, NULL, NULL, 0);
+    /* Быстрый пре-чек DNS: сразу ловим подмену DNS провайдером (0.0.0.0 / 127.x / 10.x) или NXDOMAIN */
+    char resolved_ip[64] = {0};
+    if (!engine_resolve_host_ipv4(hostname, resolved_ip, (int)sizeof(resolved_ip)) ||
+        is_dns_sinkhole_ip(resolved_ip)) {
+        res.ok = 0;
+        res.status = PROBE_ERR_DNS;
+        res.latency_ms = (int)(GetTickCount() - startTick);
+        if (out_res) *out_res = res;
+        LOG_I("AutoTest: %s -> FAILED (DNS=%s, %dms)", host_or_path,
+              resolved_ip[0] ? resolved_ip : "unresolved", res.latency_ms);
+        return 0;
+    }
+
+    char url[512];
+    if (slash) {
+        _snprintf_s(url, sizeof(url), _TRUNCATE, "https://%s", host_or_path);
+    } else {
+        _snprintf_s(url, sizeof(url), _TRUNCATE, "https://%s/", host_or_path);
+    }
+
+    HINTERNET hInternet = InternetOpenA(
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+        INTERNET_OPEN_TYPE_DIRECT, NULL, NULL, 0);
     if (!hInternet) {
+        res.latency_ms = (int)(GetTickCount() - startTick);
+        if (out_res) *out_res = res;
         return 0;
     }
 
@@ -2187,48 +3311,189 @@ int engine_test_host_https(const char *host, int timeout_ms, int *out_latency_ms
     InternetSetOptionA(hInternet, INTERNET_OPTION_SEND_TIMEOUT, &timeout_ms, sizeof(timeout_ms));
     InternetSetOptionA(hInternet, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeout_ms, sizeof(timeout_ms));
 
-    /* Не игнорируем CN сертификата и редиректы, чтобы страница-заглушка DPI не давала ложный OK */
+    /* Connection: close запрещает WinINet переиспользовать сокет от предыдущей стратегии (убирает ложные OK!).
+     * Не игнорируем сертификат и авторедирект, чтобы заглушка провайдера не давала ложный OK. */
+    const char *extraHeaders = "Connection: close\r\nCache-Control: no-cache\r\nAccept: */*\r\n";
     DWORD flags = INTERNET_FLAG_SECURE | INTERNET_FLAG_RELOAD |
+                  INTERNET_FLAG_PRAGMA_NOCACHE | INTERNET_FLAG_NO_COOKIES |
                   INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_NO_UI |
                   INTERNET_FLAG_NO_AUTO_REDIRECT;
 
-    HINTERNET hUrl = InternetOpenUrlA(hInternet, url, NULL, 0, flags, 0);
+    HINTERNET hUrl = InternetOpenUrlA(hInternet, url, extraHeaders, (DWORD)strlen(extraHeaders), flags, 0);
     DWORD wininet_err = hUrl ? 0 : GetLastError();
 
     int success = 0;
+    int isp_redirect = 0;
+    int body_stall = 0;
     DWORD status_code = 0;
+    DWORD total_read = 0;
 
     if (hUrl) {
         DWORD status_size = sizeof(status_code);
         if (HttpQueryInfoA(hUrl, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER,
                            &status_code, &status_size, NULL)) {
-            /* При строгой проверке TLS-сертификата (без IGNORE_CERT_CN/DATE и без авторедиректа)
-             * любой ответ 2xx/3xx/4xx (например 404 от i.ytimg.com или gateway.discord.gg, 403 от cdn.discordapp.com)
-             * доказывает успешное соединение с настоящим сервером. */
-            if (status_code >= 200 && status_code < 500) {
-                success = 1;
+            if (status_code >= 300 && status_code < 400) {
+                char loc[512] = {0};
+                DWORD loc_len = sizeof(loc) - 1;
+                if (HttpQueryInfoA(hUrl, HTTP_QUERY_LOCATION, loc, &loc_len, NULL)) {
+                    if (is_isp_block_location(loc)) {
+                        isp_redirect = 1;
+                    }
+                }
+            }
+
+            if (!isp_redirect && status_code >= 200 && status_code < 500) {
+                /* Читаем до 48 КБ тела ответа: надёжно ловим ТСПУ-заглушку/троттлинг на 16 КБ и 32 КБ!
+                 * Короткие ответы (например 404/204 от gateway.discord.gg) завершаются чистым EOF < 48 КБ и проходят честно. */
+                char buf[4096];
+                int read_ok = 1;
+                while (total_read < 49152u) {
+                    DWORD readBytes = 0;
+                    if (!InternetReadFile(hUrl, buf, sizeof(buf), &readBytes)) {
+                        read_ok = 0;
+                        body_stall = 1;
+                        wininet_err = GetLastError();
+                        break;
+                    }
+                    if (readBytes == 0) break; /* чистый EOF */
+                    total_read += readBytes;
+                    if ((int)(GetTickCount() - startTick) > timeout_ms + 1500) {
+                        read_ok = 0;
+                        body_stall = 1;
+                        break;
+                    }
+                }
+                if (read_ok) {
+                    success = 1;
+                }
             }
         }
-        char buf[256];
-        DWORD readBytes = 0;
-        InternetReadFile(hUrl, buf, sizeof(buf), &readBytes);
         InternetCloseHandle(hUrl);
     }
 
     InternetCloseHandle(hInternet);
 
-    if (out_latency_ms) *out_latency_ms = (int)(GetTickCount() - startTick);
+    res.ok = success;
+    res.latency_ms = (int)(GetTickCount() - startTick);
+    res.http_code = (int)status_code;
+    res.bytes_read = (uint32_t)total_read;
+    if (success) {
+        res.status = PROBE_OK;
+    } else if (isp_redirect) {
+        res.status = PROBE_ERR_REDIRECT;
+    } else {
+        res.status = classify_wininet_err(wininet_err, body_stall);
+    }
+
+    if (out_res) *out_res = res;
 
     if (success) {
-        LOG_I("AutoTest: %s -> OK (HTTP %lu, %dms)", host,
-              (unsigned long)status_code, out_latency_ms ? *out_latency_ms : 0);
+        LOG_I("AutoTest: %s -> OK (HTTP %lu, %luB, %dms)", host_or_path,
+              (unsigned long)status_code, (unsigned long)total_read, res.latency_ms);
     } else {
-        LOG_I("AutoTest: %s -> FAILED (HTTP %lu, err=%lu, %dms)", host,
-              (unsigned long)status_code, (unsigned long)wininet_err,
-              out_latency_ms ? *out_latency_ms : 0);
+        LOG_I("AutoTest: %s -> FAILED (status=%d, HTTP %lu, %luB, err=%lu, %dms)", host_or_path,
+              (int)res.status, (unsigned long)status_code, (unsigned long)total_read,
+              (unsigned long)wininet_err, res.latency_ms);
     }
 
     return success;
+}
+
+int engine_test_host_https(const char *host, int timeout_ms, int *out_latency_ms) {
+    host_probe_result_t res;
+    int ok = engine_test_host_https_ex(host, timeout_ms, &res);
+    if (out_latency_ms) *out_latency_ms = res.latency_ms;
+    return ok;
+}
+
+int engine_http_get_text(const char *url, int timeout_ms, char **out_buf, size_t *out_len) {
+    if (out_buf) *out_buf = NULL;
+    if (out_len) *out_len = 0;
+    if (!url || url[0] == '\0' || !out_buf) return 0;
+
+    if (timeout_ms < 2000) timeout_ms = 2000;
+    if (timeout_ms > 60000) timeout_ms = 60000;
+
+    HINTERNET hInternet = InternetOpenA("BypassDPI-ListUpdater/2.3",
+                                        INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
+    if (!hInternet) return 0;
+
+    InternetSetOptionA(hInternet, INTERNET_OPTION_CONNECT_TIMEOUT, &timeout_ms, sizeof(timeout_ms));
+    InternetSetOptionA(hInternet, INTERNET_OPTION_SEND_TIMEOUT, &timeout_ms, sizeof(timeout_ms));
+    InternetSetOptionA(hInternet, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeout_ms, sizeof(timeout_ms));
+
+    DWORD flags = INTERNET_FLAG_RELOAD | INTERNET_FLAG_PRAGMA_NOCACHE |
+                  INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_NO_UI;
+    if (_strnicmp(url, "https://", 8) == 0) {
+        flags |= INTERNET_FLAG_SECURE;
+    }
+
+    HINTERNET hUrl = InternetOpenUrlA(hInternet, url, "Accept: text/plain,*/*\r\n", 24, flags, 0);
+    if (!hUrl) {
+        InternetCloseHandle(hInternet);
+        return 0;
+    }
+
+    DWORD status_code = 0;
+    DWORD status_size = sizeof(status_code);
+    if (!HttpQueryInfoA(hUrl, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER,
+                        &status_code, &status_size, NULL) ||
+        status_code < 200 || status_code >= 300) {
+        InternetCloseHandle(hUrl);
+        InternetCloseHandle(hInternet);
+        return 0;
+    }
+
+    size_t cap = 65536;
+    size_t len = 0;
+    char *buf = (char *)malloc(cap);
+    if (!buf) {
+        InternetCloseHandle(hUrl);
+        InternetCloseHandle(hInternet);
+        return 0;
+    }
+
+    const size_t kMaxBytes = 16u * 1024u * 1024u;
+    int ok = 1;
+    for (;;) {
+        if (len + 16384 + 1 > cap) {
+            size_t next_cap = cap * 2;
+            if (next_cap > kMaxBytes + 1) next_cap = kMaxBytes + 1;
+            if (len >= kMaxBytes) break;
+            char *grown = (char *)realloc(buf, next_cap);
+            if (!grown) {
+                ok = 0;
+                break;
+            }
+            buf = grown;
+            cap = next_cap;
+        }
+        DWORD to_read = (DWORD)((cap - 1 - len > 16384) ? 16384 : (cap - 1 - len));
+        if (to_read == 0) break;
+        DWORD got = 0;
+        if (!InternetReadFile(hUrl, buf + len, to_read, &got)) {
+            ok = 0;
+            break;
+        }
+        if (got == 0) break;
+        len += (size_t)got;
+    }
+
+    InternetCloseHandle(hUrl);
+    InternetCloseHandle(hInternet);
+
+    if (!ok || len == 0) {
+        free(buf);
+        return 0;
+    }
+    buf[len] = '\0';
+    *out_buf = buf;
+    if (out_len) *out_len = len;
+    return 1;
+}
+
+void engine_free_buf(char *buf) {
+    free(buf);
 }
 
 _Static_assert(sizeof(tg_proxy_stats_t) == 64, "tg_proxy_stats_t ABI mismatch with Rust FaTgProxyStats");

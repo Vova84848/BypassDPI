@@ -804,8 +804,9 @@ static void test_p1_regressions(void) {
     tcp_addr.TCPChecksum = 0;
 
     /* Passing INVALID_HANDLE_VALUE exercises fake build + Send without touching network */
-    send_fake_clienthello(INVALID_HANDLE_VALUE, &tcp_addr, tcp_pkt, 40, tcp,
-                          8, (fooling_flags_t)(FOOL_BADSUM | FOOL_BADSEQ), 0, 64, 1);
+    send_fake_clienthello_ex(INVALID_HANDLE_VALUE, &tcp_addr, tcp_pkt, 40, tcp, 0,
+                             &g_strategy, NULL, 0, 8,
+                             (fooling_flags_t)(FOOL_BADSUM | FOOL_BADSEQ), 0, 64, 1);
     TEST_ASSERT(tcp_addr.IPChecksum == 0);
     TEST_ASSERT(tcp_addr.TCPChecksum == 0);
 
@@ -977,6 +978,267 @@ static void test_telegram_ws_proxy_and_hostlist(void) {
 #endif
 }
 
+static void test_zapret2_techniques_and_circular(void) {
+    /* 1. Dynamic TLS fake ClientHello: rnd + dupsid + custom fake_host ("ya.ru") */
+    strategy_t st = strategy_preset_hostfakesplit();
+    _snprintf_s(st.fake_host, sizeof(st.fake_host), _TRUNCATE, "ya.ru");
+    st.tls_mod = (uint8_t)(TLS_MOD_RND | TLS_MOD_DUPSID | TLS_MOD_RNDSNI);
+
+    uint8_t real_ch[128];
+    memset(real_ch, 0, sizeof(real_ch));
+    real_ch[0] = 0x16; real_ch[5] = 0x01; real_ch[43] = 32;
+    for (int i = 0; i < 32; i++) real_ch[44 + i] = (uint8_t)(0xA0 + i);
+
+    uint8_t fake_ch1[768], fake_ch2[768];
+    UINT len1 = build_dynamic_fake_clienthello(&st, real_ch, sizeof(real_ch), fake_ch1, sizeof(fake_ch1));
+    UINT len2 = build_dynamic_fake_clienthello(&st, real_ch, sizeof(real_ch), fake_ch2, sizeof(fake_ch2));
+    TEST_ASSERT(len1 > 150 && len1 == len2);
+    /* TLS_MOD_RND must produce different 32B ClientRandom */
+    TEST_ASSERT(memcmp(fake_ch1 + 11, fake_ch2 + 11, 32) != 0);
+    /* TLS_MOD_DUPSID must copy SessionID from real ClientHello */
+    TEST_ASSERT(memcmp(fake_ch1 + 44, real_ch + 44, 32) == 0);
+    /* Custom fake_host must produce a structurally valid TLS ClientHello with SNI == "ya.ru" */
+    UINT sni_off = 0, sni_len = 0;
+    TEST_ASSERT(c_find_sni(fake_ch1, len1, &sni_off, &sni_len) == 1);
+    TEST_ASSERT(sni_len == 5 && memcmp(fake_ch1 + sni_off, "ya.ru", 5) == 0);
+
+    /* 2. FOOL_BADTS: decreases TCP Timestamp option TSval by 600000 */
+    uint8_t pkt_ts[64];
+    memset(pkt_ts, 0, sizeof(pkt_ts));
+    WINDIVERT_IPHDR *ip = (WINDIVERT_IPHDR *)pkt_ts;
+    ip->Version = 4; ip->HdrLength = 5; ip->Length = htons(52); ip->TTL = 64; ip->Protocol = IPPROTO_TCP;
+    WINDIVERT_TCPHDR *tcp = (WINDIVERT_TCPHDR *)(pkt_ts + 20);
+    tcp->HdrLength = 8; /* 32 bytes = 20B base + 12B options (NOP, NOP, TS[10]) */
+    pkt_ts[40] = 1; pkt_ts[41] = 1; /* NOP, NOP */
+    pkt_ts[42] = 8; pkt_ts[43] = 10; /* Kind=8 (TS), Len=10 */
+    uint32_t orig_ts = 1000000u;
+    pkt_ts[44] = (uint8_t)(orig_ts >> 24);
+    pkt_ts[45] = (uint8_t)(orig_ts >> 16);
+    pkt_ts[46] = (uint8_t)(orig_ts >> 8);
+    pkt_ts[47] = (uint8_t)(orig_ts & 0xFFu);
+
+    TEST_ASSERT(apply_badts_to_tcp_options(tcp, 52, pkt_ts) == 1);
+    uint32_t new_ts = ((uint32_t)pkt_ts[44] << 24) | ((uint32_t)pkt_ts[45] << 16) |
+                      ((uint32_t)pkt_ts[46] << 8)  | (uint32_t)pkt_ts[47];
+    TEST_ASSERT(new_ts == orig_ts - 600000u);
+
+    /* 3. WireGuard Handshake detector */
+    uint8_t wg_init[148];
+    memset(wg_init, 0, sizeof(wg_init));
+    wg_init[0] = 1;
+    TEST_ASSERT(is_wireguard_handshake(wg_init, 148) == 1);
+    wg_init[1] = 5;
+    TEST_ASSERT(is_wireguard_handshake(wg_init, 148) == 0);
+
+    /* 4. Circular Auto-Failover rotates per-domain strategy after 2 retransmits / RSTs */
+    engine_circular_reset();
+    TEST_ASSERT(engine_circular_learned_count() == 0);
+    uint32_t dst_ip = ipv4_be("142.250.74.14");
+    int idx0 = circular_on_outbound_ch("youtube.com", dst_ip, 50001, 443, 1000);
+    TEST_ASSERT(idx0 == 0);
+    /* Retransmit 1 (same seq) -> fail_count=1, still idx 0 */
+    int idx1 = circular_on_outbound_ch("youtube.com", dst_ip, 50001, 443, 1000);
+    TEST_ASSERT(idx1 == 0);
+    /* Retransmit 2 (same seq) -> fail_count=2 -> rotates to idx 1! */
+    int idx2 = circular_on_outbound_ch("youtube.com", dst_ip, 50001, 443, 1000);
+    TEST_ASSERT(idx2 == 1);
+    TEST_ASSERT(engine_circular_learned_count() == 1);
+    /* Other domain unaffected (still idx 0) */
+    TEST_ASSERT(circular_on_outbound_ch("discord.com", ipv4_be("162.159.135.42"), 50002, 443, 2000) == 0);
+    engine_circular_reset();
+}
+
+static void test_lua54_sandbox_and_hooks(void) {
+    char err[256] = {0};
+
+    /* 1. Sandbox must block os/io/loadfile/dofile */
+    const char *sandbox_test =
+        "assert(os == nil, 'os must be stripped')\n"
+        "assert(io == nil, 'io must be stripped')\n"
+        "assert(package == nil, 'package must be stripped')\n"
+        "assert(dofile == nil, 'dofile must be stripped')\n"
+        "function on_tls(ctx)\n"
+        "  if dpi.match_domain(ctx.host, 'youtube.com') then\n"
+        "    return dpi.run('hostfakesplit', { fake_host='ya.ru', fooling='badseq,badts', seqovl=20, wssize=2 })\n"
+        "  end\n"
+        "  if dpi.match_domain(ctx.host, 'blocked.test') then\n"
+        "    return dpi.drop()\n"
+        "  end\n"
+        "  return dpi.pass()\n"
+        "end\n"
+        "function on_udp(ctx)\n"
+        "  if ctx.is_wg then\n"
+        "    return dpi.udp_fake({ repeats=3, ttl=4, pad=10 })\n"
+        "  end\n"
+        "  return dpi.pass()\n"
+        "end\n";
+
+    TEST_ASSERT(engine_lua_load_string(sandbox_test, "unit_test.lua", err, sizeof(err)) == 1);
+    TEST_ASSERT(engine_lua_is_active() == 1);
+
+    strategy_t base = strategy_preset_fake_multidisorder();
+    strategy_t out;
+    lua_action_t act = lua_engine_on_tls("r1---sn.youtube.com", "142.250.74.14", 54321, 443, 512, 0, &base, &out);
+    TEST_ASSERT(act == LUA_ACT_STRATEGY);
+    TEST_ASSERT(out.method == DESYNC_HOSTFAKESPLIT);
+    TEST_ASSERT(out.fooling == (FOOL_BADSEQ | FOOL_BADTS));
+    TEST_ASSERT(out.seqovl == 20);
+    TEST_ASSERT(out.wssize == 2);
+    TEST_ASSERT(strcmp(out.fake_host, "ya.ru") == 0);
+
+    act = lua_engine_on_tls("blocked.test", "1.2.3.4", 54321, 443, 512, 0, &base, &out);
+    TEST_ASSERT(act == LUA_ACT_DROP);
+
+    act = lua_engine_on_tls("example.org", "93.184.216.34", 54321, 443, 512, 0, &base, &out);
+    TEST_ASSERT(act == LUA_ACT_PASS);
+
+    uint8_t reps = 0, ttl = 0, pad = 0;
+    lua_action_t uact = lua_engine_on_udp("1.2.3.4", 51820, 51820, 148, 0, 0, 1, &reps, &ttl, &pad);
+    TEST_ASSERT(uact == LUA_ACT_UDP_FAKE);
+    TEST_ASSERT(reps == 3 && ttl == 4 && pad == 10);
+
+    /* 2. Infinite loop protection (50k instruction hook must abort cleanly, never hang!) */
+    const char *inf_loop = "while true do end\n";
+    TEST_ASSERT(engine_lua_load_string(inf_loop, "inf.lua", err, sizeof(err)) == 0);
+    TEST_ASSERT(strstr(err, "limit") != NULL);
+
+    engine_lua_unload();
+    TEST_ASSERT(engine_lua_is_active() == 0);
+}
+
+typedef struct {
+    int id;
+    volatile LONG *errors;
+} chaos_thread_arg_t;
+
+static DWORD WINAPI lua_chaos_thread_proc(LPVOID p) {
+    chaos_thread_arg_t *arg = (chaos_thread_arg_t *)p;
+    strategy_t base = strategy_preset_hostfakesplit();
+    strategy_t out;
+    char err[128];
+    const char *s1 = "function on_tls_client_hello(ctx) return dpi.run('hostfakesplit', { fake_host='ya.ru', seqovl=16 }) end";
+    const char *s2 = "function on_udp_packet(ctx) return dpi.udp_fake({ repeats=2, ttl=5, pad=8 }) end";
+    for (int i = 0; i < 120; i++) {
+        if ((i + arg->id) % 5 == 0) {
+            engine_lua_load_string((i & 1) ? s1 : s2, "chaos.lua", err, sizeof(err));
+        } else if ((i + arg->id) % 11 == 0) {
+            engine_lua_unload();
+        } else if ((i & 1) == 0) {
+            lua_engine_on_tls("youtube.com", "142.250.74.14", 50000, 443, 512, 0, &base, &out);
+        } else {
+            uint8_t r = 0, t = 0, pad = 0;
+            lua_engine_on_udp("1.1.1.1", 51820, 51820, 148, 0, 0, 1, &r, &t, &pad);
+        }
+        /* Concurrently hammer Circular failover */
+        circular_on_outbound_ch("youtube.com", 0x01020304u, (uint16_t)(40000 + arg->id), htons(443), (uint32_t)(1000 + (i / 3)));
+        if (i % 7 == 0) {
+            circular_on_inbound_rst(0x01020304u, htons(443), (uint16_t)(40000 + arg->id));
+        }
+        if (i % 40 == 0) {
+            engine_circular_reset();
+        }
+    }
+    return 0;
+}
+
+static void test_chaos_fuzz_and_security(void) {
+    /* 1. Verify g_real_google_clienthello is exact 517B and dynamic SNI patch preserves GREASE 0x2a2a at 114..115 */
+    TEST_ASSERT(sizeof(g_real_google_clienthello) == 517u);
+    TEST_ASSERT(g_real_google_clienthello[112] == 0x01 && g_real_google_clienthello[113] == 0x93);
+    TEST_ASSERT(g_real_google_clienthello[114] == 0x2a && g_real_google_clienthello[115] == 0x2a);
+
+    strategy_t st = strategy_preset_hostfakesplit();
+    _snprintf_s(st.fake_host, sizeof(st.fake_host), _TRUNCATE, "ya.ru");
+    uint8_t fake_buf[768];
+    UINT flen = build_dynamic_fake_clienthello(&st, NULL, 0, fake_buf, sizeof(fake_buf));
+    TEST_ASSERT(flen == 517u - 8u); /* "dl.google.com" (13) -> "ya.ru" (5), delta = -8 */
+    /* GREASE extension type at 114..115 MUST stay intact (0x2a2a) */
+    TEST_ASSERT(fake_buf[114] == 0x2a && fake_buf[115] == 0x2a);
+    /* Extensions length at 112..113 MUST match flen - 114 */
+    uint16_t patched_ext_len = (uint16_t)(((uint16_t)fake_buf[112] << 8) | fake_buf[113]);
+    TEST_ASSERT(patched_ext_len == (uint16_t)(flen - 114u));
+
+    /* 2. Hostlist CR-only & IP-range space/semicolon single-line parsing MUST NOT drop entries */
+    engine_set_hostlist("a.example.org\rb.example.org\rc.example.org");
+    TEST_ASSERT(hostlist_contains("a.example.org") == 1);
+    TEST_ASSERT(hostlist_contains("b.example.org") == 1);
+    TEST_ASSERT(hostlist_contains("c.example.org") == 1);
+    engine_set_hostlist("");
+
+    engine_set_ip_ranges("10.1.0.0/16; 10.2.0.0/16 10.3.0.0/16\t10.4.0.0/16");
+    TEST_ASSERT(ip_range_contains(ipv4_be("10.1.5.5")) == 1);
+    TEST_ASSERT(ip_range_contains(ipv4_be("10.2.5.5")) == 1);
+    TEST_ASSERT(ip_range_contains(ipv4_be("10.3.5.5")) == 1);
+    TEST_ASSERT(ip_range_contains(ipv4_be("10.4.5.5")) == 1);
+    engine_set_ip_ranges("");
+
+    /* 3. Adversarial Lua 5.4 sandbox attacks: MUST NEVER crash, escape, OOM, or hang! */
+    char err[256] = {0};
+
+    /* 3a. Binary bytecode rejected (text-only mode "t") */
+    const char bad_bc[] = "\x1bLua54_malicious_bytecode";
+    TEST_ASSERT(engine_lua_load_string(bad_bc, "bc.lua", err, sizeof(err)) == 0);
+
+    /* 3b. Dangerous globals stripped (load, collectgarbage, string.dump) */
+    const char *stripped_check =
+        "assert(load == nil, 'load must be nil')\n"
+        "assert(collectgarbage == nil, 'collectgarbage must be nil')\n"
+        "assert(string.dump == nil, 'string.dump must be nil')\n";
+    TEST_ASSERT(engine_lua_load_string(stripped_check, "sec.lua", err, sizeof(err)) == 1);
+
+    /* 3c. Global __index bomb MUST NOT abort() process on load or dispatch */
+    const char *meta_g_bomb =
+        "setmetatable(_G, { __index = function() error('crash attempt') end })\n";
+    TEST_ASSERT(engine_lua_load_string(meta_g_bomb, "meta_g.lua", err, sizeof(err)) == 1);
+
+    /* 3d. Returned table __index infinite-loop bomb MUST NOT trigger Lua panic outside pcall */
+    const char *meta_ret_bomb =
+        "function on_tls_client_hello(ctx)\n"
+        "  return setmetatable({}, { __index = function() while true do end end })\n"
+        "end\n";
+    TEST_ASSERT(engine_lua_load_string(meta_ret_bomb, "meta_ret.lua", err, sizeof(err)) == 1);
+    strategy_t out_s;
+    lua_action_t act = lua_engine_on_tls("youtube.com", "1.1.1.1", 1234, 443, 300, 0, &st, &out_s);
+    TEST_ASSERT(act == LUA_ACT_FALLTHROUGH);
+
+    /* 3e. OOM attack (100 MB string.rep) caught cleanly by 4 MB custom allocator */
+    const char *oom_bomb = "local x = string.rep('A', 100 * 1024 * 1024)\n";
+    TEST_ASSERT(engine_lua_load_string(oom_bomb, "oom.lua", err, sizeof(err)) == 0);
+
+    /* 3f. ReDoS pattern attack caught by quantifier limit */
+    const char *redos_bomb = "string.find('aaaaaaaaaaaaaaaaaaaaaab', 'a*a*a*a*c')\n";
+    TEST_ASSERT(engine_lua_load_string(redos_bomb, "redos.lua", err, sizeof(err)) == 0);
+
+    /* 3g. Invalid fake_host injection from Lua ignored safely */
+    const char *inj_lua =
+        "function on_tls_client_hello(ctx)\n"
+        "  return dpi.run('hostfakesplit', { fake_host='ya.ru --all-domains', ttl=0 })\n"
+        "end\n";
+    TEST_ASSERT(engine_lua_load_string(inj_lua, "inj.lua", err, sizeof(err)) == 1);
+    st.fake_host[0] = '\0';
+    act = lua_engine_on_tls("youtube.com", "1.1.1.1", 1234, 443, 300, 0, &st, &out_s);
+    TEST_ASSERT(act == LUA_ACT_STRATEGY);
+    TEST_ASSERT(out_s.fake_host[0] == '\0');
+    TEST_ASSERT(out_s.fake_ttl == 0);
+
+    /* 4. Multi-threaded Lua + Circular concurrency chaos (4 threads x 120 ops) */
+    volatile LONG chaos_errs = 0;
+    HANDLE threads[4];
+    chaos_thread_arg_t args[4];
+    for (int i = 0; i < 4; i++) {
+        args[i].id = i;
+        args[i].errors = &chaos_errs;
+        threads[i] = CreateThread(NULL, 0, lua_chaos_thread_proc, &args[i], 0, NULL);
+        TEST_ASSERT(threads[i] != NULL);
+    }
+    WaitForMultipleObjects(4, threads, TRUE, 15000);
+    for (int i = 0; i < 4; i++) CloseHandle(threads[i]);
+    TEST_ASSERT(chaos_errs == 0);
+
+    engine_lua_unload();
+    engine_circular_reset();
+}
+
 int main(void) {
     RUN_TEST(test_sni_extraction);
     RUN_TEST(test_hostlist);
@@ -990,6 +1252,9 @@ int main(void) {
     RUN_TEST(test_discord_voice_udp_and_vpn_bypass);
     RUN_TEST(test_p1_regressions);
     RUN_TEST(test_telegram_ws_proxy_and_hostlist);
+    RUN_TEST(test_zapret2_techniques_and_circular);
+    RUN_TEST(test_lua54_sandbox_and_hooks);
+    RUN_TEST(test_chaos_fuzz_and_security);
     printf("All %d core unit tests passed.\n", g_tests_passed);
     return 0;
 }

@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicI8, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::{oneshot, Semaphore};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::header::{HeaderValue, ORIGIN, USER_AGENT};
@@ -30,10 +30,11 @@ type Aes256Ctr = ctr::Ctr128BE<aes::Aes256>;
 type WsConn = WebSocketStream<tokio_native_tls::TlsStream<TcpStream>>;
 
 const WS_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-const WS_CONNECT_TIMEOUT: Duration = Duration::from_millis(3500);
-const POOL_MAX_PER_KEY: usize = 2;
-const POOL_MAX_AGE: Duration = Duration::from_secs(12);
+const WS_CONNECT_TIMEOUT: Duration = Duration::from_millis(2200);
+const POOL_MAX_PER_KEY: usize = 4;
+const POOL_MAX_AGE: Duration = Duration::from_secs(25);
 const REDIRECT_CACHE_TTL: Duration = Duration::from_secs(600);
+const BEST_EP_TTL: Duration = Duration::from_secs(600);
 const MAX_CONCURRENT_CONNS: usize = 256;
 
 // ---------------------------------------------------------------------------
@@ -162,6 +163,7 @@ struct PooledWs {
 struct SharedState {
     cfg: ProxyConfig,
     redirects: Mutex<HashMap<(i8, bool), (String, Instant)>>,
+    best_endpoints: Mutex<HashMap<(i8, bool), (String, SocketAddr, i32, Instant)>>,
     pool: Mutex<HashMap<(i8, bool), VecDeque<PooledWs>>>,
     refilling: Mutex<HashMap<(i8, bool), bool>>,
 }
@@ -171,8 +173,32 @@ impl SharedState {
         Self {
             cfg,
             redirects: Mutex::new(HashMap::new()),
+            best_endpoints: Mutex::new(HashMap::new()),
             pool: Mutex::new(HashMap::new()),
             refilling: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn get_best_endpoint(&self, dc: i8, is_media: bool) -> Option<(String, SocketAddr, i32)> {
+        let mut map = self.best_endpoints.lock().ok()?;
+        if let Some((url, sa, tier, ts)) = map.get(&(dc, is_media)) {
+            if ts.elapsed() < BEST_EP_TTL {
+                return Some((url.clone(), *sa, *tier));
+            }
+            map.remove(&(dc, is_media));
+        }
+        None
+    }
+
+    fn set_best_endpoint(&self, dc: i8, is_media: bool, url: String, sa: SocketAddr, tier: i32) {
+        if let Ok(mut map) = self.best_endpoints.lock() {
+            map.insert((dc, is_media), (url, sa, tier, Instant::now()));
+        }
+    }
+
+    fn clear_best_endpoint(&self, dc: i8, is_media: bool) {
+        if let Ok(mut map) = self.best_endpoints.lock() {
+            map.remove(&(dc, is_media));
         }
     }
 
@@ -223,7 +249,20 @@ impl SharedState {
             .pool
             .lock()
             .ok()
-            .and_then(|m| m.get(&(dc, is_media)).map(|q| q.len()))
+            .map(|mut m| {
+                if let Some(q) = m.get_mut(&(dc, is_media)) {
+                    while let Some(front) = q.front() {
+                        if front.created.elapsed() >= POOL_MAX_AGE {
+                            q.pop_front();
+                        } else {
+                            break;
+                        }
+                    }
+                    q.len()
+                } else {
+                    0
+                }
+            })
             .unwrap_or(0);
         if current_len >= 1 {
             return false;
@@ -343,9 +382,17 @@ pub fn telegram_ip_to_dc(ip: IpAddr) -> Option<(i8, bool)> {
     }
 }
 
+struct Obfuscated2Init {
+    dc: i8,
+    is_media: bool,
+    proto: u32,
+    cipher_after_init: Aes256Ctr,
+}
+
 /// Decodes a 64-byte MTProto obfuscated2 client init header using AES-256-CTR.
-/// Returns `Some((dc_id_1_to_5, is_media))` when valid obfuscated2 is recognized.
-pub fn extract_dc_from_obfuscated2(init: &[u8; 64]) -> Option<(i8, bool)> {
+/// Returns `Obfuscated2Init` containing exact DC, media flag, protocol tag, and
+/// the AES-256-CTR cipher positioned at byte 64 for `MtprotoMsgSplitter`.
+fn decode_obfuscated2_init(init: &[u8; 64]) -> Option<Obfuscated2Init> {
     let key: [u8; 32] = init[8..40].try_into().ok()?;
     let iv: [u8; 16] = init[40..56].try_into().ok()?;
 
@@ -359,19 +406,151 @@ pub fn extract_dc_from_obfuscated2(init: &[u8; 64]) -> Option<(i8, bool)> {
     }
 
     let raw_dc = i16::from_le_bytes([decrypted[60], decrypted[61]]);
-    if raw_dc == 0 {
-        return Some((0, false));
+    let (dc, is_media) = if raw_dc == 0 {
+        (0, false)
+    } else {
+        let media = raw_dc < 0;
+        let mut abs_dc = raw_dc.unsigned_abs();
+        if abs_dc > 10000 {
+            abs_dc %= 10000;
+        }
+        if (1..=5).contains(&abs_dc) {
+            (abs_dc as i8, media)
+        } else {
+            (0, media)
+        }
+    };
+
+    Some(Obfuscated2Init {
+        dc,
+        is_media,
+        proto,
+        cipher_after_init: cipher,
+    })
+}
+
+/// Public helper returning `(dc_id_1_to_5, is_media)` when valid obfuscated2 is recognized.
+pub fn extract_dc_from_obfuscated2(init: &[u8; 64]) -> Option<(i8, bool)> {
+    decode_obfuscated2_init(init).map(|i| (i.dc, i.is_media))
+}
+
+/// Splits/reassembles a raw encrypted MTProto TCP byte stream into exact 1-packet-per-frame
+/// chunks for Telegram's `/apiws` WebSocket gateway.
+/// Without this, pipelined small requests (e.g. dozens of custom emoji `getFile` calls) get
+/// coalesced into one TCP read and rejected/dropped by `kws*.web.telegram.org/apiws`.
+struct MtprotoMsgSplitter {
+    proto: u32,
+    cipher: Aes256Ctr,
+    enc_buf: Vec<u8>,
+    plain_buf: Vec<u8>,
+    passthrough: bool,
+}
+
+impl MtprotoMsgSplitter {
+    fn new(proto: u32, cipher_after_init: Aes256Ctr) -> Self {
+        Self {
+            proto,
+            cipher: cipher_after_init,
+            enc_buf: Vec::with_capacity(8192),
+            plain_buf: Vec::with_capacity(8192),
+            passthrough: false,
+        }
     }
 
-    let is_media = raw_dc < 0;
-    let mut abs_dc = raw_dc.unsigned_abs();
-    if abs_dc > 10000 {
-        abs_dc %= 10000;
-    }
-    if (1..=5).contains(&abs_dc) {
-        Some((abs_dc as i8, is_media))
-    } else {
-        Some((0, is_media))
+    fn push(&mut self, encrypted_chunk: &[u8]) -> Vec<Vec<u8>> {
+        if encrypted_chunk.is_empty() {
+            return Vec::new();
+        }
+        if self.passthrough {
+            return vec![encrypted_chunk.to_vec()];
+        }
+
+        let old_len = self.plain_buf.len();
+        self.enc_buf.extend_from_slice(encrypted_chunk);
+        self.plain_buf.extend_from_slice(encrypted_chunk);
+        self.cipher.apply_keystream(&mut self.plain_buf[old_len..]);
+
+        const MAX_MTPROTO_FRAME: usize = 4 * 1024 * 1024;
+        let mut frames = Vec::new();
+
+        loop {
+            let total_opt: Option<Result<usize, ()>> = if self.proto == 0xefef_efef {
+                // Abridged framing: 1B length/4 (<0x7F), or 0x7F + 3B LE length/4
+                if self.plain_buf.is_empty() {
+                    None
+                } else {
+                    let b0 = self.plain_buf[0] & 0x7f;
+                    if b0 < 0x7f {
+                        let body = (b0 as usize) * 4;
+                        if body == 0 {
+                            Some(Err(()))
+                        } else {
+                            Some(Ok(1 + body))
+                        }
+                    } else if self.plain_buf.len() < 4 {
+                        None
+                    } else {
+                        let words = u32::from_le_bytes([
+                            self.plain_buf[1],
+                            self.plain_buf[2],
+                            self.plain_buf[3],
+                            0,
+                        ]) as usize;
+                        let body = words.saturating_mul(4);
+                        if body == 0 || body > MAX_MTPROTO_FRAME {
+                            Some(Err(()))
+                        } else {
+                            Some(Ok(4 + body))
+                        }
+                    }
+                }
+            } else {
+                // Intermediate (0xEEEEEEEE) and Padded Intermediate (0xDDDDDDDD): 4B LE length
+                if self.plain_buf.len() < 4 {
+                    None
+                } else {
+                    let raw = u32::from_le_bytes([
+                        self.plain_buf[0],
+                        self.plain_buf[1],
+                        self.plain_buf[2],
+                        self.plain_buf[3],
+                    ]);
+                    let body = (raw & 0x7fff_ffff) as usize;
+                    if body == 0 || body > MAX_MTPROTO_FRAME {
+                        Some(Err(()))
+                    } else {
+                        Some(Ok(4 + body))
+                    }
+                }
+            };
+
+            match total_opt {
+                None => break,
+                Some(Err(())) => {
+                    self.passthrough = true;
+                    self.plain_buf = Vec::new();
+                    frames.push(std::mem::take(&mut self.enc_buf));
+                    break;
+                }
+                Some(Ok(total)) => {
+                    if self.enc_buf.len() < total {
+                        break;
+                    }
+                    let frame: Vec<u8> = self.enc_buf.drain(..total).collect();
+                    self.plain_buf.drain(..total);
+                    frames.push(frame);
+                }
+            }
+        }
+
+        if self.enc_buf.is_empty() && self.enc_buf.capacity() > 64 * 1024 {
+            self.enc_buf.shrink_to(16 * 1024);
+        }
+        if self.plain_buf.is_empty() && self.plain_buf.capacity() > 64 * 1024 {
+            self.plain_buf.shrink_to(16 * 1024);
+        }
+
+        frames
     }
 }
 
@@ -417,22 +596,39 @@ fn build_ws_urls(dc: i8, is_media: bool, custom_domain: &str, cached_redirect: O
         }
     }
 
-    let primary = if is_media {
+    /* Live-verified: kws1-1, kws2-1, kws4-1 work for media DCs, while kws3-1 & kws5-1 time out
+     * (so DC3 & DC5 always prefer kws3 / kws5 / zws5 / flora first even for media). */
+    let use_media_suffix_first = is_media && matches!(dc_num, 1 | 2 | 4);
+    let primary = if use_media_suffix_first {
         format!("wss://kws{}-1.web.telegram.org/apiws", dc_num)
     } else {
         format!("wss://kws{}.web.telegram.org/apiws", dc_num)
     };
-    let secondary = if is_media {
+    let secondary = if use_media_suffix_first {
         format!("wss://kws{}.web.telegram.org/apiws", dc_num)
     } else {
         format!("wss://kws{}-1.web.telegram.org/apiws", dc_num)
+    };
+    let zws_alt = format!("wss://zws{}.web.telegram.org/apiws", dc_num);
+    let named_alt = match dc_num {
+        1 => "wss://pluto.web.telegram.org/apiws",
+        2 => "wss://venus.web.telegram.org/apiws",
+        3 => "wss://aurora.web.telegram.org/apiws",
+        4 => "wss://vesta.web.telegram.org/apiws",
+        _ => "wss://flora.web.telegram.org/apiws",
+    }
+    .to_string();
+
+    let order: [(String, i32); 4] = if matches!(dc_num, 3 | 5) {
+        [(primary, 0), (zws_alt, 1), (named_alt, 1), (secondary, 1)]
+    } else {
+        [(primary, 0), (secondary, 1), (zws_alt, 1), (named_alt, 1)]
     };
 
-    if !urls.iter().any(|(u, _)| u == &primary) {
-        urls.push((primary, 0));
-    }
-    if !urls.iter().any(|(u, _)| u == &secondary) {
-        urls.push((secondary, 1));
+    for (cand, tier) in order {
+        if !urls.iter().any(|(u, _)| u == &cand) {
+            urls.push((cand, tier));
+        }
     }
 
     urls
@@ -440,34 +636,58 @@ fn build_ws_urls(dc: i8, is_media: bool, custom_domain: &str, cached_redirect: O
 
 fn normalize_redirect_url(location: &str) -> Option<String> {
     let loc = location.trim();
-    if loc.starts_with("wss://") || loc.starts_with("ws://") {
+    if loc.starts_with("wss://") {
         Some(loc.to_string())
     } else if let Some(rest) = loc.strip_prefix("https://") {
         Some(format!("wss://{}", rest))
-    } else if let Some(rest) = loc.strip_prefix("http://") {
-        Some(format!("ws://{}", rest))
     } else {
         None
     }
 }
 
-fn pinned_ws_ipv4s_for_dc(dc: i8) -> &'static [Ipv4Addr] {
-    /* DC2 & DC4: 149.154.167.220 is Telegram's unblocked WebSocket edge (same as Flowseal/tg-ws-proxy) */
+fn is_official_tg_ws_url(url: &str) -> bool {
+    if let Some((host, _)) = extract_host_port_from_ws_url(url) {
+        let lower = host.to_ascii_lowercase();
+        lower == "web.telegram.org" || lower.ends_with(".web.telegram.org")
+    } else {
+        false
+    }
+}
+
+fn pinned_ws_ipv4s_for_host(dc: i8, host: &str) -> &'static [Ipv4Addr] {
+    /* Live-verified unblocked Telegram WebSocket edge IPv4s:
+     * - DC1 kws1: 149.154.175.210 (while kws1-1 & pluto work on 149.154.175.209)
+     * - DC2 & DC4 (kws/zws/venus/vesta + media -1): 149.154.167.220
+     * - DC3 (kws3/aurora): 149.154.175.209
+     * - DC5 (kws5/flora): 149.154.170.96 & 149.154.170.100 */
+    const DC1_KWS: [Ipv4Addr; 3] = [
+        Ipv4Addr::new(149, 154, 175, 210),
+        Ipv4Addr::new(149, 154, 175, 209),
+        Ipv4Addr::new(149, 154, 174, 100),
+    ];
+    const DC1_ALT_OR_DC3: [Ipv4Addr; 3] = [
+        Ipv4Addr::new(149, 154, 175, 209),
+        Ipv4Addr::new(149, 154, 175, 210),
+        Ipv4Addr::new(149, 154, 174, 100),
+    ];
     const DC2_4: [Ipv4Addr; 2] = [
         Ipv4Addr::new(149, 154, 167, 220),
         Ipv4Addr::new(149, 154, 167, 99),
-    ];
-    const DC1_3: [Ipv4Addr; 2] = [
-        Ipv4Addr::new(149, 154, 175, 209),
-        Ipv4Addr::new(149, 154, 174, 100),
     ];
     const DC5: [Ipv4Addr; 2] = [
         Ipv4Addr::new(149, 154, 170, 96),
         Ipv4Addr::new(149, 154, 170, 100),
     ];
     match dc {
+        1 => {
+            if host.starts_with("kws1.") {
+                &DC1_KWS
+            } else {
+                &DC1_ALT_OR_DC3
+            }
+        }
         2 | 4 => &DC2_4,
-        1 | 3 => &DC1_3,
+        3 => &DC1_ALT_OR_DC3,
         5 => &DC5,
         _ => &DC2_4,
     }
@@ -477,7 +697,7 @@ fn extract_host_port_from_ws_url(url: &str) -> Option<(String, u16)> {
     let rest = url
         .strip_prefix("wss://")
         .or_else(|| url.strip_prefix("ws://"))?;
-    let authority = rest.split('/').next()?;
+    let authority = rest.split(&['/', '?', '#'][..]).next()?;
     let (host, port) = if let Some((h, p)) = authority.rsplit_once(':') {
         if let Ok(pn) = p.parse::<u16>() {
             (h, pn)
@@ -543,34 +763,45 @@ async fn connect_single_ws(
     url: &str,
     dc: i8,
     is_official_tg: bool,
-    timeout: Duration,
-) -> Result<WsConn, Result<String, ()>> {
+    deadline: Instant,
+) -> Result<(WsConn, SocketAddr), Result<String, ()>> {
     let (host, port) = extract_host_port_from_ws_url(url).ok_or(Err(()))?;
+    if Instant::now() >= deadline {
+        return Err(Err(()));
+    }
 
     let mut addrs: Vec<SocketAddr> = Vec::new();
     if is_official_tg && port == 443 {
-        for &ip in pinned_ws_ipv4s_for_dc(dc) {
+        for &ip in pinned_ws_ipv4s_for_host(dc, &host) {
             addrs.push(SocketAddr::new(IpAddr::V4(ip), 443));
         }
     }
 
     /* Also resolve IPv4 via DNS (skip broken IPv6 AAAA records that stall Russian ISPs) */
-    if let Ok(Ok(iter)) = tokio::time::timeout(
-        Duration::from_millis(1500),
-        tokio::net::lookup_host((host.as_str(), port)),
-    )
-    .await
-    {
-        for sa in iter {
-            if sa.is_ipv4() && !addrs.contains(&sa) {
-                addrs.push(sa);
+    let dns_budget = deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(900));
+    if !dns_budget.is_zero() {
+        if let Ok(Ok(iter)) = tokio::time::timeout(
+            dns_budget,
+            tokio::net::lookup_host((host.as_str(), port)),
+        )
+        .await
+        {
+            for sa in iter {
+                if sa.is_ipv4() && !addrs.contains(&sa) {
+                    addrs.push(sa);
+                }
             }
         }
     }
 
     for sa in addrs {
-        match connect_ws_over_ipv4(url, &host, sa, timeout).await {
-            Ok(ws) => return Ok(ws),
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem < Duration::from_millis(120) {
+            break;
+        }
+        let step_timeout = rem.min(Duration::from_millis(2200));
+        match connect_ws_over_ipv4(url, &host, sa, step_timeout).await {
+            Ok(ws) => return Ok((ws, sa)),
             Err(Ok(redir)) => return Err(Ok(redir)),
             Err(Err(())) => continue,
         }
@@ -584,17 +815,43 @@ async fn open_ws_for_dc(
     is_media: bool,
     timeout: Duration,
 ) -> Option<(WsConn, i32)> {
+    let deadline = Instant::now() + timeout;
+
+    /* Fast path: try the last winning (url, ip) for this DC/media immediately */
+    if let Some((best_url, best_sa, best_tier)) = state.get_best_endpoint(dc, is_media) {
+        if let Some((host, _)) = extract_host_port_from_ws_url(&best_url) {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if !rem.is_zero() {
+                let fast_t = rem.min(Duration::from_millis(2200));
+                if let Ok(ws) = connect_ws_over_ipv4(&best_url, &host, best_sa, fast_t).await {
+                    return Some((ws, best_tier));
+                }
+            }
+        }
+        state.clear_best_endpoint(dc, is_media);
+    }
+
     let cached = state.get_cached_redirect(dc, is_media);
     let candidates = build_ws_urls(dc, is_media, &state.cfg.custom_domain, cached);
 
     for (url, tier) in candidates {
-        let is_official = url.contains(".web.telegram.org");
-        match connect_single_ws(&url, dc, is_official, timeout).await {
-            Ok(ws) => return Some((ws, tier)),
+        if Instant::now() >= deadline {
+            break;
+        }
+        let is_official = is_official_tg_ws_url(&url);
+        match connect_single_ws(&url, dc, is_official, deadline).await {
+            Ok((ws, sa)) => {
+                state.set_best_endpoint(dc, is_media, url, sa, tier);
+                return Some((ws, tier));
+            }
             Err(Ok(redirect_url)) => {
-                let redir_official = redirect_url.contains(".web.telegram.org");
-                if let Ok(ws) = connect_single_ws(&redirect_url, dc, redir_official, timeout).await {
-                    state.set_cached_redirect(dc, is_media, redirect_url);
+                if Instant::now() >= deadline {
+                    break;
+                }
+                let redir_official = is_official_tg_ws_url(&redirect_url);
+                if let Ok((ws, sa)) = connect_single_ws(&redirect_url, dc, redir_official, deadline).await {
+                    state.set_cached_redirect(dc, is_media, redirect_url.clone());
+                    state.set_best_endpoint(dc, is_media, redirect_url, sa, 1);
                     return Some((ws, 1));
                 }
             }
@@ -625,7 +882,12 @@ enum TargetAddr {
     Domain(String, u16),
 }
 
-async fn read_socks5_request(stream: &mut TcpStream, cfg: &ProxyConfig) -> Result<TargetAddr, ()> {
+enum SocksRequest {
+    Connect(TargetAddr),
+    UdpAssociate,
+}
+
+async fn read_socks5_request(stream: &mut TcpStream, cfg: &ProxyConfig) -> Result<SocksRequest, ()> {
     let mut hdr = [0u8; 2];
     stream.read_exact(&mut hdr).await.map_err(|_| ())?;
     if hdr[0] != 0x05 {
@@ -678,20 +940,21 @@ async fn read_socks5_request(stream: &mut TcpStream, cfg: &ProxyConfig) -> Resul
 
     let mut req = [0u8; 4];
     stream.read_exact(&mut req).await.map_err(|_| ())?;
-    if req[0] != 0x05 || req[1] != 0x01 {
+    let cmd = req[1];
+    if req[0] != 0x05 || (cmd != 0x01 && cmd != 0x03) {
         let _ = stream
             .write_all(&[0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
             .await;
         return Err(());
     }
 
-    match req[3] {
+    let addr = match req[3] {
         0x01 => {
             let mut buf = [0u8; 6];
             stream.read_exact(&mut buf).await.map_err(|_| ())?;
             let ip = Ipv4Addr::new(buf[0], buf[1], buf[2], buf[3]);
             let port = u16::from_be_bytes([buf[4], buf[5]]);
-            Ok(TargetAddr::Socket(SocketAddr::new(IpAddr::V4(ip), port)))
+            TargetAddr::Socket(SocketAddr::new(IpAddr::V4(ip), port))
         }
         0x03 => {
             let mut len_b = [0u8; 1];
@@ -701,7 +964,7 @@ async fn read_socks5_request(stream: &mut TcpStream, cfg: &ProxyConfig) -> Resul
             stream.read_exact(&mut dbuf).await.map_err(|_| ())?;
             let domain = String::from_utf8_lossy(&dbuf[..dlen]).to_string();
             let port = u16::from_be_bytes([dbuf[dlen], dbuf[dlen + 1]]);
-            Ok(TargetAddr::Domain(domain, port))
+            TargetAddr::Domain(domain, port)
         }
         0x04 => {
             let mut buf = [0u8; 18];
@@ -709,13 +972,202 @@ async fn read_socks5_request(stream: &mut TcpStream, cfg: &ProxyConfig) -> Resul
             let octets: [u8; 16] = buf[..16].try_into().map_err(|_| ())?;
             let ip = Ipv6Addr::from(octets);
             let port = u16::from_be_bytes([buf[16], buf[17]]);
-            Ok(TargetAddr::Socket(SocketAddr::new(IpAddr::V6(ip), port)))
+            TargetAddr::Socket(SocketAddr::new(IpAddr::V6(ip), port))
         }
         _ => {
             let _ = stream
                 .write_all(&[0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
                 .await;
-            Err(())
+            return Err(());
+        }
+    };
+
+    if cmd == 0x03 {
+        Ok(SocksRequest::UdpAssociate)
+    } else {
+        Ok(SocksRequest::Connect(addr))
+    }
+}
+
+/// Parses an RFC 1928 SOCKS5 UDP datagram header. Returns `(target_addr, payload_offset)`.
+fn parse_socks5_udp_packet(pkt: &[u8]) -> Option<(TargetAddr, usize)> {
+    if pkt.len() < 10 || pkt[0] != 0x00 || pkt[1] != 0x00 || pkt[2] != 0x00 {
+        return None; // Fragmented UDP (FRAG != 0) is not supported by RFC 1928 relays
+    }
+    match pkt[3] {
+        0x01 => {
+            if pkt.len() < 10 {
+                return None;
+            }
+            let ip = Ipv4Addr::new(pkt[4], pkt[5], pkt[6], pkt[7]);
+            let port = u16::from_be_bytes([pkt[8], pkt[9]]);
+            Some((TargetAddr::Socket(SocketAddr::new(IpAddr::V4(ip), port)), 10))
+        }
+        0x03 => {
+            let dlen = pkt[4] as usize;
+            let off = 5 + dlen + 2;
+            if pkt.len() < off {
+                return None;
+            }
+            let domain = String::from_utf8_lossy(&pkt[5..5 + dlen]).to_string();
+            let port = u16::from_be_bytes([pkt[5 + dlen], pkt[6 + dlen]]);
+            Some((TargetAddr::Domain(domain, port), off))
+        }
+        0x04 => {
+            if pkt.len() < 22 {
+                return None;
+            }
+            let octets: [u8; 16] = pkt[4..20].try_into().ok()?;
+            let ip = Ipv6Addr::from(octets);
+            let port = u16::from_be_bytes([pkt[20], pkt[21]]);
+            Some((TargetAddr::Socket(SocketAddr::new(IpAddr::V6(ip), port)), 22))
+        }
+        _ => None,
+    }
+}
+
+/// Wraps a UDP payload from `src` in an RFC 1928 SOCKS5 UDP response header.
+fn build_socks5_udp_packet(src: SocketAddr, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(payload.len() + 22);
+    out.extend_from_slice(&[0x00, 0x00, 0x00]);
+    match src {
+        SocketAddr::V4(v4) => {
+            out.push(0x01);
+            out.extend_from_slice(&v4.ip().octets());
+            out.extend_from_slice(&v4.port().to_be_bytes());
+        }
+        SocketAddr::V6(v6) => {
+            out.push(0x04);
+            out.extend_from_slice(&v6.ip().octets());
+            out.extend_from_slice(&v6.port().to_be_bytes());
+        }
+    }
+    out.extend_from_slice(payload);
+    out
+}
+
+/// Handles RFC 1928 SOCKS5 `UDP ASSOCIATE` (CMD=0x03) used by Telegram voice/video calls (STUN + tgcalls).
+async fn handle_udp_associate(mut client_tcp: TcpStream, state: Arc<SharedState>) {
+    let client_ip = match client_tcp.peer_addr() {
+        Ok(sa) => sa.ip(),
+        Err(_) => return,
+    };
+    let local_ip = match client_tcp.local_addr() {
+        Ok(sa) => sa.ip(),
+        Err(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+    };
+
+    /* Bind local relay socket for the client and a separate outbound socket for remote peers */
+    let client_bind = SocketAddr::new(local_ip, 0);
+    let client_udp = match UdpSocket::bind(client_bind).await {
+        Ok(s) => s,
+        Err(_) => {
+            let _ = client_tcp
+                .write_all(&[0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                .await;
+            return;
+        }
+    };
+    let relay_addr = match client_udp.local_addr() {
+        Ok(a) => a,
+        Err(_) => return,
+    };
+
+    let remote_udp = match UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)).await {
+        Ok(s) => s,
+        Err(_) => {
+            let _ = client_tcp
+                .write_all(&[0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                .await;
+            return;
+        }
+    };
+
+    let mut reply = Vec::with_capacity(22);
+    reply.extend_from_slice(&[0x05, 0x00, 0x00]);
+    match relay_addr {
+        SocketAddr::V4(v4) => {
+            reply.push(0x01);
+            reply.extend_from_slice(&v4.ip().octets());
+            reply.extend_from_slice(&v4.port().to_be_bytes());
+        }
+        SocketAddr::V6(v6) => {
+            reply.push(0x04);
+            reply.extend_from_slice(&v6.ip().octets());
+            reply.extend_from_slice(&v6.port().to_be_bytes());
+        }
+    }
+    if client_tcp.write_all(&reply).await.is_err() {
+        return;
+    }
+
+    let mut client_peer_udp: Option<SocketAddr> = None;
+    let mut cbuf = vec![0u8; 65535];
+    let mut rbuf = vec![0u8; 65535];
+    let mut tcp_watch = [0u8; 16];
+    let idle_timeout = Duration::from_secs(300);
+    let idle_sleep = tokio::time::sleep(idle_timeout);
+    tokio::pin!(idle_sleep);
+
+    loop {
+        tokio::select! {
+            _ = &mut idle_sleep => {
+                break;
+            }
+            tcp_res = client_tcp.read(&mut tcp_watch) => {
+                match tcp_res {
+                    Ok(0) | Err(_) => break, // RFC 1928: closing TCP ends UDP association
+                    Ok(_) => {}
+                }
+            }
+            c_res = client_udp.recv_from(&mut cbuf) => {
+                let (n, src) = match c_res {
+                    Ok(v) => v,
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => continue,
+                    Err(_) => break,
+                };
+                if src.ip() != client_ip {
+                    continue;
+                }
+                idle_sleep.as_mut().reset(tokio::time::Instant::now() + idle_timeout);
+                client_peer_udp = Some(src);
+                if let Some((target, off)) = parse_socks5_udp_packet(&cbuf[..n]) {
+                    let payload = &cbuf[off..n];
+                    let dst_opt = match target {
+                        TargetAddr::Socket(sa) => Some(sa),
+                        TargetAddr::Domain(host, port) => tokio::time::timeout(
+                            Duration::from_secs(3),
+                            tokio::net::lookup_host((host.as_str(), port)),
+                        )
+                        .await
+                        .ok()
+                        .and_then(|r| r.ok())
+                        .and_then(|mut it| it.find(|a| a.is_ipv4())),
+                    };
+                    if let Some(dst) = dst_opt {
+                        if !is_telegram_ip(dst.ip()) && is_forbidden_non_tg_target(dst.ip(), state.cfg.allow_lan) {
+                            continue;
+                        }
+                        if dst.is_ipv4() && remote_udp.send_to(payload, dst).await.is_ok() {
+                            METRICS.bytes_up.fetch_add(payload.len() as u64, Ordering::Relaxed);
+                        }
+                    }
+                }
+            }
+            r_res = remote_udp.recv_from(&mut rbuf) => {
+                match r_res {
+                    Ok((n, src)) => {
+                        if let Some(peer) = client_peer_udp {
+                            let wrapped = build_socks5_udp_packet(src, &rbuf[..n]);
+                            if client_udp.send_to(&wrapped, peer).await.is_ok() {
+                                METRICS.bytes_down.fetch_add(n as u64, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => continue,
+                    Err(_) => break,
+                }
+            }
         }
     }
 }
@@ -735,6 +1187,9 @@ fn is_forbidden_non_tg_target(ip: IpAddr, allow_lan: bool) -> bool {
             false
         }
         IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped().or_else(|| v6.to_ipv4()) {
+                return is_forbidden_non_tg_target(IpAddr::V4(v4), allow_lan);
+            }
             let segs = v6.segments();
             let is_ula = (segs[0] & 0xfe00) == 0xfc00;
             let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
@@ -743,14 +1198,14 @@ fn is_forbidden_non_tg_target(ip: IpAddr, allow_lan: bool) -> bool {
     }
 }
 
-async fn bridge_tcp_and_ws_after_init(client: TcpStream, ws: WsConn) {
+async fn bridge_tcp_and_ws_after_init(client: TcpStream, ws: WsConn, mut splitter: MtprotoMsgSplitter) {
     let (mut tcp_rx, mut tcp_tx) = client.into_split();
     let (mut ws_tx, mut ws_rx) = ws.split();
 
     let (pong_tx, mut pong_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(8);
 
     let client_to_ws = async move {
-        let mut buf = vec![0u8; 16 * 1024];
+        let mut buf = vec![0u8; 32 * 1024];
         loop {
             tokio::select! {
                 Some(pong_payload) = pong_rx.recv() => {
@@ -766,7 +1221,15 @@ async fn bridge_tcp_and_ws_after_init(client: TcpStream, ws: WsConn) {
                         }
                         Ok(n) => {
                             METRICS.bytes_up.fetch_add(n as u64, Ordering::Relaxed);
-                            if ws_tx.send(Message::Binary(buf[..n].to_vec())).await.is_err() {
+                            let frames = splitter.push(&buf[..n]);
+                            let mut send_err = false;
+                            for frame in frames {
+                                if ws_tx.send(Message::Binary(frame)).await.is_err() {
+                                    send_err = true;
+                                    break;
+                                }
+                            }
+                            if send_err {
                                 break;
                             }
                         }
@@ -834,7 +1297,11 @@ impl ActiveConnGuard {
 }
 impl Drop for ActiveConnGuard {
     fn drop(&mut self) {
-        METRICS.active_conns.fetch_sub(1, Ordering::Relaxed);
+        let _ = METRICS
+            .active_conns
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                Some(v.saturating_sub(1))
+            });
     }
 }
 
@@ -842,22 +1309,38 @@ async fn handle_client(mut client: TcpStream, state: Arc<SharedState>) {
     let _guard = ActiveConnGuard::new();
     let _ = client.set_nodelay(true);
 
-    let target = match tokio::time::timeout(
+    let request = match tokio::time::timeout(
         Duration::from_secs(10),
         read_socks5_request(&mut client, &state.cfg),
     )
     .await
     {
-        Ok(Ok(t)) => t,
+        Ok(Ok(r)) => r,
         _ => return,
+    };
+
+    let target = match request {
+        SocksRequest::UdpAssociate => {
+            handle_udp_associate(client, state).await;
+            return;
+        }
+        SocksRequest::Connect(t) => t,
     };
 
     let resolved: Option<SocketAddr> = match target {
         TargetAddr::Socket(sa) => Some(sa),
-        TargetAddr::Domain(host, port) => tokio::net::lookup_host((host.as_str(), port))
+        TargetAddr::Domain(host, port) => {
+            let addrs: Vec<SocketAddr> = tokio::time::timeout(
+                Duration::from_secs(4),
+                tokio::net::lookup_host((host.as_str(), port)),
+            )
             .await
             .ok()
-            .and_then(|mut it| it.next()),
+            .and_then(|r| r.ok())
+            .map(|it| it.collect())
+            .unwrap_or_default();
+            addrs.iter().copied().find(|a| a.is_ipv4()).or_else(|| addrs.first().copied())
+        }
     };
 
     let dst = match resolved {
@@ -927,14 +1410,8 @@ async fn handle_client(mut client: TcpStream, state: Arc<SharedState>) {
         }
     }
 
-    // Determine exact DC from obfuscated2 header; fall back to Telegram IP -> DC mapping.
-    let dc_info = match extract_dc_from_obfuscated2(&init) {
-        Some((dc, is_media)) if (1..=5).contains(&dc) => Some((dc, is_media)),
-        Some((0, is_media)) => telegram_ip_to_dc(dst.ip()).map(|(dc, m)| (dc, is_media || m)),
-        _ => None,
-    };
-
-    let (dc, is_media) = match dc_info {
+    // Decode obfuscated2 header (extracts DC, media flag, proto tag, and synced AES-256-CTR cipher).
+    let obf = match decode_obfuscated2_init(&init) {
         Some(v) => v,
         None => {
             // Non-obfuscated2 packet (e.g. plain HTTP to Telegram IP): direct TCP fallback.
@@ -942,6 +1419,17 @@ async fn handle_client(mut client: TcpStream, state: Arc<SharedState>) {
             return;
         }
     };
+
+    let (dc, is_media) = if (1..=5).contains(&obf.dc) {
+        (obf.dc, obf.is_media)
+    } else if let Some((ip_dc, ip_media)) = telegram_ip_to_dc(dst.ip()) {
+        (ip_dc, obf.is_media || ip_media)
+    } else {
+        bridge_direct_tcp(client, dst, Some(&init)).await;
+        return;
+    };
+
+    let splitter = MtprotoMsgSplitter::new(obf.proto, obf.cipher_after_init);
 
     let signed_dc = if is_media { -dc } else { dc };
     METRICS.last_dc.store(signed_dc, Ordering::Relaxed);
@@ -967,7 +1455,7 @@ async fn handle_client(mut client: TcpStream, state: Arc<SharedState>) {
 
     if let Some(ws) = ready_ws {
         METRICS.ws_conns.fetch_add(1, Ordering::Relaxed);
-        bridge_tcp_and_ws_after_init(client, ws).await;
+        bridge_tcp_and_ws_after_init(client, ws, splitter).await;
     } else {
         // All WebSocket tiers failed: fall back to direct TCP.
         bridge_direct_tcp(client, dst, Some(&init)).await;
@@ -1052,9 +1540,13 @@ pub unsafe extern "C" fn fa_tg_proxy_start(
 
                     let state = Arc::new(SharedState::new(cfg));
                     let conn_limit = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS));
-                    // Pre-warm DC2 and DC4 (primary European/RU Telegram DCs) in background.
+                    // Pre-warm DC1 (stickers!), DC2, DC4, DC5 + media pools so messages, stickers, emojis & photos load instantly.
+                    spawn_pool_refill(Arc::clone(&state), 1, false);
                     spawn_pool_refill(Arc::clone(&state), 2, false);
                     spawn_pool_refill(Arc::clone(&state), 4, false);
+                    spawn_pool_refill(Arc::clone(&state), 5, false);
+                    spawn_pool_refill(Arc::clone(&state), 2, true);
+                    spawn_pool_refill(Arc::clone(&state), 4, true);
 
                     let mut shutdown_rx = shutdown_rx;
                     loop {
@@ -1063,13 +1555,18 @@ pub unsafe extern "C" fn fa_tg_proxy_start(
                                 break;
                             }
                             accepted = listener.accept() => {
-                                if let Ok((stream, _peer)) = accepted {
-                                    if let Ok(permit) = Arc::clone(&conn_limit).try_acquire_owned() {
-                                        let st = Arc::clone(&state);
-                                        tokio::spawn(async move {
-                                            handle_client(stream, st).await;
-                                            drop(permit);
-                                        });
+                                match accepted {
+                                    Ok((stream, _peer)) => {
+                                        if let Ok(permit) = Arc::clone(&conn_limit).try_acquire_owned() {
+                                            let st = Arc::clone(&state);
+                                            tokio::spawn(async move {
+                                                handle_client(stream, st).await;
+                                                drop(permit);
+                                            });
+                                        }
+                                    }
+                                    Err(_) => {
+                                        tokio::time::sleep(Duration::from_millis(25)).await;
                                     }
                                 }
                             }
@@ -1111,16 +1608,18 @@ pub unsafe extern "C" fn fa_tg_proxy_start(
 #[no_mangle]
 pub unsafe extern "C" fn fa_tg_proxy_stop() {
     let _ = std::panic::catch_unwind(|| {
-        let taken = handle_slot().lock().ok().and_then(|mut s| s.take());
-        if let Some(mut h) = taken {
-            if let Some(tx) = h.shutdown_tx.take() {
-                let _ = tx.send(());
-            }
-            if let Some(j) = h.join_handle.take() {
-                let _ = j.join();
+        /* Hold handle_slot() across shutdown + join so concurrent start() never races on port bind or METRICS.running */
+        if let Ok(mut slot) = handle_slot().lock() {
+            if let Some(mut h) = slot.take() {
+                if let Some(tx) = h.shutdown_tx.take() {
+                    let _ = tx.send(());
+                }
+                if let Some(j) = h.join_handle.take() {
+                    let _ = j.join();
+                }
+                METRICS.running.store(false, Ordering::Release);
             }
         }
-        METRICS.running.store(false, Ordering::Release);
     });
 }
 
@@ -1209,10 +1708,12 @@ pub unsafe extern "C" fn fa_tg_proxy_test_dcs(
         });
 
         let slice = std::slice::from_raw_parts_mut(out_probes, count);
+        let mut written = 0usize;
         for (i, probe) in results.into_iter().take(count).enumerate() {
             slice[i] = probe;
+            written += 1;
         }
-        count as i32
+        written as i32
     })
     .unwrap_or(0)
 }
@@ -1271,15 +1772,96 @@ mod tests {
         let urls = build_ws_urls(2, false, "", None);
         assert_eq!(urls[0].0, "wss://kws2.web.telegram.org/apiws");
         assert_eq!(urls[1].0, "wss://kws2-1.web.telegram.org/apiws");
+        assert!(urls.iter().any(|(u, _)| u == "wss://zws2.web.telegram.org/apiws"));
+        assert!(urls.iter().any(|(u, _)| u == "wss://venus.web.telegram.org/apiws"));
 
         let media = build_ws_urls(4, true, "", None);
         assert_eq!(media[0].0, "wss://kws4-1.web.telegram.org/apiws");
+        assert!(media.iter().any(|(u, _)| u == "wss://vesta.web.telegram.org/apiws"));
+
+        let dc1 = build_ws_urls(1, false, "", None);
+        assert_eq!(dc1[0].0, "wss://kws1.web.telegram.org/apiws");
+        assert!(dc1.iter().any(|(u, _)| u == "wss://pluto.web.telegram.org/apiws"));
+        assert_eq!(pinned_ws_ipv4s_for_host(1, "kws1.web.telegram.org")[0], Ipv4Addr::new(149, 154, 175, 210));
+        assert_eq!(pinned_ws_ipv4s_for_host(1, "kws1-1.web.telegram.org")[0], Ipv4Addr::new(149, 154, 175, 209));
 
         let custom = build_ws_urls(2, false, "https://my-tg.workers.dev/", None);
         assert_eq!(custom[0].0, "wss://my-tg.workers.dev/apiws?dc=2");
 
         let tpl = build_ws_urls(3, false, "kws{dc}.myrelay.example", None);
         assert_eq!(tpl[0].0, "wss://kws3.myrelay.example/apiws");
+    }
+
+    #[test]
+    fn mtproto_msg_splitter_handles_pipelined_and_fragmented_frames() {
+        // Construct a valid obfuscated2 init for Padded Intermediate (0xDDDDDDDD)
+        let mut init_plain = [0x33u8; 64];
+        init_plain[56..60].copy_from_slice(&0xdddd_ddddu32.to_le_bytes());
+        init_plain[60..62].copy_from_slice(&(-4i16).to_le_bytes());
+        let key: [u8; 32] = init_plain[8..40].try_into().unwrap();
+        let iv: [u8; 16] = init_plain[40..56].try_into().unwrap();
+
+        let mut client_cipher = Aes256Ctr::new(&key.into(), &iv.into());
+        let mut init_wire = init_plain;
+        client_cipher.apply_keystream(&mut init_wire);
+        init_wire[8..56].copy_from_slice(&init_plain[8..56]);
+
+        let obf = decode_obfuscated2_init(&init_wire).expect("valid init");
+        assert_eq!(obf.dc, 4);
+        assert!(obf.is_media);
+        assert_eq!(obf.proto, 0xdddd_dddd);
+
+        // Build 3 tiny pipelined emoji requests (len 16, 20, 12) + 1 larger packet (len 40)
+        let mut make_pkt = |payload: &[u8]| -> Vec<u8> {
+            let mut plain = Vec::with_capacity(4 + payload.len());
+            plain.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            plain.extend_from_slice(payload);
+            let mut enc = plain;
+            client_cipher.apply_keystream(&mut enc);
+            enc
+        };
+
+        let p1 = make_pkt(&[0xA1; 16]);
+        let p2 = make_pkt(&[0xB2; 20]);
+        let p3 = make_pkt(&[0xC3; 12]);
+        let p4 = make_pkt(&[0xD4; 40]);
+
+        let mut splitter = MtprotoMsgSplitter::new(obf.proto, obf.cipher_after_init);
+
+        // Feed p1 + p2 + p3 + first half of p4 all coalesced in ONE TCP read!
+        let mut chunk1 = Vec::new();
+        chunk1.extend_from_slice(&p1);
+        chunk1.extend_from_slice(&p2);
+        chunk1.extend_from_slice(&p3);
+        chunk1.extend_from_slice(&p4[..18]);
+
+        let out1 = splitter.push(&chunk1);
+        assert_eq!(out1.len(), 3);
+        assert_eq!(out1[0], p1);
+        assert_eq!(out1[1], p2);
+        assert_eq!(out1[2], p3);
+
+        // Feed the remaining half of p4 in a second TCP read
+        let out2 = splitter.push(&p4[18..]);
+        assert_eq!(out2.len(), 1);
+        assert_eq!(out2[0], p4);
+    }
+
+    #[test]
+    fn socks5_udp_framing_roundtrip() {
+        let src = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(149, 154, 167, 50)), 596);
+        let pkt = build_socks5_udp_packet(src, b"tgcall-stun-ping");
+        let (target, off) = parse_socks5_udp_packet(&pkt).expect("valid socks5 udp packet");
+        match target {
+            TargetAddr::Socket(sa) => assert_eq!(sa, src),
+            _ => panic!("expected socket addr"),
+        }
+        assert_eq!(&pkt[off..], b"tgcall-stun-ping");
+
+        // Fragmented packets (FRAG != 0) must be rejected
+        let mut frag = pkt.clone();
+        frag[2] = 1;
+        assert!(parse_socks5_udp_packet(&frag).is_none());
     }
 
     #[test]
@@ -1332,5 +1914,40 @@ mod tests {
         let mut reply = [0u8; 10];
         c2.read_exact(&mut reply).await.unwrap();
         assert_eq!(reply[1], 0x02);
+    }
+
+    #[test]
+    fn ssrf_blocks_ipv4_mapped_ipv6_and_spoofed_ws_urls() {
+        let mapped_lo: IpAddr = "::ffff:127.0.0.1".parse().unwrap();
+        let mapped_lan: IpAddr = "::ffff:192.168.1.1".parse().unwrap();
+        let mapped_meta: IpAddr = "::ffff:169.254.169.254".parse().unwrap();
+        let pub_v4: IpAddr = "1.1.1.1".parse().unwrap();
+
+        assert!(is_forbidden_non_tg_target(mapped_lo, false));
+        assert!(is_forbidden_non_tg_target(mapped_meta, false));
+        assert!(is_forbidden_non_tg_target(mapped_lan, true));
+        assert!(!is_forbidden_non_tg_target(pub_v4, true));
+
+        assert!(is_official_tg_ws_url("wss://kws2.web.telegram.org/apiws"));
+        assert!(!is_official_tg_ws_url("wss://kws2.web.telegram.org.evil.com/apiws"));
+        assert!(normalize_redirect_url("http://evil.com/apiws").is_none());
+        assert!(normalize_redirect_url("ws://evil.com/apiws").is_none());
+        assert_eq!(
+            extract_host_port_from_ws_url("wss://kws2.web.telegram.org?dc=2"),
+            Some(("kws2.web.telegram.org".to_string(), 443))
+        );
+    }
+
+    #[test]
+    fn rapid_start_stop_stress_same_port() {
+        for _ in 0..4 {
+            let rc = unsafe {
+                fa_tg_proxy_start(18093, 0, std::ptr::null(), std::ptr::null(), std::ptr::null())
+            };
+            assert_eq!(rc, 0, "rapid restart failed with rc={}", rc);
+            assert_eq!(unsafe { fa_tg_proxy_is_running() }, 1);
+            unsafe { fa_tg_proxy_stop() };
+            assert_eq!(unsafe { fa_tg_proxy_is_running() }, 0);
+        }
     }
 }

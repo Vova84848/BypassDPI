@@ -1,13 +1,13 @@
 cmake_minimum_required(VERSION 3.16)
-project(BypassDPI VERSION 2.1.0 LANGUAGES C CXX)
+project(BypassDPI VERSION 3.0.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-option(BUILD_UI "Build Qt6 UI and BypassDPI executable" ON)
-option(BUILD_TESTS "Build unit tests" ON)
+option(BUILD_UI "Build ultra-light Win32 + WebView2 BypassDPI executable" ON)
+option(BUILD_TESTS "Build unit and chaos tests" ON)
 option(BUILD_TOOLS "Build standalone diagnostic tools (net_analyzer)" ON)
 option(ENABLE_FAST_ANYTHING "Build Rust fast-anything hot-path library when Cargo is available" ON)
 
@@ -16,9 +16,20 @@ set(WINDIVERT_LIB "${CMAKE_CURRENT_SOURCE_DIR}/lib/x64/WinDivert.lib")
 set(WINDIVERT_DLL "${CMAKE_CURRENT_SOURCE_DIR}/lib/x64/WinDivert.dll")
 set(WINDIVERT_SYS "${CMAKE_CURRENT_SOURCE_DIR}/lib/x64/WinDivert64.sys")
 
+file(GLOB LUA54_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lua/*.c")
+add_library(lua54 STATIC ${LUA54_SOURCES})
+target_include_directories(lua54 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lua")
+if(MSVC)
+    target_compile_options(lua54 PRIVATE /W0 /utf-8)
+else()
+    target_compile_options(lua54 PRIVATE -w)
+endif()
+
 add_library(core STATIC
     core/engine.c
     core/engine.h
+    core/lua_engine.c
+    core/lua_engine.h
     core/fast_bridge.h
     core/logger.c
     core/logger.h
@@ -36,6 +47,7 @@ if(MSVC)
 endif()
 
 target_link_libraries(core PUBLIC
+    lua54
     "${WINDIVERT_LIB}"
     ws2_32
     advapi32
@@ -72,70 +84,35 @@ if(ENABLE_FAST_ANYTHING)
 endif()
 
 if(BUILD_UI)
-    set(CMAKE_AUTOMOC ON)
-    set(CMAKE_AUTORCC ON)
-    set(CMAKE_AUTOUIC ON)
-
-    find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Svg)
-
-    add_library(ui STATIC
-        ui/mainwindow.cpp
-        ui/mainwindow.h
-        ui/worker.cpp
-        ui/worker.h
-        ui/i18n.cpp
-        ui/i18n.h
-        ui/strategycmdline.cpp
-        ui/strategycmdline.h
-        ui/autotestworker.cpp
-        ui/autotestworker.h
-        ui/widgets/statusindicator.cpp
-        ui/widgets/statusindicator.h
-        ui/widgets/langtoggle.cpp
-        ui/widgets/langtoggle.h
-        ui/widgets/powerorbbutton.cpp
-        ui/widgets/powerorbbutton.h
-        ui/widgets/qrcodewidget.cpp
-        ui/widgets/qrcodewidget.h
-        ui/pages/dashboardpage.cpp
-        ui/pages/dashboardpage.h
-        ui/pages/telegrampage.cpp
-        ui/pages/telegrampage.h
-        ui/pages/autotestpage.cpp
-        ui/pages/autotestpage.h
-        ui/pages/settingspage.cpp
-        ui/pages/settingspage.h
-        ui/pages/diagnosticspage.cpp
-        ui/pages/diagnosticspage.h
-        ui/pages/logspage.cpp
-        ui/pages/logspage.h
-        icons.qrc
+    set_source_files_properties(ui_web/BypassDPI_Web.rc PROPERTIES
+        OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/ui_web/web/index.html"
     )
-
-    target_include_directories(ui PUBLIC
-        "${CMAKE_CURRENT_SOURCE_DIR}/ui"
-    )
-
-    target_link_libraries(ui PUBLIC
-        core
-        Qt6::Core
-        Qt6::Gui
-        Qt6::Widgets
-        Qt6::Svg
-    )
-
     add_executable(BypassDPI WIN32
-        ui/main.cpp
-        BypassDPI.rc
+        ui_web/main_win32.cpp
+        ui_web/app_backend.cpp
+        ui_web/app_backend.h
+        ui_web/cmdline_parser.cpp
+        ui_web/cmdline_parser.h
+        ui_web/BypassDPI_Web.rc
+    )
+
+    target_include_directories(BypassDPI PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/ui_web"
+        "${CMAKE_CURRENT_SOURCE_DIR}/core"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/webview2/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/json"
     )
 
     target_link_libraries(BypassDPI PRIVATE
-        ui
         core
-        Qt6::Core
-        Qt6::Gui
-        Qt6::Widgets
-        Qt6::Svg
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/webview2/lib/x64/WebView2LoaderStatic.lib"
+        dwmapi
+        ole32
+        shell32
+        comdlg32
+        gdi32
+        user32
+        version
     )
 
     if(TARGET bypassdpi_fast_cargo)
@@ -143,60 +120,28 @@ if(BUILD_UI)
     endif()
 
     if(MSVC)
-        target_compile_options(ui PRIVATE /utf-8 /guard:cf)
-        target_compile_options(BypassDPI PRIVATE /utf-8 /guard:cf)
+        target_compile_options(BypassDPI PRIVATE /utf-8 /guard:cf /EHsc)
         set_target_properties(BypassDPI PROPERTIES
-            LINK_FLAGS "/GUARD:CF /MANIFESTUAC:\"level='requireAdministrator' uiAccess='false'\""
+            LINK_FLAGS "/OPT:REF /OPT:ICF /GUARD:CF /MANIFESTUAC:\"level='requireAdministrator' uiAccess='false'\""
         )
     elseif(MINGW)
-        target_compile_options(ui PRIVATE -finput-charset=UTF-8 -fexec-charset=UTF-8)
         target_compile_options(BypassDPI PRIVATE -finput-charset=UTF-8 -fexec-charset=UTF-8)
     endif()
 
     add_custom_command(TARGET BypassDPI POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WINDIVERT_DLL}" "$<TARGET_FILE_DIR:BypassDPI>"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WINDIVERT_SYS}" "$<TARGET_FILE_DIR:BypassDPI>"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:Qt6::Core>" "$<TARGET_FILE_DIR:BypassDPI>"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:Qt6::Gui>" "$<TARGET_FILE_DIR:BypassDPI>"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:Qt6::Widgets>" "$<TARGET_FILE_DIR:BypassDPI>"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:Qt6::Svg>" "$<TARGET_FILE_DIR:BypassDPI>"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "$<TARGET_FILE_DIR:BypassDPI>"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md" "$<TARGET_FILE_DIR:BypassDPI>"
         COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/profiles" "$<TARGET_FILE_DIR:BypassDPI>/profiles"
-        COMMENT "Copying WinDivert, Qt6 runtime DLLs, licenses and profiles"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/scripts" "$<TARGET_FILE_DIR:BypassDPI>/scripts"
+        COMMENT "Copying WinDivert, licenses, profiles and Lua scripts"
     )
 
     if(TARGET bypassdpi_fast_cargo)
         add_custom_command(TARGET BypassDPI POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FAST_ANYTHING_DLL}" "$<TARGET_FILE_DIR:BypassDPI>"
             COMMENT "Copying fast-anything Rust runtime DLL"
-        )
-    endif()
-
-    if(TARGET Qt6::QWindowsIntegrationPlugin)
-        add_custom_command(TARGET BypassDPI POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:BypassDPI>/platforms"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:Qt6::QWindowsIntegrationPlugin>"
-                "$<TARGET_FILE_DIR:BypassDPI>/platforms/"
-        )
-    endif()
-
-    if(TARGET Qt6::QModernWindowsStylePlugin)
-        add_custom_command(TARGET BypassDPI POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:BypassDPI>/styles"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:Qt6::QModernWindowsStylePlugin>"
-                "$<TARGET_FILE_DIR:BypassDPI>/styles/"
-        )
-    endif()
-
-    if(TARGET Qt6::QSvgIconPlugin)
-        add_custom_command(TARGET BypassDPI POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:BypassDPI>/iconengines"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:Qt6::QSvgIconPlugin>"
-                "$<TARGET_FILE_DIR:BypassDPI>/iconengines/"
         )
     endif()
 endif()
@@ -207,25 +152,24 @@ if(BUILD_TESTS)
     add_executable(test_core
         tests/test_core.c
         core/logger.c
+        core/lua_engine.c
     )
     target_include_directories(test_core PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/core
-        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        "${CMAKE_CURRENT_SOURCE_DIR}/core"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
     )
     target_compile_definitions(test_core PRIVATE _WIN32_WINNT=0x0601)
     if(MSVC)
         target_compile_options(test_core PRIVATE /utf-8)
     endif()
     target_link_libraries(test_core PRIVATE
+        lua54
         "${WINDIVERT_LIB}"
         ws2_32
         advapi32
         wininet
         iphlpapi
     )
-    if(BUILD_UI)
-        add_dependencies(test_core BypassDPI)
-    endif()
     add_custom_command(TARGET test_core POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WINDIVERT_DLL}" "$<TARGET_FILE_DIR:test_core>"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WINDIVERT_SYS}" "$<TARGET_FILE_DIR:test_core>"
@@ -245,16 +189,18 @@ if(BUILD_TESTS)
         add_executable(bench_fast_anything
             tests/bench_fast_anything.c
             core/logger.c
+            core/lua_engine.c
         )
         target_include_directories(bench_fast_anything PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/core
-            ${CMAKE_CURRENT_SOURCE_DIR}/include
+            "${CMAKE_CURRENT_SOURCE_DIR}/core"
+            "${CMAKE_CURRENT_SOURCE_DIR}/include"
         )
         target_compile_definitions(bench_fast_anything PRIVATE _WIN32_WINNT=0x0601)
         if(MSVC)
             target_compile_options(bench_fast_anything PRIVATE /utf-8)
         endif()
         target_link_libraries(bench_fast_anything PRIVATE
+            lua54
             "${WINDIVERT_LIB}"
             ws2_32
             advapi32
@@ -271,28 +217,31 @@ if(BUILD_TESTS)
         add_test(NAME fast_anything_bench COMMAND bench_fast_anything --quick WORKING_DIRECTORY "$<TARGET_FILE_DIR:bench_fast_anything>")
     endif()
 
-    if(BUILD_UI)
-        add_executable(test_cmdline
-            tests/test_cmdline.cpp
-            ui/strategycmdline.cpp
-            ui/i18n.cpp
-            ui/i18n.h
-        )
-        target_include_directories(test_cmdline PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/core
-            ${CMAKE_CURRENT_SOURCE_DIR}/ui
-        )
-        if(MSVC)
-            target_compile_options(test_cmdline PRIVATE /utf-8)
-        endif()
-        target_link_libraries(test_cmdline PRIVATE Qt6::Core)
-        add_dependencies(test_cmdline BypassDPI)
-        add_custom_command(TARGET test_cmdline POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:Qt6::Core>" "$<TARGET_FILE_DIR:test_cmdline>/"
-            COMMENT "Copying Qt6Core DLL for test_cmdline"
-        )
-        add_test(NAME cmdline_unit_tests COMMAND test_cmdline WORKING_DIRECTORY "$<TARGET_FILE_DIR:test_cmdline>")
+    add_executable(test_web_backend
+        tests/test_web_backend.cpp
+        ui_web/app_backend.cpp
+        ui_web/cmdline_parser.cpp
+    )
+    target_include_directories(test_web_backend PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/ui_web"
+        "${CMAKE_CURRENT_SOURCE_DIR}/core"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/json"
+    )
+    if(MSVC)
+        target_compile_options(test_web_backend PRIVATE /utf-8 /EHsc)
     endif()
+    target_link_libraries(test_web_backend PRIVATE core shell32 comdlg32)
+    add_custom_command(TARGET test_web_backend POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WINDIVERT_DLL}" "$<TARGET_FILE_DIR:test_web_backend>"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WINDIVERT_SYS}" "$<TARGET_FILE_DIR:test_web_backend>"
+    )
+    if(TARGET bypassdpi_fast_cargo)
+        add_dependencies(test_web_backend bypassdpi_fast_cargo)
+        add_custom_command(TARGET test_web_backend POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FAST_ANYTHING_DLL}" "$<TARGET_FILE_DIR:test_web_backend>"
+        )
+    endif()
+    add_test(NAME web_backend_tests COMMAND test_web_backend WORKING_DIRECTORY "$<TARGET_FILE_DIR:test_web_backend>")
 endif()
 
 if(BUILD_TOOLS)
