@@ -2,74 +2,50 @@
 name: bypassdpi-dev
 description: >-
   Use this skill when designing, writing, modifying, debugging, or reviewing C11,
-  Win32/WinDivert, CMake, or C++17/Qt6 code in the BypassDPI 2.0 repository —
-  including new DPI bypass strategies, TLS/QUIC packet parsing, threading and locking,
-  WinDivert filters, CLI/profile parsing, autotest logic, and Qt UI pages.
+  Win32/WinDivert, CMake, Rust FFI, embedded Lua 5.4, or C++17/WebView2 code in the
+  BypassDPI 3.0 repository — including new DPI bypass strategies, TLS/QUIC packet
+  parsing, threading and locking, WinDivert filters, CLI/profile parsing, autotest
+  logic, Telegram SOCKS5/WS proxy, and WebView2 UI pages.
 ---
 
-# BypassDPI 2.0 — Engineering Skill
+# BypassDPI 3.0 — Engineering Skill
 
-Практическое руководство для разработки новых фич, исправления багов и ревью кода в `BypassDPI-2.0`.
+Практическое руководство для разработки новых фич, исправления багов и ревью кода в `BypassDPI-2.0` (версия 3.0.0).
 
 ## Карта проекта
 
-- **Ядро (`core/`, C11):**
-  - [core/strategy.h](../../../core/strategy.h) — enum'ы (`desync_method_t`, `fooling_flags_t`, `quic_mode_t`), структура `strategy_t` и inline-пресеты `strategy_preset_*()`.
-  - [core/engine.h](../../../core/engine.h) — публичное C API: `engine_start/stop/is_running/get_stats`, `engine_set_hostlist`, `engine_set_ip_ranges`, `engine_run_diagnostics`, `engine_test_host_https`, `engine_resolve_host_ipv4`.
-  - [core/engine.c](../../../core/engine.c) — поток WinDivert (`engine_thread_proc`), AutoTTL (`hop_cache_*`), склейка 2-сегментных TLS ClientHello (`tls_frag_slot_t`), разбор SNI (`find_sni`), генерация фейков/сплитов/мультисплитов/фрагментов QUIC.
+- **Ядро (`core/`, чистый C11 + WinDivert + Lua 5.4.7):**
+  - [core/strategy.h](../../../core/strategy.h) — enum'ы (`desync_method_t`, `fooling_flags_t`, `tls_fake_mod_t`, `quic_mode_t`), структура `strategy_t` и inline-пресеты `strategy_preset_*()`.
+  - [core/engine.h](../../../core/engine.h) — публичное C API: `engine_start/stop/is_running/get_stats`, `engine_set_hostlist`, `engine_set_ip_ranges`, `engine_run_diagnostics`, `engine_test_host_https_ex`, `engine_http_get_text`, `engine_lua_*`, `engine_circular_*`, `engine_tg_proxy_*`.
+  - [core/engine.c](../../../core/engine.c) — батчевый поток `WinDivertRecvEx` (`engine_thread_proc`), AutoTTL IPv4/IPv6 (`hop_cache_*`/`hop6_cache_*`), AutoCircular, PQ 2-seg ClientHello (`tls_frag_slot_t`), C11 FNV-1a hostlist hash + merged IP binary search, разбор SNI (`c_find_sni`), генерация фейков/сплитов/мультисплитов/фрагментов QUIC.
+  - [core/fast_bridge.h](../../../core/fast_bridge.h), [core/fast_bridge.c](../../../core/fast_bridge.c) — единый процессный FFI-мост (`InitOnceExecuteOnce` + `LoadLibraryExW`) к `bypassdpi_fast.dll`.
+  - [core/lua_engine.h](../../../core/lua_engine.h), [core/lua_engine.c](../../../core/lua_engine.c) — песочница Lua 5.4.7 (4 МБ RAM cap, неперехватываемый timeout hook, защита `string.*` от ReDoS, без `os`/`io`/`package`/`debug`).
   - [core/logger.h](../../../core/logger.h), [core/logger.c](../../../core/logger.c) — потокобезопасный логгер (`LOG_D/I/S/W/E`) с `SRWLOCK g_callback_lock`.
-- **Интерфейс и обвязка (`ui/`, C++17 + Qt 6):**
-  - [ui/worker.h](../../../ui/worker.h), [ui/worker.cpp](../../../ui/worker.cpp) — `EngineWorker` в отдельном `QThread` (управляет движком, опрашивает статистику раз в 500 мс, держит `engineLogTrampoline`).
-  - [ui/autotestworker.h](../../../ui/autotestworker.h), [ui/autotestworker.cpp](../../../ui/autotestworker.cpp) — автоподбор стратегий (`defaultCandidates()`, базовая проверка `example.com`, отмена через `std::atomic<bool>`).
-  - [ui/strategycmdline.h](../../../ui/strategycmdline.h), [ui/strategycmdline.cpp](../../../ui/strategycmdline.cpp) — парсинг/форматирование `--dpi-desync=...` и JSON-профили (`profiles/default.json`).
-  - [ui/mainwindow.cpp](../../../ui/mainwindow.cpp) + `ui/pages/` + `ui/widgets/` — frameless-окно на Qt 6, страницы и двуязычный UI (`I18n` / `L("RU", "EN")`).
-- **Сборка:** [CMakeLists.txt](../../../CMakeLists.txt) — `core` (C11 static) + `ui` (C++17 static, `Qt6::Core Gui Widgets Svg`) + `BypassDPI` (`WIN32`, `requireAdministrator` в MSVC).
+- **Rust-ускоритель и Telegram Proxy (`fast_ports/bypassdpi_fast/`, Rust 2021 `cdylib`):**
+  - [lib.rs](../../../fast_ports/bypassdpi_fast/src/lib.rs) — `#[no_mangle] pub extern "C"` экспорты с `catch_unwind`: суффиксный хэш-индекс доменов, 256-bucket IP CIDR индекс, lock-free hop cache, fused TLS ClientHello инспектор, reciprocal multisplit.
+  - [tg_proxy.rs](../../../fast_ports/bypassdpi_fast/src/tg_proxy.rs) — SOCKS5 (TCP + UDP ASSOCIATE, RFC 1929 auth с constant-time и rate-limit) + MTProto obfuscated2 + WebSocket pool + SSRF-защита.
+- **Интерфейс и бэкенд (`ui_web/`, C++17 + Win32 + Microsoft Edge WebView2 + `nlohmann/json`, 0 Qt6):**
+  - [ui_web/main_win32.cpp](../../../ui_web/main_win32.cpp), [ui_web/app_messages.h](../../../ui_web/app_messages.h) — frameless Win32 окно, системный трей с выгрузкой WebView2 (~4–6 МБ RAM в фоне), `g_wvGeneration`, харденинг WebView2 (`get_Source()`, `NavigationStarting`, `NewWindowRequested`, `AreHostObjectsAllowed(FALSE)`).
+  - [ui_web/app_backend.h](../../../ui_web/app_backend.h), [ui_web/app_backend.cpp](../../../ui_web/app_backend.cpp) — JSON IPC, последовательная очередь `m_engineQueue`, `m_tgOpMutex`, кэшированные счётчики списков, AutoTest, деэлевация `openUnelevated`, reparse-point защита `%APPDATA%`.
+  - [ui_web/cmdline_parser.h](../../../ui_web/cmdline_parser.h), [ui_web/cmdline_parser.cpp](../../../ui_web/cmdline_parser.cpp) — 13 пресетов, 22 кандидата AutoTest, парсер/форматтер `--dpi-desync=...`.
+  - [ui_web/web/index.html](../../../ui_web/web/index.html) — встроенный SPA UI (6 тем, RU/EN `I18N`, строгий CSP).
+- **Сборка:** [CMakeLists.txt](../../../CMakeLists.txt) — MSVC x64 only, `project_options` (`/utf-8 /W4 /guard:cf`), `lua54` (без `loslib`/`liolib`/`loadlib`/`ldblib`/`linit`), `core`, `bypassdpi_fast_cargo` (Rust с CFG), `BypassDPI`, `net_analyzer`, `CTest` (4 набора), `install()` + `CPack`.
 
-## Обязательные справочники (читай перед правкой соответствующего слоя)
+## Обязательные справочники
 
 - Перед правкой пакетов, фильтров, буферов, потоков или локов в `core/` прочти:
   [Core & WinDivert Reference](./references/core-windivert.md)
-- Перед правкой `EngineWorker`, `AutoTestWorker`, `StrategyCmdline`, страниц или сигналов/слотов в `ui/` прочти:
-  [UI, Qt6 & C/C++ Bridge Reference](./references/ui-qt-bridge.md)
-
-## Пошаговый алгоритм добавления новой фичи или стратегии
-
-### Сценарий A: Новая DPI-стратегия или параметр `strategy_t`
-1. Прочти [Core & WinDivert Reference](./references/core-windivert.md).
-2. Расширь `core/strategy.h` (`desync_method_t` / `fooling_flags_t` / поля `strategy_t` / preset-функции) с сохранением совместимости C11 и дефолтной инициализации во всех `strategy_preset_*()`.
-3. Если стратегия требует новых пакетов (например TCP SYN, ACK, входящих ответов, иных портов кроме 443), обнови выбор строки `filter` в `engine_thread_proc()` в `core/engine.c`.
-4. Реализуй обработку в `apply_strategy_to_segment()` (и при необходимости в `engine_thread_proc()`), строго соблюдая порядок:
-   - проверка длин и границ (`MAX_PACKET = 65535`);
-   - `patch_ip_length_pre_parse` -> `WinDivertHelperParsePacket` -> изменение заголовков/SeqNum/TTL -> `WinDivertHelperCalcChecksums` -> `FOOL_BADSUM` XOR.
-5. Синхронизируй UI-слой (см. [UI & Qt6 Reference](./references/ui-qt-bridge.md)):
-   - `StrategyCmdline::parse()` / `format()` / `presets()` / `presetStrategy()` в `ui/strategycmdline.cpp`;
-   - `EngineWorker::rebuildFromPreset()` / `applySettings()` / `setCustomCmdline()` в `ui/worker.cpp`;
-   - `AutoTestWorker::defaultCandidates()` в `ui/autotestworker.cpp`;
-   - контролы и `retranslateUi()` в `ui/pages/settingspage.cpp` / `dashboardpage.cpp`.
-
-### Сценарий B: Многопоточная правка или работа с сетью (`Win32` / `Qt`)
-1. Проверь владение данными и поток-вызыватель (GUI thread / `m_workerThread` / `engine_thread_proc` / поток автотеста).
-2. В `core/`:
-   - не держи `g_lock` при сетевых операциях или тяжёлом логировании;
-   - не вкладывай несколько `uint8_t buf[MAX_PACKET]` (64 КБ) на стек потока `CreateThread`;
-   - помни, что `g_tls_slots`, `g_hop_cache` и `g_quic_warning_logged` могут сбрасываться при рестарте движка в `engine_start()`.
-3. В `ui/`:
-   - никогда не зови `engine_test_host_https`, `engine_run_diagnostics`, `engine_stop` (с `WaitForSingleObject` до 3 с) в главном GUI-потоке;
-   - любые данные из `engineLogTrampoline` (поток `engine_thread_proc`) передавай в UI только через queued-сигналы Qt; следи за временем жизни `g_loggingTarget`.
-
-### Сценарий C: Новая страница, пресет или диагностика в UI
-1. Следуй стилю frameless-карточек (`QFrame#Card`, `CardTitle`) из `ui/mainwindow.cpp`.
-2. Все строки оберни в `L("...", "...")` и обнови метод `retranslateUi()` (иначе переключатель `RU / EN` в шапке сломает консистентность страницы).
-3. Если добавляешь новую иконку в `icons/`, зарегистрируй пару `<name>.svg` и `<name>-active.svg` в `icons.qrc`.
+- Перед правкой `AppBackend`, `main_win32.cpp`, `CmdlineParser` или `index.html` прочти:
+  [UI WebView2 & C/C++ Bridge Reference](./references/ui-qt-bridge.md)
 
 ## Проверка и сборка
 
-1. **Сборка из директории build:**
-   ```powershell
-   cmake --build "c:\Project\BypassDPI-2.0\build" --config Release
-   ```
-   Если реконфигурация CMake падает из-за отсутствующего `C:/vcpkg/scripts/buildsystems/vcpkg.cmake` (или другого пути к `Qt6`), укажи актуальный `-DCMAKE_PREFIX_PATH=<путь_к_Qt6>` или toolchain-файл при настройке, а не ломай существующий `CMakeLists.txt`.
-2. **Что проверять после сборки:**
-   - Нет предупреждений/ошибок по `C11` vs `C++17` (особенно `extern "C"`, касты указателей `void*`, макросы Win32).
-   - В `BypassDPI.exe` / выходном каталоге на месте `WinDivert.dll`, `WinDivert64.sys`, `profiles/`, `platforms/`, `styles/`, `iconengines/`.
-   - Если правилась логика перехвата/десинка или диагностики — тестировать запуск строго от имени Администратора на Windows x64 и проверять оба режима: включённый `hostlist` и `all_domains`.
+```powershell
+# Сборка и все 4 набора тестов (C11 core, benchmark, C++ web_backend, Rust cargo test)
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
+
+# Сборка воспроизводимого dist/
+cmake --install build --prefix dist/BypassDPI-v3.0-win64
+```

@@ -59,6 +59,29 @@ static void test_web_cmdline_presets_and_fuzz() {
     WB_ASSERT(CmdlineParser::parse("--dpi-desync=hostfakesplit --dpi-desync-hostfakesplit-mod=altorder=1,host=ozon.ru --dpi-desync-autottl -2", &ok, &err));
     WB_ASSERT(std::strcmp(ok.fake_host, "ozon.ru") == 0 && ok.autottl_delta == 2);
 
+    /* BDPI-013: --wssize=W:S must preserve wssize_scale on parse & format round-trip */
+    {
+        strategy_t ws1{}, ws2{};
+        WB_ASSERT(CmdlineParser::parse("--dpi-desync=split --wssize=1:6", &ws1, &err));
+        WB_ASSERT(ws1.wssize == 1 && ws1.wssize_scale == 6);
+        std::string formatted = CmdlineParser::format(ws1);
+        WB_ASSERT(formatted.find("--wssize=1:6") != std::string::npos);
+        WB_ASSERT(CmdlineParser::parse(formatted, &ws2, &err));
+        WB_ASSERT(ws2.wssize == 1 && ws2.wssize_scale == 6);
+    }
+
+    /* BDPI-050: open_url external allowlist rejects arbitrary/spoofed URLs */
+    {
+        WB_ASSERT(AppBackend::isAllowedExternalUrl("https://github.com/Vova84848/BypassDPI"));
+        WB_ASSERT(AppBackend::isAllowedExternalUrl("https://developer.microsoft.com/microsoft-edge/webview2/"));
+        WB_ASSERT(!AppBackend::isAllowedExternalUrl("http://github.com/Vova84848/BypassDPI"));
+        WB_ASSERT(!AppBackend::isAllowedExternalUrl("https://github.com.evil.com/phish"));
+        WB_ASSERT(!AppBackend::isAllowedExternalUrl("https://github.com@evil.com/phish"));
+        WB_ASSERT(!AppBackend::isAllowedExternalUrl("https://evil.com/payload.exe"));
+        WB_ASSERT(!AppBackend::isAllowedExternalUrl("https://github.com/a b"));
+        WB_ASSERT(!AppBackend::isAllowedExternalUrl("file:///C:/Windows/win.ini"));
+    }
+
     /* All 22 modernized AutoTest candidates must parse cleanly and round-trip */
     const auto &cands = CmdlineParser::autoTestCandidates();
     WB_ASSERT(cands.size() == 22);
@@ -75,6 +98,23 @@ static void test_web_cmdline_presets_and_fuzz() {
     WB_ASSERT(pr.ok == 0 && pr.status == PROBE_ERR_DNS);
     engine_lua_set_suspended(1);
     engine_lua_set_suspended(0);
+
+    /* BDPI-041: System32 tool path hardening (reject traversal/relative paths) */
+    {
+        wchar_t sysDir[MAX_PATH] = {0};
+        UINT n = GetSystemDirectoryW(sysDir, MAX_PATH);
+        WB_ASSERT(n > 0 && n < MAX_PATH);
+        std::wstring expectedPrefix(sysDir, n);
+        if (expectedPrefix.back() != L'\\') expectedPrefix.push_back(L'\\');
+
+        WB_ASSERT(AppBackend::system32ToolPath(L"schtasks.exe") == expectedPrefix + L"schtasks.exe");
+        WB_ASSERT(AppBackend::system32ToolPath(L"netsh.exe") == expectedPrefix + L"netsh.exe");
+        WB_ASSERT(AppBackend::system32ToolPath(L"..\\evil.exe").empty());
+        WB_ASSERT(AppBackend::system32ToolPath(L"sub\\netsh.exe").empty());
+        WB_ASSERT(AppBackend::system32ToolPath(L"C:\\evil.exe").empty());
+        WB_ASSERT(AppBackend::system32ToolPath(L"").empty());
+        WB_ASSERT(AppBackend::system32ToolPath(nullptr).empty());
+    }
 }
 
 static void test_web_backend_chaos_json_and_flood() {
@@ -137,6 +177,144 @@ static void test_web_backend_chaos_json_and_flood() {
     WB_ASSERT(engine_lua_is_active() == 0);
 }
 
+static void test_web_backend_p1_security_and_persistence() {
+    /* 1. BDPI-007: lua_read MUST block arbitrary file read outside scripts/ */
+    {
+        std::string lastLuaCode = "SENTINEL";
+        AppBackend backend([&](std::string msg) {
+            json p = json::parse(msg);
+            if (p.value("type", "") == "lua_loaded") {
+                lastLuaCode = p.value("code", "");
+            }
+        });
+        backend.handleMessage(R"({"cmd":"lua_read","path":"C:\\Windows\\win.ini"})");
+        WB_ASSERT(lastLuaCode.empty());
+
+        lastLuaCode = "SENTINEL";
+        backend.handleMessage(R"({"cmd":"lua_read","path":"..\\..\\CMakeLists.txt"})");
+        WB_ASSERT(lastLuaCode.empty());
+
+        WB_ASSERT(AppBackend::resolveScriptPathW("..\\evil.lua").empty());
+        WB_ASSERT(AppBackend::resolveScriptPathW("C:\\Windows\\System32\\cmd.exe").empty());
+    }
+
+    /* 2. BDPI-008: save_settings custom values MUST survive full AppBackend restart */
+    {
+        {
+            AppBackend b1([](std::string) {});
+            b1.handleMessage(R"({"cmd":"set_preset","index":1})");
+            b1.handleMessage(R"({"cmd":"save_settings","fake_ttl":11,"split_pos":3,"repeats":5,"seqovl":24,"wssize":2})");
+        }
+        json initMsg;
+        {
+            AppBackend b2([&](std::string msg) {
+                json p = json::parse(msg);
+                if (p.value("type", "") == "init") initMsg = p;
+            });
+            b2.handleMessage(R"({"cmd":"ready"})");
+        }
+        WB_ASSERT(initMsg.contains("cfg"));
+        WB_ASSERT(initMsg["cfg"]["fake_ttl"].get<int>() == 11);
+        WB_ASSERT(initMsg["cfg"]["split_pos"].get<int>() == 3);
+        WB_ASSERT(initMsg["cfg"]["repeats"].get<int>() == 5);
+        WB_ASSERT(initMsg["cfg"]["seqovl"].get<int>() == 24);
+        WB_ASSERT(initMsg["cfg"]["wssize"].get<int>() == 2);
+    }
+
+    /* 3. BDPI-058: cached extra list counts keep UI-thread set_preset fast even with large extra_domains.txt */
+    {
+        std::wstring extraPath = AppBackend::listsDirW() + L"\\extra_domains.txt";
+        {
+            HANDLE h = CreateFileW(extraPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            WB_ASSERT(h != INVALID_HANDLE_VALUE);
+            std::string chunk;
+            chunk.reserve(100000 * 18);
+            for (int i = 0; i < 100000; ++i) {
+                chunk += "dom" + std::to_string(i) + ".example.org\n";
+            }
+            DWORD written = 0;
+            WriteFile(h, chunk.data(), static_cast<DWORD>(chunk.size()), &written, nullptr);
+            CloseHandle(h);
+        }
+        int reportedExt = -1;
+        AppBackend b3([&](std::string msg) {
+            json p = json::parse(msg);
+            if (p.value("type", "") == "init" && p.contains("lists_summary")) {
+                reportedExt = p["lists_summary"]["ext_domains"].get<int>();
+            }
+        });
+        ULONGLONG t0 = GetTickCount64();
+        for (int i = 0; i < 5; ++i) {
+            b3.handleMessage(json({{"cmd","set_preset"},{"index",i}}).dump());
+        }
+        ULONGLONG elapsed = GetTickCount64() - t0;
+        WB_ASSERT(reportedExt == 100000);
+        WB_ASSERT(elapsed < 1000);
+        DeleteFileW(extraPath.c_str());
+    }
+}
+
+static void test_web_backend_p3_config_and_sanitization() {
+    /* 1. BDPI-051: sanitizeScriptFilename rejects Windows DOS device names, ADS, traversal, and illegal chars */
+    {
+        WB_ASSERT(AppBackend::sanitizeScriptFilename("my_script-1.lua") == "my_script-1.lua");
+        WB_ASSERT(AppBackend::sanitizeScriptFilename("custom") == "custom.lua");
+        WB_ASSERT(AppBackend::sanitizeScriptFilename("CON.lua").empty());
+        WB_ASSERT(AppBackend::sanitizeScriptFilename("con").empty());
+        WB_ASSERT(AppBackend::sanitizeScriptFilename("NUL.lua").empty());
+        WB_ASSERT(AppBackend::sanitizeScriptFilename("PRN.lua").empty());
+        WB_ASSERT(AppBackend::sanitizeScriptFilename("AUX.lua").empty());
+        WB_ASSERT(AppBackend::sanitizeScriptFilename("COM1.lua").empty());
+        WB_ASSERT(AppBackend::sanitizeScriptFilename("LPT9.lua").empty());
+        WB_ASSERT(AppBackend::sanitizeScriptFilename("a:b.lua").empty());
+        WB_ASSERT(AppBackend::sanitizeScriptFilename("../escape.lua").empty());
+        WB_ASSERT(AppBackend::sanitizeScriptFilename("..").empty());
+        WB_ASSERT(AppBackend::sanitizeScriptFilename(".hidden.lua").empty());
+        WB_ASSERT(AppBackend::sanitizeScriptFilename("bad space.lua").empty());
+        WB_ASSERT(AppBackend::sanitizeScriptFilename("dir/file.lua").empty());
+    }
+
+    /* 2. BDPI-051: per-field type-safe loadConfig preserves valid fields when one field has wrong JSON type */
+    {
+        std::wstring cfgPath = AppBackend::appDataDirW() + L"\\config.json";
+        const std::string mixedJson = R"JSON({
+            "lang": "en",
+            "theme": "ocean",
+            "active_preset": 13,
+            "custom_cmdline": "--dpi-desync=fake --dpi-desync-ttl=14",
+            "autotest_suite": 2,
+            "tg_port": "corrupted_string_type",
+            "pro_mode": 9999,
+            "hostlist": "custom.example.org",
+            "tg_lan_pass": "keep_this_secret"
+        })JSON";
+        HANDLE h = CreateFileW(cfgPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        WB_ASSERT(h != INVALID_HANDLE_VALUE);
+        DWORD written = 0;
+        WriteFile(h, mixedJson.data(), static_cast<DWORD>(mixedJson.size()), &written, nullptr);
+        CloseHandle(h);
+
+        json initMsg;
+        {
+            AppBackend backend([&](std::string msg) {
+                json p = json::parse(msg);
+                if (p.value("type", "") == "init") initMsg = p;
+            });
+            backend.handleMessage(R"({"cmd":"ready"})");
+            /* BDPI-057: pollTick must safely reap finished background tasks without blocking */
+            backend.pollTick();
+        }
+        WB_ASSERT(initMsg.contains("cfg"));
+        WB_ASSERT(initMsg["lang"].get<std::string>() == "en");
+        WB_ASSERT(initMsg["theme"].get<std::string>() == "ocean");
+        WB_ASSERT(initMsg["pro_mode"].get<bool>() == false); /* fallback default for wrong type */
+        WB_ASSERT(initMsg["cfg"]["fake_ttl"].get<int>() == 14);
+        WB_ASSERT(initMsg["cfg"]["tg_port"].get<int>() == 1080); /* fallback default for corrupt field */
+        WB_ASSERT(initMsg["cfg"]["hostlist"].get<std::string>() == "custom.example.org");
+        WB_ASSERT(initMsg["cfg"]["tg_lan_pass"].get<std::string>() == "keep_this_secret");
+    }
+}
+
 int main() {
     wchar_t tmpDir[MAX_PATH] = {0};
     GetTempPathW(MAX_PATH, tmpDir);
@@ -147,6 +325,8 @@ int main() {
 
     RUN_WB(test_web_cmdline_presets_and_fuzz);
     RUN_WB(test_web_backend_chaos_json_and_flood);
+    RUN_WB(test_web_backend_p1_security_and_persistence);
+    RUN_WB(test_web_backend_p3_config_and_sanitization);
 
     /* Best-effort cleanup of temp test config */
     DeleteFileW((isoDir + L"\\config.json").c_str());

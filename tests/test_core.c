@@ -1034,17 +1034,22 @@ static void test_zapret2_techniques_and_circular(void) {
     engine_circular_reset();
     TEST_ASSERT(engine_circular_learned_count() == 0);
     uint32_t dst_ip = ipv4_be("142.250.74.14");
-    int idx0 = circular_on_outbound_ch("youtube.com", dst_ip, 50001, 443, 1000);
+    uint8_t dst_key1[16] = {0};
+    memcpy(dst_key1, &dst_ip, 4);
+    int idx0 = circular_on_outbound_ch("youtube.com", dst_key1, 0, 50001, 443, 1000);
     TEST_ASSERT(idx0 == 0);
     /* Retransmit 1 (same seq) -> fail_count=1, still idx 0 */
-    int idx1 = circular_on_outbound_ch("youtube.com", dst_ip, 50001, 443, 1000);
+    int idx1 = circular_on_outbound_ch("youtube.com", dst_key1, 0, 50001, 443, 1000);
     TEST_ASSERT(idx1 == 0);
     /* Retransmit 2 (same seq) -> fail_count=2 -> rotates to idx 1! */
-    int idx2 = circular_on_outbound_ch("youtube.com", dst_ip, 50001, 443, 1000);
+    int idx2 = circular_on_outbound_ch("youtube.com", dst_key1, 0, 50001, 443, 1000);
     TEST_ASSERT(idx2 == 1);
     TEST_ASSERT(engine_circular_learned_count() == 1);
     /* Other domain unaffected (still idx 0) */
-    TEST_ASSERT(circular_on_outbound_ch("discord.com", ipv4_be("162.159.135.42"), 50002, 443, 2000) == 0);
+    uint32_t dst_ip2 = ipv4_be("162.159.135.42");
+    uint8_t dst_key2[16] = {0};
+    memcpy(dst_key2, &dst_ip2, 4);
+    TEST_ASSERT(circular_on_outbound_ch("discord.com", dst_key2, 0, 50002, 443, 2000) == 0);
     engine_circular_reset();
 }
 
@@ -1130,9 +1135,10 @@ static DWORD WINAPI lua_chaos_thread_proc(LPVOID p) {
             lua_engine_on_udp("1.1.1.1", 51820, 51820, 148, 0, 0, 1, &r, &t, &pad);
         }
         /* Concurrently hammer Circular failover */
-        circular_on_outbound_ch("youtube.com", 0x01020304u, (uint16_t)(40000 + arg->id), htons(443), (uint32_t)(1000 + (i / 3)));
+        uint8_t chaos_ip[16] = { 0x04, 0x03, 0x02, 0x01 };
+        circular_on_outbound_ch("youtube.com", chaos_ip, 0, (uint16_t)(40000 + arg->id), htons(443), (uint32_t)(1000 + (i / 3)));
         if (i % 7 == 0) {
-            circular_on_inbound_rst(0x01020304u, htons(443), (uint16_t)(40000 + arg->id));
+            circular_on_inbound_rst(chaos_ip, 0, htons(443), (uint16_t)(40000 + arg->id));
         }
         if (i % 40 == 0) {
             engine_circular_reset();
@@ -1143,7 +1149,7 @@ static DWORD WINAPI lua_chaos_thread_proc(LPVOID p) {
 
 static void test_chaos_fuzz_and_security(void) {
     /* 1. Verify g_real_google_clienthello is exact 517B and dynamic SNI patch preserves GREASE 0x2a2a at 114..115 */
-    TEST_ASSERT(sizeof(g_real_google_clienthello) == 517u);
+    _Static_assert(sizeof(g_real_google_clienthello) == 517u, "g_real_google_clienthello must be 517 bytes");
     TEST_ASSERT(g_real_google_clienthello[112] == 0x01 && g_real_google_clienthello[113] == 0x93);
     TEST_ASSERT(g_real_google_clienthello[114] == 0x2a && g_real_google_clienthello[115] == 0x2a);
 
@@ -1239,6 +1245,528 @@ static void test_chaos_fuzz_and_security(void) {
     engine_circular_reset();
 }
 
+static int is_valid_hostfakesplit_rfc_sni(const uint8_t *buf, UINT len) {
+    if (!buf || len < 3 || len > 255) return 0;
+    if (buf[0] == '.' || buf[len - 1] == '.') return 0;
+    UINT label_len = 0;
+    int has_dot = 0;
+    for (UINT i = 0; i < len; i++) {
+        unsigned char c = buf[i];
+        if (c == '.') {
+            if (label_len == 0 || label_len > 63) return 0;
+            has_dot = 1;
+            label_len = 0;
+        } else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+            label_len++;
+            if (label_len > 63) return 0;
+        } else {
+            return 0;
+        }
+    }
+    return has_dot && label_len > 0 && label_len <= 63;
+}
+
+static void test_p0_security_and_desync_regressions(void) {
+    char err[256];
+
+    /* 1. BDPI-042: Lua pcall/xpcall MUST NOT swallow timeout hook */
+    {
+        ULONGLONG t0 = GetTickCount64();
+        const char *pcall_bypass = "while true do pcall(function() while true do end end) end\n";
+        TEST_ASSERT(engine_lua_load_string(pcall_bypass, "pcall_bypass.lua", err, sizeof(err)) == 0);
+        TEST_ASSERT((GetTickCount64() - t0) < 2000u);
+
+        t0 = GetTickCount64();
+        const char *xpcall_bypass =
+            "while true do xpcall(function() while true do end end, function() while true do end end) end\n";
+        TEST_ASSERT(engine_lua_load_string(xpcall_bypass, "xpcall_bypass.lua", err, sizeof(err)) == 0);
+        TEST_ASSERT((GetTickCount64() - t0) < 2000u);
+
+        t0 = GetTickCount64();
+        const char *xpcall_msgh_loop =
+            "xpcall(function() error('boom') end, function() while true do end end)\n";
+        TEST_ASSERT(engine_lua_load_string(xpcall_msgh_loop, "xpcall_msgh.lua", err, sizeof(err)) == 0);
+        TEST_ASSERT((GetTickCount64() - t0) < 2000u);
+
+        /* pcall timeout inside on_tls hook must also abort cleanly */
+        const char *hook_pcall_bomb =
+            "function on_tls_client_hello(ctx)\n"
+            "  while true do pcall(function() while true do end end) end\n"
+            "  return dpi.pass()\n"
+            "end\n";
+        TEST_ASSERT(engine_lua_load_string(hook_pcall_bomb, "hook_pcall.lua", err, sizeof(err)) == 1);
+        strategy_t base = strategy_preset_hostfakesplit();
+        strategy_t out;
+        t0 = GetTickCount64();
+        lua_action_t act = lua_engine_on_tls("youtube.com", "142.250.74.14", 54321, 443, 512, 0, &base, &out);
+        TEST_ASSERT(act == LUA_ACT_FALLTHROUGH);
+        TEST_ASSERT((GetTickCount64() - t0) < 2000u);
+
+        /* Normal (non-timeout) pcall error handling must still work */
+        const char *legit_pcall =
+            "local ok, msg = pcall(function() error('expected_err') end)\n"
+            "assert(ok == false)\n"
+            "function on_tls(ctx) return dpi.pass() end\n";
+        TEST_ASSERT(engine_lua_load_string(legit_pcall, "legit_pcall.lua", err, sizeof(err)) == 1);
+    }
+
+    /* 2. BDPI-042: ReDoS via '?' quantifier and multi-quantifier on long strings must be blocked */
+    {
+        const char *q_redos =
+            "local s = string.rep('a', 30)\n"
+            "local p = string.rep('a?', 20) .. string.rep('a', 20)\n"
+            "s:find(p)\n";
+        TEST_ASSERT(engine_lua_load_string(q_redos, "q_redos.lua", err, sizeof(err)) == 0);
+
+        const char *cubic_redos =
+            "string.find(string.rep('a', 2000), '.*.*b')\n";
+        TEST_ASSERT(engine_lua_load_string(cubic_redos, "cubic_redos.lua", err, sizeof(err)) == 0);
+
+        /* Plain search on <=4096 bytes must still succeed */
+        const char *legit_plain =
+            "local i = string.find(string.rep('a', 2000) .. 'target', 'target', 1, true)\n"
+            "assert(i == 2001)\n"
+            "local m = string.match('r1---sn.youtube.com', '^[a-z0-9%-]+%.youtube%.com$')\n"
+            "assert(m == 'r1---sn.youtube.com')\n";
+        TEST_ASSERT(engine_lua_load_string(legit_plain, "legit_plain.lua", err, sizeof(err)) == 1);
+        engine_lua_unload();
+    }
+
+    /* 3. BDPI-025: SYNDATA on cold hop_cache must drop FOOL_BADSEQ and enforce FOOL_BADSUM */
+    {
+        uint8_t syn_pkt[64];
+        memset(syn_pkt, 0, sizeof(syn_pkt));
+        WINDIVERT_IPHDR *ip = (WINDIVERT_IPHDR *)syn_pkt;
+        WINDIVERT_TCPHDR *tcp = (WINDIVERT_TCPHDR *)(syn_pkt + 20);
+        ip->Version = 4;
+        ip->HdrLength = 5;
+        ip->Length = htons(40);
+        ip->TTL = 64;
+        ip->Protocol = IPPROTO_TCP;
+        ip->SrcAddr = ipv4_be("192.168.1.10");
+        ip->DstAddr = ipv4_be("203.0.113.55");
+        tcp->SrcPort = htons(54321);
+        tcp->DstPort = htons(443);
+        tcp->SeqNum = htonl(0x12345678u);
+        tcp->HdrLength = 5;
+        tcp->Syn = 1;
+        tcp->Window = htons(65535);
+
+        /* Cold hop cache */
+        memset(g_hop_cache, 0, sizeof(g_hop_cache));
+        if (fast_bridge_is_loaded()) g_fast_bridge.hop_cache_clear();
+
+        strategy_t st = strategy_preset_syndata();
+        st.fooling = FOOL_BADSEQ; /* Hostile/legacy config that used to poison TCP 3-way handshake */
+        st.autottl_delta = 2;
+        st.fake_ttl = 8;
+
+        uint8_t syn_ttl = 0;
+        fooling_flags_t syn_fool = FOOL_NONE;
+        resolve_syndata_params(&st, ip, &syn_ttl, &syn_fool);
+        TEST_ASSERT((syn_fool & FOOL_BADSEQ) == 0);
+        TEST_ASSERT((syn_fool & FOOL_BADSUM) != 0);
+
+        WINDIVERT_ADDRESS addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.Outbound = 1;
+        uint8_t out_valid[256], out_fake[256];
+        UINT len_valid = 0, len_fake = 0;
+        TEST_ASSERT(build_fake_tcp_packet(syn_pkt, 40, 0x12345678u, g_real_google_clienthello, 64,
+                                          syn_ttl, FOOL_NONE, 0, out_valid, &len_valid, &addr) == 1);
+        TEST_ASSERT(build_fake_tcp_packet(syn_pkt, 40, 0x12345678u, g_real_google_clienthello, 64,
+                                          syn_ttl, syn_fool, 0, out_fake, &len_fake, &addr) == 1);
+        WINDIVERT_TCPHDR *tv = (WINDIVERT_TCPHDR *)(out_valid + 20);
+        WINDIVERT_TCPHDR *tf = (WINDIVERT_TCPHDR *)(out_fake + 20);
+        TEST_ASSERT(tf->SeqNum == htonl(0x12345678u));
+        TEST_ASSERT(tf->Checksum == (uint16_t)(tv->Checksum ^ 0xFFFFu));
+
+        /* Warm hop cache (measured 12 hops, autottl_delta=2 -> eff_ttl=10 < 12 -> safe TTL without BADSEQ) */
+        hop_cache_record(ip->DstAddr, 52); /* initial 64 -> 12 hops */
+        resolve_syndata_params(&st, ip, &syn_ttl, &syn_fool);
+        TEST_ASSERT(syn_ttl == 10);
+        TEST_ASSERT((syn_fool & FOOL_BADSEQ) == 0);
+    }
+
+    /* 4. BDPI-026: HOSTFAKESPLIT on Win10/11 (no TCP TS), IPv6, and valid RFC SNI generation */
+    {
+        uint8_t pkt_no_ts[128];
+        build_ipv4_tcp_template(pkt_no_ts, 20);
+        WINDIVERT_IPHDR *ip4 = (WINDIVERT_IPHDR *)pkt_no_ts;
+        WINDIVERT_TCPHDR *tcp4 = (WINDIVERT_TCPHDR *)(pkt_no_ts + 20);
+        ip4->DstAddr = ipv4_be("203.0.113.77");
+        TEST_ASSERT(tcp_packet_has_timestamp(pkt_no_ts, 40, tcp4) == 0);
+
+        memset(g_hop_cache, 0, sizeof(g_hop_cache));
+        if (fast_bridge_is_loaded()) g_fast_bridge.hop_cache_clear();
+
+        strategy_t hfs = strategy_preset_hostfakesplit();
+        hfs.fooling = (fooling_flags_t)(FOOL_BADSEQ | FOOL_BADTS); /* Legacy Win10/11 failing combo */
+        uint8_t out_ttl = 0;
+        fooling_flags_t out_fool = FOOL_NONE;
+        resolve_hostfakesplit_params(&hfs, ip4, pkt_no_ts, 40, tcp4, 8, &out_ttl, &out_fool);
+        TEST_ASSERT((out_fool & FOOL_BADSEQ) == 0);
+        TEST_ASSERT((out_fool & FOOL_BADTS) == 0); /* Dropped because no TS option in packet */
+        TEST_ASSERT((out_fool & FOOL_BADSUM) != 0);
+
+        /* Verify build_fake_tcp_packet preserves exact SeqNum (does NOT fall back to BADSEQ!) */
+        WINDIVERT_ADDRESS addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.Outbound = 1;
+        uint8_t out_pkt[256];
+        UINT out_len = 0;
+        const uint8_t sample[16] = "abcde1234.ya.ru";
+        TEST_ASSERT(build_fake_tcp_packet(pkt_no_ts, 40, 100120u, sample, 15,
+                                          out_ttl, out_fool, 0, out_pkt, &out_len, &addr) == 1);
+        WINDIVERT_TCPHDR *ftcp = (WINDIVERT_TCPHDR *)(out_pkt + 20);
+        TEST_ASSERT(ftcp->SeqNum == htonl(100120u));
+
+        /* IPv4 WITH TCP Timestamp option (NOP, NOP, TS Kind=8 Len=10) -> FOOL_BADTS preserved */
+        uint8_t pkt_ts[128];
+        memset(pkt_ts, 0, sizeof(pkt_ts));
+        memcpy(pkt_ts, pkt_no_ts, 40);
+        WINDIVERT_IPHDR *ip_ts = (WINDIVERT_IPHDR *)pkt_ts;
+        WINDIVERT_TCPHDR *tcp_ts = (WINDIVERT_TCPHDR *)(pkt_ts + 20);
+        ip_ts->Length = htons(52 + 20);
+        tcp_ts->HdrLength = 8; /* 32 bytes TCP header */
+        pkt_ts[40] = 1; pkt_ts[41] = 1; /* NOP, NOP */
+        pkt_ts[42] = 8; pkt_ts[43] = 10; /* Kind=8, Len=10 */
+        pkt_ts[44] = 0x10; pkt_ts[45] = 0x20; pkt_ts[46] = 0x30; pkt_ts[47] = 0x40;
+        TEST_ASSERT(tcp_packet_has_timestamp(pkt_ts, 52, tcp_ts) == 1);
+        resolve_hostfakesplit_params(&hfs, ip_ts, pkt_ts, 52, tcp_ts, 8, &out_ttl, &out_fool);
+        TEST_ASSERT((out_fool & FOOL_BADSEQ) == 0);
+        TEST_ASSERT((out_fool & FOOL_BADTS) != 0);
+
+        /* IPv6 (ip_hdr == NULL) with FOOL_BADSEQ only -> must enforce FOOL_BADSUM */
+        uint8_t pkt6[128];
+        build_ipv6_tcp_template(pkt6, 20);
+        WINDIVERT_TCPHDR *tcp6 = (WINDIVERT_TCPHDR *)(pkt6 + 40);
+        hfs.fooling = FOOL_BADSEQ;
+        resolve_hostfakesplit_params(&hfs, NULL, pkt6, 60, tcp6, 8, &out_ttl, &out_fool);
+        TEST_ASSERT((out_fool & FOOL_BADSEQ) == 0);
+        TEST_ASSERT((out_fool & FOOL_BADSUM) != 0);
+
+        /* Valid RFC 1035 fake SNI generation across edge lengths (no "ya.ruaaaaaaaa" TLD garbage!) */
+        uint8_t fsni[256];
+        _snprintf_s(hfs.fake_host, sizeof(hfs.fake_host), _TRUNCATE, "ya.ru");
+        const UINT test_lens[] = { 4, 5, 6, 7, 15, 32, 64, 140 };
+        for (size_t i = 0; i < sizeof(test_lens) / sizeof(test_lens[0]); i++) {
+            UINT tl = test_lens[i];
+            memset(fsni, 0, sizeof(fsni));
+            UINT got = build_hostfakesplit_sni(&hfs, tl, fsni);
+            TEST_ASSERT(got == tl);
+            TEST_ASSERT(is_valid_hostfakesplit_rfc_sni(fsni, got) == 1);
+            if (tl == 15) {
+                TEST_ASSERT(memcmp(fsni + tl - 6, ".ya.ru", 6) == 0);
+            }
+        }
+    }
+}
+
+static void test_p1_audit_regressions(void) {
+    char err[256];
+
+    /* 1. BDPI-001 & BDPI-002: Lua load/unload while suspended must not leak or silently skip unload */
+    {
+        const char *ok_lua = "function on_tls_client_hello(ctx) return dpi.pass() end\n";
+        TEST_ASSERT(engine_lua_load_string(ok_lua, "p1_s1.lua", err, sizeof(err)) == 1);
+        TEST_ASSERT(engine_lua_is_active() == 1);
+        TEST_ASSERT(engine_lua_has_tls_hook() == 1);
+        TEST_ASSERT(engine_lua_has_udp_hook() == 0);
+
+        engine_lua_set_suspended(1);
+        /* Loading a replacement script while suspended must succeed cleanly (no VM/budget leak) */
+        const char *ok_lua2 = "function on_udp_packet(ctx) return dpi.pass() end\n";
+        TEST_ASSERT(engine_lua_load_string(ok_lua2, "p1_s2.lua", err, sizeof(err)) == 1);
+        TEST_ASSERT(engine_lua_has_tls_hook() == 0);
+        TEST_ASSERT(engine_lua_has_udp_hook() == 1);
+        /* Unloading while suspended MUST actually unload the VM */
+        engine_lua_unload();
+        TEST_ASSERT(engine_lua_is_active() == 0);
+        engine_lua_set_suspended(0);
+    }
+
+    /* 2. BDPI-046: lua_engine_load_file must open UTF-8 paths with Cyrillic characters */
+    {
+        wchar_t tmpDir[MAX_PATH] = {0};
+        DWORD n = GetTempPathW(MAX_PATH, tmpDir);
+        TEST_ASSERT(n > 0 && n < MAX_PATH);
+        wchar_t wfile[MAX_PATH] = {0};
+        _snwprintf_s(wfile, MAX_PATH, _TRUNCATE, L"%sBypassDPI_\x0442\x0435\x0441\x0442_%lu.lua",
+                     tmpDir, (unsigned long)GetCurrentProcessId());
+        FILE *fp = NULL;
+        TEST_ASSERT(_wfopen_s(&fp, wfile, L"wb") == 0 && fp != NULL);
+        const char *body = "function on_tls(ctx) return dpi.pass() end\n";
+        fwrite(body, 1, strlen(body), fp);
+        fclose(fp);
+
+        char utf8Path[1024] = {0};
+        int ulen = WideCharToMultiByte(CP_UTF8, 0, wfile, -1, utf8Path, (int)sizeof(utf8Path), NULL, NULL);
+        TEST_ASSERT(ulen > 0);
+        TEST_ASSERT(engine_lua_load_file(utf8Path, err, sizeof(err)) == 1);
+        TEST_ASSERT(engine_lua_is_active() == 1);
+        TEST_ASSERT(engine_lua_has_tls_hook() == 1);
+        engine_lua_unload();
+        DeleteFileW(wfile);
+    }
+
+    /* 3. BDPI-031 & BDPI-032: WinDivert filter has !loopback and enables AutoTTL when Lua TLS hook active */
+    {
+        char flt[1024];
+        strategy_t st = strategy_preset_split();
+        st.autottl_delta = 0;
+        st.auto_circular = 0;
+        st.wgobfs = 0;
+
+        engine_build_windivert_filter(&st, 0, 0, flt, sizeof(flt));
+        TEST_ASSERT(strncmp(flt, "!loopback and ", 14) == 0);
+        TEST_ASSERT(strstr(flt, "inbound and tcp.SrcPort == 443") == NULL);
+        TEST_ASSERT(strstr(flt, "udp.PayloadLength == 148") == NULL);
+
+        /* Active Lua TLS hook MUST turn on inbound SYN-ACK capture for AutoTTL */
+        engine_build_windivert_filter(&st, 1, 0, flt, sizeof(flt));
+        TEST_ASSERT(strncmp(flt, "!loopback and ", 14) == 0);
+        TEST_ASSERT(strstr(flt, "inbound and tcp.SrcPort == 443 and tcp.Syn and tcp.Ack") != NULL);
+
+        /* Active Lua UDP hook MUST turn on WG/UDP capture */
+        engine_build_windivert_filter(&st, 0, 1, flt, sizeof(flt));
+        TEST_ASSERT(strstr(flt, "udp.PayloadLength == 148") != NULL);
+    }
+
+    /* 4. BDPI-028 & BDPI-030: DESYNC_FAKE on 2nd PQ segment (allow_fake=0, wssize=0, seqovl=0) returns 0 */
+    {
+        uint8_t pkt[128];
+        build_ipv4_tcp_template(pkt, 20);
+        WINDIVERT_IPHDR *ip = (WINDIVERT_IPHDR *)pkt;
+        WINDIVERT_TCPHDR *tcp = (WINDIVERT_TCPHDR *)(pkt + 20);
+        WINDIVERT_ADDRESS addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.Outbound = 1;
+
+        strategy_t st = strategy_preset_fake();
+        st.wssize = 0;
+        st.seqovl = 16; /* Must be ignored on 2nd segment (allow_fake=0) -> eff_seqovl=0 -> returns 0! */
+        int handled = apply_strategy_to_segment(INVALID_HANDLE_VALUE, &addr, pkt, 60, ip, NULL, tcp,
+                                                pkt + 40, 20, 0, 0, 0, "pq-seg2", &st);
+        TEST_ASSERT(handled == 0);
+
+        /* Truncated packet must fail WinDivertHelperParsePacket cleanly in build_fake_tcp_packet */
+        uint8_t bad_orig[10];
+        memset(bad_orig, 0, sizeof(bad_orig));
+        uint8_t out_bad[64];
+        UINT out_bad_len = 0;
+        TEST_ASSERT(build_fake_tcp_packet(bad_orig, 10, 1, bad_orig, 4, 8, FOOL_BADSUM, 0,
+                                          out_bad, &out_bad_len, &addr) == 0);
+    }
+
+    /* 5. BDPI-054: engine_cancel_http aborts engine_http_get_text immediately */
+    {
+        engine_cancel_http();
+        char *buf = NULL;
+        size_t len = 0;
+        TEST_ASSERT(engine_http_get_text("https://example.com/", 5000, &buf, &len) == 0);
+        TEST_ASSERT(buf == NULL && len == 0);
+        engine_reset_http_cancel();
+    }
+}
+
+static void test_p2_audit_regressions(void) {
+    /* 1. BDPI-033: IPv6 AutoTTL hop_cache6 + AutoCircular IPv6 + IPv6 DNS sinkhole check */
+    {
+        uint8_t ip6_a[16] = {0x2a,0x00,0x14,0x50,0x40,0x10,0x0c,0x08,0,0,0,0,0,0,0,0x64};
+        uint8_t hops = 0;
+        memset(g_hop6_cache, 0, sizeof(g_hop6_cache));
+        TEST_ASSERT(hop6_cache_lookup(ip6_a, &hops) == 0);
+        hop6_cache_record(ip6_a, 52); /* 64 - 52 = 12 hops */
+        TEST_ASSERT(hop6_cache_lookup(ip6_a, &hops) == 1 && hops == 12);
+
+        WINDIVERT_IPV6HDR ip6_hdr;
+        memset(&ip6_hdr, 0, sizeof(ip6_hdr));
+        memcpy(ip6_hdr.DstAddr, ip6_a, 16);
+        strategy_t st = strategy_preset_hostfakesplit();
+        st.autottl_delta = 2; st.autottl_min = 3; st.autottl_max = 20; st.fake_ttl = 8;
+        TEST_ASSERT(resolve_effective_fake_ttl_ex(&st, NULL, &ip6_hdr) == 10);
+
+        /* IPv6 AutoCircular rotates on 2 IPv6 RSTs */
+        engine_circular_reset();
+        TEST_ASSERT(circular_on_outbound_ch("ipv6.youtube.com", ip6_a, 1, htons(51000), htons(443), 100) == 0);
+        circular_on_inbound_rst(ip6_a, 1, htons(443), htons(51000));
+        TEST_ASSERT(circular_on_outbound_ch("ipv6.youtube.com", ip6_a, 1, htons(51001), htons(443), 200) == 0);
+        circular_on_inbound_rst(ip6_a, 1, htons(443), htons(51001));
+        TEST_ASSERT(circular_on_outbound_ch("ipv6.youtube.com", ip6_a, 1, htons(51002), htons(443), 300) == 1);
+        engine_circular_reset();
+
+        TEST_ASSERT(is_dns_sinkhole_ip("::1") == 1);
+        TEST_ASSERT(is_dns_sinkhole_ip("::") == 1);
+        TEST_ASSERT(is_dns_sinkhole_ip("2606:4700:4700::1111") == 0);
+    }
+
+    /* 2. BDPI-034: build_udp_ip_fragments MUST reject already-fragmented IPv4 packets */
+    {
+        uint8_t udp_pkt[96];
+        memset(udp_pkt, 0, sizeof(udp_pkt));
+        udp_pkt[0] = 0x45;
+        udp_pkt[2] = 0; udp_pkt[3] = 20 + 8 + 32;
+        udp_pkt[8] = 64; udp_pkt[9] = IPPROTO_UDP;
+        WINDIVERT_UDPHDR *u = (WINDIVERT_UDPHDR *)(udp_pkt + 20);
+        u->SrcPort = htons(55555); u->DstPort = htons(443); u->Length = htons(8 + 32);
+
+        WINDIVERT_ADDRESS addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.Outbound = 1;
+        uint8_t sc[128], f1[128], f2[128];
+        UINT l1 = 0, l2 = 0;
+
+        /* MF=1 -> must reject */
+        udp_pkt[6] = 0x20; udp_pkt[7] = 0x00;
+        TEST_ASSERT(build_udp_ip_fragments(udp_pkt, 60, 20, sc, f1, &l1, f2, &l2, &addr) == 0);
+        /* Non-zero FragOff -> must reject */
+        udp_pkt[6] = 0x00; udp_pkt[7] = 0x02;
+        TEST_ASSERT(build_udp_ip_fragments(udp_pkt, 60, 20, sc, f1, &l1, f2, &l2, &addr) == 0);
+        /* DF=1, FragOff=0 -> unfragmented, must succeed */
+        udp_pkt[6] = 0x40; udp_pkt[7] = 0x00;
+        TEST_ASSERT(build_udp_ip_fragments(udp_pkt, 60, 20, sc, f1, &l1, f2, &l2, &addr) == 1);
+    }
+
+    /* 3. BDPI-013: apply_wssize_scale_to_syn patches TCP Window Scale (Kind=3, Len=3) & filter captures SYN */
+    {
+        uint8_t syn_pkt[64];
+        memset(syn_pkt, 0, sizeof(syn_pkt));
+        WINDIVERT_IPHDR *ip = (WINDIVERT_IPHDR *)syn_pkt;
+        ip->Version = 4; ip->HdrLength = 5; ip->Length = htons(48); ip->TTL = 64; ip->Protocol = IPPROTO_TCP;
+        WINDIVERT_TCPHDR *tcp = (WINDIVERT_TCPHDR *)(syn_pkt + 20);
+        tcp->Syn = 1; tcp->HdrLength = 7; /* 28B TCP header = 20B + 8B options */
+        /* MSS(4B) + NOP(1B) + WScale(3B: kind=3, len=3, shift=8) */
+        syn_pkt[40] = 2; syn_pkt[41] = 4; syn_pkt[42] = 0x05; syn_pkt[43] = 0xB4;
+        syn_pkt[44] = 1;
+        syn_pkt[45] = 3; syn_pkt[46] = 3; syn_pkt[47] = 8;
+
+        TEST_ASSERT(apply_wssize_scale_to_syn(syn_pkt, 48, tcp, 6, NULL) == 1);
+        TEST_ASSERT(syn_pkt[47] == 6);
+        /* Already equal -> returns 0 */
+        TEST_ASSERT(apply_wssize_scale_to_syn(syn_pkt, 48, tcp, 6, NULL) == 0);
+
+        strategy_t st = strategy_preset_split();
+        st.wssize = 1;
+        st.wssize_scale = 6;
+        char flt[1024];
+        engine_build_windivert_filter(&st, 0, 0, flt, sizeof(flt));
+        TEST_ASSERT(strstr(flt, "tcp.Syn") != NULL);
+    }
+
+    /* 4. BDPI-059: C11 O(labels) hostlist hash index & O(log M) merged IP intervals accuracy */
+    {
+        fast_bridge_set_enabled(0);
+        engine_set_hostlist("Example.COM\n*.sub.test.org\nfoo.bar.baz\n");
+        TEST_ASSERT(c_hostlist_contains("example.com") == 1);
+        TEST_ASSERT(c_hostlist_contains("API.EXAMPLE.COM") == 1);
+        TEST_ASSERT(c_hostlist_contains("notexample.com") == 0);
+        TEST_ASSERT(c_hostlist_contains("a.b.sub.test.org") == 1);
+        TEST_ASSERT(c_hostlist_contains("test.org") == 0);
+
+        /* Adjacent & overlapping CIDRs merged cleanly (10.0.0.0/24 + 10.0.1.0/24 + 255.255.255.255/32) */
+        engine_set_ip_ranges("10.0.1.0/24\n10.0.0.0/24\n10.0.0.128/25\n255.255.255.255/32\n");
+        TEST_ASSERT(c_ip_range_contains(ipv4_be("10.0.0.1")) == 1);
+        TEST_ASSERT(c_ip_range_contains(ipv4_be("10.0.1.254")) == 1);
+        TEST_ASSERT(c_ip_range_contains(ipv4_be("10.0.2.0")) == 0);
+        TEST_ASSERT(c_ip_range_contains(ipv4_be("255.255.255.255")) == 1);
+        TEST_ASSERT(c_ip_range_contains(ipv4_be("255.255.255.254")) == 0);
+
+        engine_set_hostlist("");
+        engine_set_ip_ranges("");
+        fast_bridge_reload_from_env();
+    }
+}
+
+static void test_p3_audit_regressions(void) {
+    /* 1. BDPI-039: RFC 6066 multi-entry ServerNameList + TLS record boundary enforcement (C11 & Rust parity) */
+    {
+        const char *sni_str = "multi.youtube.com";
+        const size_t sni_len = strlen(sni_str);
+        const uint8_t unk[6] = { 0x01, 0x00, 0x03, 'f', 'o', 'o' };
+        const size_t list_len = sizeof(unk) + 1 + 2 + sni_len;
+        const size_t ext_sni_body = 2 + list_len;
+        const size_t ext_total = 4 + ext_sni_body;
+        const size_t hs_body = 2 + 32 + 1 + 4 + 2 + 2 + ext_total;
+        const size_t total = 5 + 4 + hs_body;
+
+        uint8_t ch[256];
+        size_t p = 0;
+        ch[p++] = 0x16; ch[p++] = 0x03; ch[p++] = 0x01;
+        ch[p++] = (uint8_t)((total - 5) >> 8); ch[p++] = (uint8_t)((total - 5) & 0xFF);
+        ch[p++] = 0x01;
+        ch[p++] = (uint8_t)(hs_body >> 16); ch[p++] = (uint8_t)((hs_body >> 8) & 0xFF); ch[p++] = (uint8_t)(hs_body & 0xFF);
+        ch[p++] = 0x03; ch[p++] = 0x03;
+        for (int i = 0; i < 32; i++) ch[p++] = (uint8_t)(i + 1);
+        ch[p++] = 0x00;
+        ch[p++] = 0x00; ch[p++] = 0x02; ch[p++] = 0x13; ch[p++] = 0x01;
+        ch[p++] = 0x01; ch[p++] = 0x00;
+        ch[p++] = (uint8_t)(ext_total >> 8); ch[p++] = (uint8_t)(ext_total & 0xFF);
+        ch[p++] = 0x00; ch[p++] = 0x00;
+        ch[p++] = (uint8_t)(ext_sni_body >> 8); ch[p++] = (uint8_t)(ext_sni_body & 0xFF);
+        ch[p++] = (uint8_t)(list_len >> 8); ch[p++] = (uint8_t)(list_len & 0xFF);
+        memcpy(ch + p, unk, sizeof(unk)); p += sizeof(unk);
+        ch[p++] = 0x00;
+        ch[p++] = (uint8_t)(sni_len >> 8); ch[p++] = (uint8_t)(sni_len & 0xFF);
+        memcpy(ch + p, sni_str, sni_len); p += sni_len;
+        TEST_ASSERT(p == total);
+
+        UINT c_off = 0, c_len = 0;
+        TEST_ASSERT(c_find_sni(ch, (UINT)p, &c_off, &c_len) == 1);
+        TEST_ASSERT(c_len == (UINT)sni_len && memcmp(ch + c_off, sni_str, sni_len) == 0);
+
+        if (fast_bridge_is_loaded()) {
+            uint32_t r_off = 0, r_len = 0;
+            TEST_ASSERT(g_fast_bridge.find_sni(ch, (uint32_t)p, &r_off, &r_len) == 1);
+            TEST_ASSERT(r_off == c_off && r_len == c_len);
+        }
+
+        /* Coalesced 2nd TLS record beyond rec_len must NOT be scanned by C11 or Rust */
+        uint8_t coalesced[96];
+        size_t q = 0;
+        coalesced[q++] = 0x16; coalesced[q++] = 0x03; coalesced[q++] = 0x01;
+        coalesced[q++] = 0x00; coalesced[q++] = 0x2F;
+        coalesced[q++] = 0x01; coalesced[q++] = 0x00; coalesced[q++] = 0x00; coalesced[q++] = 0x2B;
+        coalesced[q++] = 0x03; coalesced[q++] = 0x03;
+        for (int i = 0; i < 32; i++) coalesced[q++] = (uint8_t)(i + 1);
+        coalesced[q++] = 0x00;
+        coalesced[q++] = 0x00; coalesced[q++] = 0x02; coalesced[q++] = 0x13; coalesced[q++] = 0x01;
+        coalesced[q++] = 0x01; coalesced[q++] = 0x00;
+        coalesced[q++] = 0x00; coalesced[q++] = 0x40; /* Claims more extensions than rec_len */
+        TEST_ASSERT(q == 5 + 0x2F);
+        const uint8_t trail[] = { 0x00, 0x00, 0x00, 0x0C, 0x00, 0x0A, 0x00, 0x00, 0x07, 'b','a','d','.','o','r','g' };
+        memcpy(coalesced + q, trail, sizeof(trail)); q += sizeof(trail);
+
+        TEST_ASSERT(c_find_sni(coalesced, (UINT)q, &c_off, &c_len) == 0);
+        if (fast_bridge_is_loaded()) {
+            uint32_t r_off = 0, r_len = 0;
+            TEST_ASSERT(g_fast_bridge.find_sni(coalesced, (uint32_t)q, &r_off, &r_len) == 0);
+        }
+    }
+
+    /* 2. BDPI-039: 63-byte fake_host support in build_dynamic_fake_clienthello & IPv4/IPv6 MTU check */
+    {
+        strategy_t st = strategy_preset_hostfakesplit();
+        const char *long_host = "sub1.sub2.sub3.long-legitimate-sni-hostname-for-dpi.example.org"; /* 63 chars */
+        TEST_ASSERT(strlen(long_host) == 63u);
+        _snprintf_s(st.fake_host, sizeof(st.fake_host), _TRUNCATE, "%s", long_host);
+        uint8_t fake_buf[768];
+        UINT flen = build_dynamic_fake_clienthello(&st, NULL, 0, fake_buf, sizeof(fake_buf));
+        TEST_ASSERT(flen == 517u + (63u - 13u));
+        UINT s_off = 0, s_len = 0;
+        TEST_ASSERT(c_find_sni(fake_buf, flen, &s_off, &s_len) == 1);
+        TEST_ASSERT(s_len == 63u && memcmp(fake_buf + s_off, long_host, 63u) == 0);
+
+        const uint8_t ip4_hdr[20] = { 0x45 };
+        const uint8_t ip6_hdr[40] = { 0x60 };
+        _Static_assert(MAX_PACKET == 65575u, "MAX_PACKET must equal WINDIVERT_MTU_MAX (65575)");
+        TEST_ASSERT(packet_fits_ip_mtu(ip4_hdr, 65535u) == 1);
+        TEST_ASSERT(packet_fits_ip_mtu(ip4_hdr, 65536u) == 0);
+        TEST_ASSERT(packet_fits_ip_mtu(ip6_hdr, 65575u) == 1);
+        TEST_ASSERT(packet_fits_ip_mtu(ip6_hdr, 65576u) == 0);
+    }
+}
+
 int main(void) {
     RUN_TEST(test_sni_extraction);
     RUN_TEST(test_hostlist);
@@ -1255,6 +1783,10 @@ int main(void) {
     RUN_TEST(test_zapret2_techniques_and_circular);
     RUN_TEST(test_lua54_sandbox_and_hooks);
     RUN_TEST(test_chaos_fuzz_and_security);
+    RUN_TEST(test_p0_security_and_desync_regressions);
+    RUN_TEST(test_p1_audit_regressions);
+    RUN_TEST(test_p2_audit_regressions);
+    RUN_TEST(test_p3_audit_regressions);
     printf("All %d core unit tests passed.\n", g_tests_passed);
     return 0;
 }

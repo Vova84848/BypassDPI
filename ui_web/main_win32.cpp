@@ -17,6 +17,7 @@
 #include <WebView2.h>
 
 #include "app_backend.h"
+#include "app_messages.h"
 #include "resource.h"
 
 #include <atomic>
@@ -37,13 +38,6 @@
 namespace {
 
 constexpr wchar_t kWndClass[] = L"BypassDPI_WebView2_Main";
-constexpr UINT WM_JS_FLUSH       = WM_APP + 1;
-constexpr UINT WM_TRAY_UPDATE    = WM_APP + 2;
-constexpr UINT WM_HIDE_TO_TRAY   = WM_APP + 3;
-constexpr UINT WM_TRAY_CALLBACK  = WM_APP + 4;
-constexpr UINT WM_START_DRAG     = WM_APP + 5;
-constexpr UINT WM_THEME_UPDATE   = WM_APP + 6;
-constexpr UINT WM_RESTORE_WINDOW = WM_APP + 10;
 
 constexpr UINT_PTR TIMER_POLL_STATS    = 1;
 constexpr UINT_PTR TIMER_UNLOAD_WEBVIEW = 2;
@@ -93,8 +87,17 @@ ICoreWebView2Environment *g_wvEnv = nullptr;
 ICoreWebView2Controller  *g_wvController = nullptr;
 ICoreWebView2            *g_wv = nullptr;
 EventRegistrationToken    g_msgToken{};
+EventRegistrationToken    g_navToken{};
+EventRegistrationToken    g_newWinToken{};
 bool g_wvCreating = false;
+uint64_t g_wvGeneration = 0;
 bool g_quitting = false;
+
+bool isTrustedWebViewUri(LPCWSTR uri) {
+    if (!uri || !uri[0]) return false;
+    return (_wcsicmp(uri, L"about:blank") == 0) ||
+           (_wcsnicmp(uri, L"data:text/html", 14) == 0);
+}
 bool g_trayHintShown = false;
 HICON g_trayIconHandle = nullptr;
 NOTIFYICONDATAW g_nid{};
@@ -198,12 +201,12 @@ void updateTrayIconVisuals() {
 }
 
 void flushJsQueue() {
+    if (!g_wv) return; /* Не уничтожаем события пока WebView2 выгружен в трее или создаётся */
     std::deque<std::string> batch;
     {
         std::lock_guard<std::mutex> lk(g_jsQueueMutex);
         batch.swap(g_jsQueue);
     }
-    if (!g_wv) return;
     for (const auto &s : batch) {
         std::wstring ws = AppBackend::utf8ToWide(s);
         g_wv->PostWebMessageAsJson(ws.c_str());
@@ -242,8 +245,11 @@ void resizeWebView() {
 }
 
 void unloadWebViewToSaveRam() {
+    ++g_wvGeneration; /* Инвалидируем любые in-flight async COM-колбэки создания WebView2 (BDPI-049) */
     if (g_wv) {
         g_wv->remove_WebMessageReceived(g_msgToken);
+        g_wv->remove_NavigationStarting(g_navToken);
+        g_wv->remove_NewWindowRequested(g_newWinToken);
         g_wv->Release();
         g_wv = nullptr;
     }
@@ -268,28 +274,39 @@ void unloadWebViewToSaveRam() {
 void createWebView() {
     if (g_wv || g_wvCreating || !g_hwnd || g_quitting) return;
     g_wvCreating = true;
+    const uint64_t gen = ++g_wvGeneration;
 
     std::wstring userData = webViewUserDataDir();
     auto *envHandler = new ComCallback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler, HRESULT, ICoreWebView2Environment*>(
-        [](HRESULT hr, ICoreWebView2Environment *env) -> HRESULT {
-            if (FAILED(hr) || !env || g_quitting || !IsWindowVisible(g_hwnd)) {
-                g_wvCreating = false;
-                if (FAILED(hr)) {
+        [gen](HRESULT hr, ICoreWebView2Environment *env) -> HRESULT {
+            if (gen != g_wvGeneration || FAILED(hr) || !env || g_quitting || !IsWindowVisible(g_hwnd)) {
+                if (gen == g_wvGeneration) g_wvCreating = false;
+                if (gen == g_wvGeneration && FAILED(hr) && !g_quitting) {
                     MessageBoxW(g_hwnd,
                         L"Microsoft Edge WebView2 Runtime не найден.\nУстановите его с https://developer.microsoft.com/microsoft-edge/webview2/",
                         L"BypassDPI 3.0", MB_ICONERROR | MB_OK);
                 }
                 return S_OK;
             }
+            if (g_wvEnv) {
+                g_wvEnv->Release();
+                g_wvEnv = nullptr;
+            }
             g_wvEnv = env;
             g_wvEnv->AddRef();
 
             auto *ctrlHandler = new ComCallback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, HRESULT, ICoreWebView2Controller*>(
-                [](HRESULT hr2, ICoreWebView2Controller *ctrl) -> HRESULT {
-                    g_wvCreating = false;
-                    if (FAILED(hr2) || !ctrl || g_quitting || !IsWindowVisible(g_hwnd)) {
+                [gen](HRESULT hr2, ICoreWebView2Controller *ctrl) -> HRESULT {
+                    if (gen != g_wvGeneration || FAILED(hr2) || !ctrl || g_quitting || !IsWindowVisible(g_hwnd)) {
                         if (ctrl) ctrl->Close();
+                        if (gen == g_wvGeneration) g_wvCreating = false;
                         return S_OK;
+                    }
+                    g_wvCreating = false;
+                    if (g_wvController) {
+                        g_wvController->Close();
+                        g_wvController->Release();
+                        g_wvController = nullptr;
                     }
                     g_wvController = ctrl;
                     g_wvController->AddRef();
@@ -305,6 +322,7 @@ void createWebView() {
                             settings->put_AreDefaultContextMenusEnabled(FALSE);
                             settings->put_IsStatusBarEnabled(FALSE);
                             settings->put_IsZoomControlEnabled(FALSE);
+                            settings->put_AreHostObjectsAllowed(FALSE);
                             ICoreWebView2Settings3 *s3 = nullptr;
                             if (SUCCEEDED(settings->QueryInterface(IID_PPV_ARGS(&s3))) && s3) {
                                 s3->put_AreBrowserAcceleratorKeysEnabled(FALSE);
@@ -313,8 +331,41 @@ void createWebView() {
                             settings->Release();
                         }
 
+                        /* BDPI-043: запрещаем любую внешнюю навигацию и всплывающие окна в повышенном WebView2 */
+                        auto *navHandler = new ComCallback<ICoreWebView2NavigationStartingEventHandler, ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs*>(
+                            [](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs *args) -> HRESULT {
+                                LPWSTR uri = nullptr;
+                                bool allowed = false;
+                                if (SUCCEEDED(args->get_Uri(&uri)) && uri) {
+                                    allowed = isTrustedWebViewUri(uri);
+                                    CoTaskMemFree(uri);
+                                }
+                                if (!allowed) {
+                                    args->put_Cancel(TRUE);
+                                }
+                                return S_OK;
+                            });
+                        g_wv->add_NavigationStarting(navHandler, &g_navToken);
+                        navHandler->Release();
+
+                        auto *newWinHandler = new ComCallback<ICoreWebView2NewWindowRequestedEventHandler, ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs*>(
+                            [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs *args) -> HRESULT {
+                                args->put_Handled(TRUE);
+                                return S_OK;
+                            });
+                        g_wv->add_NewWindowRequested(newWinHandler, &g_newWinToken);
+                        newWinHandler->Release();
+
                         auto *msgHandler = new ComCallback<ICoreWebView2WebMessageReceivedEventHandler, ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs*>(
                             [](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs *args) -> HRESULT {
+                                LPWSTR src = nullptr;
+                                bool trusted = false;
+                                if (SUCCEEDED(args->get_Source(&src)) && src) {
+                                    trusted = isTrustedWebViewUri(src);
+                                    CoTaskMemFree(src);
+                                }
+                                if (!trusted) return S_OK;
+
                                 LPWSTR raw = nullptr;
                                 if (SUCCEEDED(args->TryGetWebMessageAsString(&raw)) && raw) {
                                     std::string utf8 = AppBackend::wideToUtf8(raw);
@@ -529,6 +580,15 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 showTrayContextMenu();
             }
             return 0;
+        case WM_QUERYENDSESSION:
+            return TRUE;
+        case WM_ENDSESSION:
+            if (wParam) {
+                g_quitting = true;
+                engine_cancel_http();
+                engine_stop();
+            }
+            return 0;
         case WM_CLOSE:
             if (!g_quitting && g_backend && g_backend->closeToTray() &&
                 (g_backend->isBypassRunning() || g_backend->isTelegramRunning() || g_backend->isAutoTestRunning())) {
@@ -604,9 +664,21 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
     g_backend = std::make_unique<AppBackend>([](std::string jsonMsg) {
         {
             std::lock_guard<std::mutex> lk(g_jsQueueMutex);
-            if (g_jsQueue.size() < 256) g_jsQueue.push_back(std::move(jsonMsg));
+            if (g_jsQueue.size() >= 256) {
+                /* Вытесняем самое старое шумное событие (stats/logs_batch), чтобы не терять финальные state-события */
+                auto it = g_jsQueue.begin();
+                for (auto cur = g_jsQueue.begin(); cur != g_jsQueue.end(); ++cur) {
+                    if (cur->find("\"type\":\"stats\"") != std::string::npos ||
+                        cur->find("\"type\":\"logs_batch\"") != std::string::npos) {
+                        it = cur;
+                        break;
+                    }
+                }
+                g_jsQueue.erase(it);
+            }
+            g_jsQueue.push_back(std::move(jsonMsg));
         }
-        if (g_hwnd) PostMessageW(g_hwnd, WM_JS_FLUSH, 0, 0);
+        if (g_hwnd && g_wv) PostMessageW(g_hwnd, WM_JS_FLUSH, 0, 0);
     });
     g_backend->setWindowHandle(g_hwnd);
     applyWindowTheme();
@@ -641,8 +713,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
         DispatchMessageW(&msg);
     }
 
+    /* Освобождаем single-instance mutex до teardown, чтобы повторный запуск не блокировался без окна */
+    if (hMutex) {
+        ReleaseMutex(hMutex);
+        CloseHandle(hMutex);
+        hMutex = nullptr;
+    }
     g_backend.reset();
-    if (hMutex) CloseHandle(hMutex);
     CoUninitialize();
     return 0;
 }

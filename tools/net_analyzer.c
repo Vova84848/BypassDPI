@@ -1,5 +1,5 @@
 #ifndef _WIN32_WINNT
-#define _WIN32_WINNT 0x0601
+#define _WIN32_WINNT 0x0A00
 #endif
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -204,20 +204,22 @@ static void check_adapters(adapter_summary_t *summary) {
 /* ------------------------------------------------------------------------- */
 
 static int skip_dns_name(const uint8_t *msg, int len, int pos) {
-    int jumped = 0;
     int steps = 0;
     while (pos < len && steps < 128) {
         uint8_t c = msg[pos];
         if (c == 0) {
             return pos + 1;
         }
-        if ((c & 0xC0) == 0xC0) {
+        if ((c & 0xC0u) == 0xC0u) {
             if (pos + 1 >= len) return -1;
             return pos + 2;
         }
+        /* RFC 1035: отклоняем зарезервированные типы меток (0x40 / 0x80) */
+        if ((c & 0xC0u) != 0) {
+            return -1;
+        }
         pos += 1 + c;
         steps++;
-        (void)jumped;
     }
     return -1;
 }
@@ -226,7 +228,7 @@ static int query_dns_1111_a(const char *domain, uint32_t *out_ip_be, int *out_ms
     uint8_t pkt[512];
     memset(pkt, 0, sizeof(pkt));
 
-    uint16_t txid = (uint16_t)(GetTickCount() ^ 0x5A3Cu);
+    uint16_t txid = (uint16_t)(GetTickCount64() ^ 0x5A3Cu);
     pkt[0] = (uint8_t)(txid >> 8);
     pkt[1] = (uint8_t)(txid & 0xFF);
     pkt[2] = 0x01; // RD=1
@@ -264,8 +266,13 @@ static int query_dns_1111_a(const char *domain, uint32_t *out_ip_be, int *out_ms
         return 0;
     }
 
-    DWORD t0 = GetTickCount();
-    if (sendto(s, (const char *)pkt, pos, 0, (struct sockaddr *)&dst, sizeof(dst)) == SOCKET_ERROR) {
+    if (connect(s, (struct sockaddr *)&dst, sizeof(dst)) == SOCKET_ERROR) {
+        closesocket(s);
+        return 0;
+    }
+
+    ULONGLONG t0 = GetTickCount64();
+    if (send(s, (const char *)pkt, pos, 0) == SOCKET_ERROR) {
         closesocket(s);
         return 0;
     }
@@ -281,7 +288,7 @@ static int query_dns_1111_a(const char *domain, uint32_t *out_ip_be, int *out_ms
 
     uint8_t resp[1024];
     int rlen = recv(s, (char *)resp, sizeof(resp), 0);
-    DWORD elapsed = GetTickCount() - t0;
+    ULONGLONG elapsed = GetTickCount64() - t0;
     closesocket(s);
 
     if (rlen < 12) return 0;
@@ -349,10 +356,17 @@ static int probe_hops_to_1111(void) {
 
     const uint8_t payload[16] = "BypassDPI-Probe";
 #ifdef _WIN64
-    uint8_t reply_buf[sizeof(ICMP_ECHO_REPLY32) + 64];
+    union {
+        ICMP_ECHO_REPLY32 hdr;
+        uint8_t raw[sizeof(ICMP_ECHO_REPLY32) + 64];
+    } reply_buf;
 #else
-    uint8_t reply_buf[sizeof(ICMP_ECHO_REPLY) + 64];
+    union {
+        ICMP_ECHO_REPLY hdr;
+        uint8_t raw[sizeof(ICMP_ECHO_REPLY) + 64];
+    } reply_buf;
 #endif
+    memset(&reply_buf, 0, sizeof(reply_buf));
     struct in_addr dest_in;
     if (InetPtonA(AF_INET, "1.1.1.1", &dest_in) != 1) {
         IcmpCloseHandle(icmp);
@@ -368,18 +382,18 @@ static int probe_hops_to_1111(void) {
         opts.Ttl = (UCHAR)ttl;
 
         DWORD rc = IcmpSendEcho(icmp, dest, (LPVOID)payload, (WORD)sizeof(payload),
-                                &opts, reply_buf, sizeof(reply_buf), 400);
+                                &opts, reply_buf.raw, sizeof(reply_buf.raw), 400);
         if (rc == 0) {
             report_printf("  hop %2d: *\n", ttl);
             consec_timeouts++;
-            if (consec_timeouts >= 4 && reached_hops > 0) break;
+            if (consec_timeouts >= 4 && ttl >= 6) break;
             continue;
         }
         consec_timeouts = 0;
 #ifdef _WIN64
-        PICMP_ECHO_REPLY32 r = (PICMP_ECHO_REPLY32)reply_buf;
+        PICMP_ECHO_REPLY32 r = &reply_buf.hdr;
 #else
-        PICMP_ECHO_REPLY r = (PICMP_ECHO_REPLY)reply_buf;
+        PICMP_ECHO_REPLY r = &reply_buf.hdr;
 #endif
         char ipbuf[64];
         format_ipv4_str((uint32_t)r->Address, ipbuf, sizeof(ipbuf));
@@ -493,7 +507,7 @@ static SOCKET connect_tcp_nonblocking(uint32_t ip_be, uint16_t port, int timeout
     sin.sin_port = htons(port);
     sin.sin_addr.S_un.S_addr = ip_be;
 
-    DWORD t0 = GetTickCount();
+    ULONGLONG t0 = GetTickCount64();
     int rc = connect(s, (struct sockaddr *)&sin, sizeof(sin));
     if (rc == SOCKET_ERROR) {
         int err = WSAGetLastError();
@@ -528,7 +542,7 @@ static SOCKET connect_tcp_nonblocking(uint32_t ip_be, uint16_t port, int timeout
         }
     }
 
-    if (out_ms) *out_ms = (int)(GetTickCount() - t0);
+    if (out_ms) *out_ms = (int)(GetTickCount64() - t0);
     if (out_err) *out_err = 0;
     return s;
 }
@@ -560,7 +574,7 @@ static tls_probe_status_t probe_tls_once(uint32_t ip_be, const uint8_t *ch, int 
     BOOL nodelay = TRUE;
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&nodelay, sizeof(nodelay));
 
-    DWORD t0 = GetTickCount();
+    ULONGLONG t0 = GetTickCount64();
     if (split_pos > 0 && split_pos < ch_len) {
         if (send(s, (const char *)ch, split_pos, 0) == SOCKET_ERROR) {
             if (out_err) *out_err = WSAGetLastError();
@@ -599,7 +613,7 @@ static tls_probe_status_t probe_tls_once(uint32_t ip_be, const uint8_t *ch, int 
     uint8_t buf[64];
     int r = recv(s, (char *)buf, sizeof(buf), 0);
     int err = (r == SOCKET_ERROR) ? WSAGetLastError() : 0;
-    if (out_tls_ms) *out_tls_ms = (int)(GetTickCount() - t0);
+    if (out_tls_ms) *out_tls_ms = (int)(GetTickCount64() - t0);
     if (out_err) *out_err = err;
     closesocket(s);
 
@@ -639,8 +653,13 @@ static int probe_stun(const char *host, uint16_t port, char *out_ext_ip, size_t 
     dst.sin_port = htons(port);
     dst.sin_addr.S_un.S_addr = ip_be;
 
-    DWORD t0 = GetTickCount();
-    if (sendto(s, (const char *)req, sizeof(req), 0, (struct sockaddr *)&dst, sizeof(dst)) == SOCKET_ERROR) {
+    if (connect(s, (struct sockaddr *)&dst, sizeof(dst)) == SOCKET_ERROR) {
+        closesocket(s);
+        return 0;
+    }
+
+    ULONGLONG t0 = GetTickCount64();
+    if (send(s, (const char *)req, sizeof(req), 0) == SOCKET_ERROR) {
         closesocket(s);
         return 0;
     }
@@ -656,7 +675,7 @@ static int probe_stun(const char *host, uint16_t port, char *out_ext_ip, size_t 
 
     uint8_t resp[512];
     int rlen = recv(s, (char *)resp, sizeof(resp), 0);
-    DWORD elapsed = GetTickCount() - t0;
+    ULONGLONG elapsed = GetTickCount64() - t0;
     closesocket(s);
 
     if (rlen < 20 || resp[0] != 0x01 || resp[1] != 0x01) return 0;
@@ -707,8 +726,13 @@ static int probe_quic_udp443(uint32_t ip_be, int *out_ms, uint8_t *out_first_byt
     dst.sin_port = htons(443);
     dst.sin_addr.S_un.S_addr = ip_be;
 
-    DWORD t0 = GetTickCount();
-    if (sendto(s, (const char *)pkt, sizeof(pkt), 0, (struct sockaddr *)&dst, sizeof(dst)) == SOCKET_ERROR) {
+    if (connect(s, (struct sockaddr *)&dst, sizeof(dst)) == SOCKET_ERROR) {
+        closesocket(s);
+        return 0;
+    }
+
+    ULONGLONG t0 = GetTickCount64();
+    if (send(s, (const char *)pkt, sizeof(pkt), 0) == SOCKET_ERROR) {
         closesocket(s);
         return 0;
     }
@@ -724,7 +748,7 @@ static int probe_quic_udp443(uint32_t ip_be, int *out_ms, uint8_t *out_first_byt
 
     uint8_t resp[1500];
     int rlen = recv(s, (char *)resp, sizeof(resp), 0);
-    DWORD elapsed = GetTickCount() - t0;
+    ULONGLONG elapsed = GetTickCount64() - t0;
     closesocket(s);
 
     if (rlen > 0) {
@@ -939,7 +963,8 @@ int main(int argc, char **argv) {
     if (!no_pause) {
         printf("\nГотово! Отчёт сохранён в: %s\nНажмите Enter для выхода...", out_path);
         fflush(stdout);
-        getchar();
+        int ch = getchar();
+        (void)ch;
     }
     return 0;
 }

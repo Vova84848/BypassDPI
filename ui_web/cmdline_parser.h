@@ -10,13 +10,6 @@ struct PresetInfo {
     std::string cmdline;
 };
 
-struct ProfileDoc {
-    std::string name;
-    std::string cmdline;
-    std::string hostlist;
-    std::string ip_ranges;
-};
-
 class CmdlineParser {
 public:
     static const std::vector<PresetInfo>& presets();

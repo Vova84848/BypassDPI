@@ -78,13 +78,13 @@ extern "C" {
     void engine_set_ip_ranges(const char *newline_separated_cidrs);
     const char *engine_get_default_hostlist(void);
     const char *engine_get_default_ip_ranges(void);
-    int engine_get_hostlist_count(void);
-    int engine_get_ip_range_count(void);
     void engine_run_diagnostics(diagnostics_result_t *out);
     int engine_test_host_https(const char *host, int timeout_ms, int *out_latency_ms);
     int engine_test_host_https_ex(const char *host_or_path, int timeout_ms, host_probe_result_t *out_res);
     int engine_resolve_host_ipv4(const char *host, char *out_ip, int out_ip_len);
     int engine_http_get_text(const char *url, int timeout_ms, char **out_buf, size_t *out_len);
+    void engine_cancel_http(void);
+    void engine_reset_http_cancel(void);
     void engine_free_buf(char *buf);
 
     /* Встроенный Lua 5.4 движок (zapret2-style скрипты стратегий) */
@@ -92,6 +92,8 @@ extern "C" {
     int engine_lua_load_string(const char *code, const char *name, char *err_buf, size_t err_buf_len);
     void engine_lua_unload(void);
     int engine_lua_is_active(void);
+    int engine_lua_has_tls_hook(void);
+    int engine_lua_has_udp_hook(void);
     void engine_lua_set_suspended(int suspended);
 
     /* Самообучающийся Circular Auto-Failover (zapret2-style per-domain) */

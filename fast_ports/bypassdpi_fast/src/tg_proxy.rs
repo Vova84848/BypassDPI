@@ -1,4 +1,4 @@
-//! Native Rust Telegram WebSocket Proxy (`tg-ws-proxy` compatible) for BypassDPI 2.1.
+//! Native Rust Telegram WebSocket Proxy (`tg-ws-proxy` compatible) for BypassDPI 3.0.
 //!
 //! Features:
 //! - Local SOCKS5 proxy (RFC 1928 + optional RFC 1929 username/password for LAN Wi-Fi sharing)
@@ -36,6 +36,9 @@ const POOL_MAX_AGE: Duration = Duration::from_secs(25);
 const REDIRECT_CACHE_TTL: Duration = Duration::from_secs(600);
 const BEST_EP_TTL: Duration = Duration::from_secs(600);
 const MAX_CONCURRENT_CONNS: usize = 256;
+const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_MTPROTO_FRAME: usize = 1024 * 1024;
+const MAX_SPLITTER_BUFFER: usize = MAX_MTPROTO_FRAME + 64 * 1024;
 
 // ---------------------------------------------------------------------------
 // C-ABI structs
@@ -162,20 +165,67 @@ struct PooledWs {
 
 struct SharedState {
     cfg: ProxyConfig,
+    tls: Option<tokio_native_tls::TlsConnector>,
     redirects: Mutex<HashMap<(i8, bool), (String, Instant)>>,
     best_endpoints: Mutex<HashMap<(i8, bool), (String, SocketAddr, i32, Instant)>>,
     pool: Mutex<HashMap<(i8, bool), VecDeque<PooledWs>>>,
     refilling: Mutex<HashMap<(i8, bool), bool>>,
+    auth_failures: Mutex<HashMap<IpAddr, (u32, Instant)>>,
 }
 
 impl SharedState {
     fn new(cfg: ProxyConfig) -> Self {
+        let tls = native_tls::TlsConnector::builder()
+            .build()
+            .ok()
+            .map(tokio_native_tls::TlsConnector::from);
         Self {
             cfg,
+            tls,
             redirects: Mutex::new(HashMap::new()),
             best_endpoints: Mutex::new(HashMap::new()),
             pool: Mutex::new(HashMap::new()),
             refilling: Mutex::new(HashMap::new()),
+            auth_failures: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn auth_is_rate_limited(&self, peer_ip: IpAddr) -> bool {
+        if let Ok(mut map) = self.auth_failures.lock() {
+            if let Some(&(fails, ts)) = map.get(&peer_ip) {
+                if ts.elapsed() >= Duration::from_secs(60) {
+                    map.remove(&peer_ip);
+                    return false;
+                }
+                return fails >= 5;
+            }
+        }
+        false
+    }
+
+    fn record_auth_failure(&self, peer_ip: IpAddr) -> u32 {
+        if let Ok(mut map) = self.auth_failures.lock() {
+            if map.len() >= 1024 {
+                map.retain(|_, (_, ts)| ts.elapsed() < Duration::from_secs(60));
+                if map.len() >= 1024 {
+                    map.clear();
+                }
+            }
+            let entry = map.entry(peer_ip).or_insert((0, Instant::now()));
+            if entry.1.elapsed() >= Duration::from_secs(60) {
+                *entry = (1, Instant::now());
+            } else {
+                entry.0 = entry.0.saturating_add(1);
+                entry.1 = Instant::now();
+            }
+            return entry.0;
+        }
+        1
+    }
+
+    fn clear_auth_failures(&self, peer_ip: IpAddr) {
+        if let Ok(mut map) = self.auth_failures.lock() {
+            map.remove(&peer_ip);
         }
     }
 
@@ -282,6 +332,36 @@ impl SharedState {
         if let Ok(mut map) = self.refilling.lock() {
             map.insert((dc, is_media), false);
         }
+    }
+
+    fn evict_expired_pool_entries(&self) -> usize {
+        let mut stale: Vec<PooledWs> = Vec::new();
+        if let Ok(mut map) = self.pool.lock() {
+            for q in map.values_mut() {
+                while let Some(front) = q.front() {
+                    if front.created.elapsed() >= POOL_MAX_AGE {
+                        if let Some(item) = q.pop_front() {
+                            stale.push(item);
+                        }
+                    } else {
+                        break;
+                    }
+                }
+            }
+            map.retain(|_, q| !q.is_empty());
+        }
+        if let Ok(mut map) = self.redirects.lock() {
+            map.retain(|_, (_, ts)| ts.elapsed() < REDIRECT_CACHE_TTL);
+        }
+        if let Ok(mut map) = self.best_endpoints.lock() {
+            map.retain(|_, (_, _, _, ts)| ts.elapsed() < BEST_EP_TTL);
+        }
+        if let Ok(mut map) = self.auth_failures.lock() {
+            map.retain(|_, (_, ts)| ts.elapsed() < Duration::from_secs(60));
+        }
+        let evicted = stale.len();
+        drop(stale);
+        evicted
     }
 }
 
@@ -465,12 +545,23 @@ impl MtprotoMsgSplitter {
             return vec![encrypted_chunk.to_vec()];
         }
 
+        /* Жёсткий потолок буфера на сессию: не допускаем OOM DoS (~4 GiB на 256 сессиях) */
+        if self.enc_buf.len().saturating_add(encrypted_chunk.len()) > MAX_SPLITTER_BUFFER {
+            self.passthrough = true;
+            self.plain_buf = Vec::new();
+            let mut out = Vec::new();
+            if !self.enc_buf.is_empty() {
+                out.push(std::mem::take(&mut self.enc_buf));
+            }
+            out.push(encrypted_chunk.to_vec());
+            return out;
+        }
+
         let old_len = self.plain_buf.len();
         self.enc_buf.extend_from_slice(encrypted_chunk);
         self.plain_buf.extend_from_slice(encrypted_chunk);
         self.cipher.apply_keystream(&mut self.plain_buf[old_len..]);
 
-        const MAX_MTPROTO_FRAME: usize = 4 * 1024 * 1024;
         let mut frames = Vec::new();
 
         loop {
@@ -714,6 +805,7 @@ fn extract_host_port_from_ws_url(url: &str) -> Option<(String, u16)> {
 }
 
 async fn connect_ws_over_ipv4(
+    tls_cached: Option<&tokio_native_tls::TlsConnector>,
     url: &str,
     sni_host: &str,
     target_addr: SocketAddr,
@@ -727,12 +819,19 @@ async fn connect_ws_over_ipv4(
     req.headers_mut()
         .insert(USER_AGENT, HeaderValue::from_static(WS_USER_AGENT));
 
-    let connector = native_tls::TlsConnector::builder()
-        .build()
-        .map_err(|_| Err(()))?;
-    let tls = tokio_native_tls::TlsConnector::from(connector);
+    let owned_tls;
+    let tls: &tokio_native_tls::TlsConnector = match tls_cached {
+        Some(c) => c,
+        None => {
+            let connector = native_tls::TlsConnector::builder()
+                .build()
+                .map_err(|_| Err(()))?;
+            owned_tls = tokio_native_tls::TlsConnector::from(connector);
+            &owned_tls
+        }
+    };
 
-    let fut = async move {
+    let fut = async {
         let tcp = TcpStream::connect(target_addr).await.map_err(|_| Err(()))?;
         let _ = tcp.set_nodelay(true);
         let tls_stream = tls.connect(sni_host, tcp).await.map_err(|_| Err(()))?;
@@ -760,6 +859,7 @@ async fn connect_ws_over_ipv4(
 }
 
 async fn connect_single_ws(
+    tls_cached: Option<&tokio_native_tls::TlsConnector>,
     url: &str,
     dc: i8,
     is_official_tg: bool,
@@ -787,7 +887,11 @@ async fn connect_single_ws(
         .await
         {
             for sa in iter {
-                if sa.is_ipv4() && !addrs.contains(&sa) {
+                /* Never allow WS DNS / custom worker / 30x redirect SSRF into loopback, LAN, CGNAT, or link-local */
+                if sa.is_ipv4()
+                    && !is_forbidden_non_tg_target(sa.ip(), true)
+                    && !addrs.contains(&sa)
+                {
                     addrs.push(sa);
                 }
             }
@@ -800,7 +904,7 @@ async fn connect_single_ws(
             break;
         }
         let step_timeout = rem.min(Duration::from_millis(2200));
-        match connect_ws_over_ipv4(url, &host, sa, step_timeout).await {
+        match connect_ws_over_ipv4(tls_cached, url, &host, sa, step_timeout).await {
             Ok(ws) => return Ok((ws, sa)),
             Err(Ok(redir)) => return Err(Ok(redir)),
             Err(Err(())) => continue,
@@ -816,14 +920,15 @@ async fn open_ws_for_dc(
     timeout: Duration,
 ) -> Option<(WsConn, i32)> {
     let deadline = Instant::now() + timeout;
+    let tls_ref = state.tls.as_ref();
 
     /* Fast path: try the last winning (url, ip) for this DC/media immediately */
     if let Some((best_url, best_sa, best_tier)) = state.get_best_endpoint(dc, is_media) {
         if let Some((host, _)) = extract_host_port_from_ws_url(&best_url) {
             let rem = deadline.saturating_duration_since(Instant::now());
-            if !rem.is_zero() {
+            if !rem.is_zero() && !is_forbidden_non_tg_target(best_sa.ip(), true) {
                 let fast_t = rem.min(Duration::from_millis(2200));
-                if let Ok(ws) = connect_ws_over_ipv4(&best_url, &host, best_sa, fast_t).await {
+                if let Ok(ws) = connect_ws_over_ipv4(tls_ref, &best_url, &host, best_sa, fast_t).await {
                     return Some((ws, best_tier));
                 }
             }
@@ -839,7 +944,7 @@ async fn open_ws_for_dc(
             break;
         }
         let is_official = is_official_tg_ws_url(&url);
-        match connect_single_ws(&url, dc, is_official, deadline).await {
+        match connect_single_ws(tls_ref, &url, dc, is_official, deadline).await {
             Ok((ws, sa)) => {
                 state.set_best_endpoint(dc, is_media, url, sa, tier);
                 return Some((ws, tier));
@@ -849,7 +954,7 @@ async fn open_ws_for_dc(
                     break;
                 }
                 let redir_official = is_official_tg_ws_url(&redirect_url);
-                if let Ok((ws, sa)) = connect_single_ws(&redirect_url, dc, redir_official, deadline).await {
+                if let Ok((ws, sa)) = connect_single_ws(tls_ref, &redirect_url, dc, redir_official, deadline).await {
                     state.set_cached_redirect(dc, is_media, redirect_url.clone());
                     state.set_best_endpoint(dc, is_media, redirect_url, sa, 1);
                     return Some((ws, 1));
@@ -887,7 +992,24 @@ enum SocksRequest {
     UdpAssociate,
 }
 
-async fn read_socks5_request(stream: &mut TcpStream, cfg: &ProxyConfig) -> Result<SocksRequest, ()> {
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+async fn read_socks5_request(stream: &mut TcpStream, state: &SharedState) -> Result<SocksRequest, ()> {
+    let cfg = &state.cfg;
+    let peer_ip = stream
+        .peer_addr()
+        .map(|a| a.ip())
+        .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+
     let mut hdr = [0u8; 2];
     stream.read_exact(&mut hdr).await.map_err(|_| ())?;
     if hdr[0] != 0x05 {
@@ -902,6 +1024,11 @@ async fn read_socks5_request(stream: &mut TcpStream, cfg: &ProxyConfig) -> Resul
 
     let require_auth = !cfg.auth_user.is_empty();
     if require_auth {
+        if state.auth_is_rate_limited(peer_ip) {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let _ = stream.write_all(&[0x05, 0xFF]).await;
+            return Err(());
+        }
         if !methods.contains(&0x02) {
             let _ = stream.write_all(&[0x05, 0xFF]).await;
             return Err(());
@@ -924,11 +1051,16 @@ async fn read_socks5_request(stream: &mut TcpStream, cfg: &ProxyConfig) -> Resul
         let mut pbuf = vec![0u8; plen];
         stream.read_exact(&mut pbuf).await.map_err(|_| ())?;
 
-        let ok = ubuf == cfg.auth_user.as_bytes() && pbuf == cfg.auth_pass.as_bytes();
-        if !ok {
+        /* BDPI-051: constant-time RFC 1929 credential check + brute-force delay */
+        let u_ok = ct_eq(&ubuf, cfg.auth_user.as_bytes());
+        let p_ok = ct_eq(&pbuf, cfg.auth_pass.as_bytes());
+        if !(u_ok && p_ok) {
+            let _ = state.record_auth_failure(peer_ip);
+            tokio::time::sleep(Duration::from_millis(250)).await;
             let _ = stream.write_all(&[0x01, 0x01]).await;
             return Err(());
         }
+        state.clear_auth_failures(peer_ip);
         stream.write_all(&[0x01, 0x00]).await.map_err(|_| ())?;
     } else {
         if !methods.contains(&0x00) {
@@ -1181,6 +1313,13 @@ fn is_forbidden_non_tg_target(ip: IpAddr, allow_lan: bool) -> bool {
             if v4.is_link_local() || v4.is_broadcast() {
                 return true;
             }
+            let oct = v4.octets();
+            /* RFC 6598 CGNAT / Tailscale (100.64.0.0/10) & RFC 2544 / VPN TUN (198.18.0.0/15) */
+            let is_cgnat = oct[0] == 100 && (oct[1] & 0xC0) == 64;
+            let is_benchmark_tun = oct[0] == 198 && (oct[1] & 0xFE) == 18;
+            if is_cgnat || is_benchmark_tun {
+                return true;
+            }
             if allow_lan && v4.is_private() {
                 return true;
             }
@@ -1198,16 +1337,80 @@ fn is_forbidden_non_tg_target(ip: IpAddr, allow_lan: bool) -> bool {
     }
 }
 
+async fn copy_bidirectional_idle(
+    client: &mut TcpStream,
+    remote: &mut TcpStream,
+    idle_timeout: Duration,
+) -> (u64, u64) {
+    let mut cbuf = vec![0u8; 32 * 1024];
+    let mut rbuf = vec![0u8; 32 * 1024];
+    let mut up: u64 = 0;
+    let mut down: u64 = 0;
+
+    let idle = tokio::time::sleep(idle_timeout);
+    tokio::pin!(idle);
+
+    loop {
+        tokio::select! {
+            _ = &mut idle => break,
+            c_res = client.read(&mut cbuf) => {
+                match c_res {
+                    Ok(0) | Err(_) => {
+                        let _ = remote.shutdown().await;
+                        break;
+                    }
+                    Ok(n) => {
+                        idle.as_mut().reset(tokio::time::Instant::now() + idle_timeout);
+                        if remote.write_all(&cbuf[..n]).await.is_err() {
+                            break;
+                        }
+                        up += n as u64;
+                    }
+                }
+            }
+            r_res = remote.read(&mut rbuf) => {
+                match r_res {
+                    Ok(0) | Err(_) => {
+                        let _ = client.shutdown().await;
+                        break;
+                    }
+                    Ok(n) => {
+                        idle.as_mut().reset(tokio::time::Instant::now() + idle_timeout);
+                        if client.write_all(&rbuf[..n]).await.is_err() {
+                            break;
+                        }
+                        down += n as u64;
+                    }
+                }
+            }
+        }
+    }
+    (up, down)
+}
+
 async fn bridge_tcp_and_ws_after_init(client: TcpStream, ws: WsConn, mut splitter: MtprotoMsgSplitter) {
     let (mut tcp_rx, mut tcp_tx) = client.into_split();
     let (mut ws_tx, mut ws_rx) = ws.split();
 
     let (pong_tx, mut pong_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(8);
+    let last_activity = Arc::new(AtomicU64::new(0));
+    let start_instant = Instant::now();
+    let last_act_up = Arc::clone(&last_activity);
+    let last_act_down = Arc::clone(&last_activity);
 
     let client_to_ws = async move {
         let mut buf = vec![0u8; 32 * 1024];
         loop {
+            let idle_check = tokio::time::sleep(Duration::from_secs(30));
             tokio::select! {
+                _ = idle_check => {
+                    let now_secs = start_instant.elapsed().as_secs();
+                    let prev = last_act_up.load(Ordering::Relaxed);
+                    if now_secs.saturating_sub(prev) >= SESSION_IDLE_TIMEOUT.as_secs() {
+                        let _ = ws_tx.send(Message::Close(None)).await;
+                        break;
+                    }
+                }
                 Some(pong_payload) = pong_rx.recv() => {
                     if ws_tx.send(Message::Pong(pong_payload)).await.is_err() {
                         break;
@@ -1220,6 +1423,7 @@ async fn bridge_tcp_and_ws_after_init(client: TcpStream, ws: WsConn, mut splitte
                             break;
                         }
                         Ok(n) => {
+                            last_act_up.store(start_instant.elapsed().as_secs(), Ordering::Relaxed);
                             METRICS.bytes_up.fetch_add(n as u64, Ordering::Relaxed);
                             let frames = splitter.push(&buf[..n]);
                             let mut send_err = false;
@@ -1243,6 +1447,7 @@ async fn bridge_tcp_and_ws_after_init(client: TcpStream, ws: WsConn, mut splitte
         while let Some(msg) = ws_rx.next().await {
             match msg {
                 Ok(Message::Binary(data)) => {
+                    last_act_down.store(start_instant.elapsed().as_secs(), Ordering::Relaxed);
                     METRICS
                         .bytes_down
                         .fetch_add(data.len() as u64, Ordering::Relaxed);
@@ -1251,6 +1456,7 @@ async fn bridge_tcp_and_ws_after_init(client: TcpStream, ws: WsConn, mut splitte
                     }
                 }
                 Ok(Message::Ping(payload)) => {
+                    last_act_down.store(start_instant.elapsed().as_secs(), Ordering::Relaxed);
                     let _ = pong_tx.try_send(payload);
                 }
                 Ok(Message::Close(_)) | Err(_) => break,
@@ -1281,10 +1487,9 @@ async fn bridge_direct_tcp(mut client: TcpStream, target: SocketAddr, initial_pa
         METRICS.bytes_up.fetch_add(init.len() as u64, Ordering::Relaxed);
     }
 
-    if let Ok((up, down)) = tokio::io::copy_bidirectional(&mut client, &mut remote).await {
-        METRICS.bytes_up.fetch_add(up, Ordering::Relaxed);
-        METRICS.bytes_down.fetch_add(down, Ordering::Relaxed);
-    }
+    let (up, down) = copy_bidirectional_idle(&mut client, &mut remote, SESSION_IDLE_TIMEOUT).await;
+    METRICS.bytes_up.fetch_add(up, Ordering::Relaxed);
+    METRICS.bytes_down.fetch_add(down, Ordering::Relaxed);
 }
 
 struct ActiveConnGuard;
@@ -1299,7 +1504,7 @@ impl Drop for ActiveConnGuard {
     fn drop(&mut self) {
         let _ = METRICS
             .active_conns
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
                 Some(v.saturating_sub(1))
             });
     }
@@ -1311,7 +1516,7 @@ async fn handle_client(mut client: TcpStream, state: Arc<SharedState>) {
 
     let request = match tokio::time::timeout(
         Duration::from_secs(10),
-        read_socks5_request(&mut client, &state.cfg),
+        read_socks5_request(&mut client, &state),
     )
     .await
     {
@@ -1380,10 +1585,9 @@ async fn handle_client(mut client: TcpStream, state: Arc<SharedState>) {
             return;
         }
         METRICS.direct_conns.fetch_add(1, Ordering::Relaxed);
-        if let Ok((up, down)) = tokio::io::copy_bidirectional(&mut client, &mut remote).await {
-            METRICS.bytes_up.fetch_add(up, Ordering::Relaxed);
-            METRICS.bytes_down.fetch_add(down, Ordering::Relaxed);
-        }
+        let (up, down) = copy_bidirectional_idle(&mut client, &mut remote, SESSION_IDLE_TIMEOUT).await;
+        METRICS.bytes_up.fetch_add(up, Ordering::Relaxed);
+        METRICS.bytes_down.fetch_add(down, Ordering::Relaxed);
         return;
     }
 
@@ -1549,10 +1753,15 @@ pub unsafe extern "C" fn fa_tg_proxy_start(
                     spawn_pool_refill(Arc::clone(&state), 4, true);
 
                     let mut shutdown_rx = shutdown_rx;
+                    let mut reaper = tokio::time::interval(Duration::from_secs(20));
+                    reaper.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                     loop {
                         tokio::select! {
                             _ = &mut shutdown_rx => {
                                 break;
+                            }
+                            _ = reaper.tick() => {
+                                let _ = state.evict_expired_pool_entries();
                             }
                             accepted = listener.accept() => {
                                 match accepted {
@@ -1706,6 +1915,9 @@ pub unsafe extern "C" fn fa_tg_proxy_test_dcs(
             }
             out
         });
+
+        /* Bound runtime teardown so slow DNS lookup_host threads cannot stall test_dcs */
+        rt.shutdown_timeout(Duration::from_millis(400));
 
         let slice = std::slice::from_raw_parts_mut(out_probes, count);
         let mut written = 0usize;
@@ -1928,6 +2140,23 @@ mod tests {
         assert!(is_forbidden_non_tg_target(mapped_lan, true));
         assert!(!is_forbidden_non_tg_target(pub_v4, true));
 
+        /* BDPI-048: RFC 6598 CGNAT (100.64.0.0/10) & RFC 2544 / VPN TUN (198.18.0.0/15) */
+        let cgnat_start: IpAddr = "100.64.0.1".parse().unwrap();
+        let cgnat_end: IpAddr = "100.127.255.254".parse().unwrap();
+        let cgnat_outside: IpAddr = "100.128.0.1".parse().unwrap();
+        let tun_start: IpAddr = "198.18.0.1".parse().unwrap();
+        let tun_end: IpAddr = "198.19.255.254".parse().unwrap();
+        let tun_outside: IpAddr = "198.20.0.1".parse().unwrap();
+        let mapped_cgnat: IpAddr = "::ffff:100.64.1.2".parse().unwrap();
+
+        assert!(is_forbidden_non_tg_target(cgnat_start, false));
+        assert!(is_forbidden_non_tg_target(cgnat_end, true));
+        assert!(is_forbidden_non_tg_target(mapped_cgnat, false));
+        assert!(!is_forbidden_non_tg_target(cgnat_outside, true));
+        assert!(is_forbidden_non_tg_target(tun_start, false));
+        assert!(is_forbidden_non_tg_target(tun_end, true));
+        assert!(!is_forbidden_non_tg_target(tun_outside, true));
+
         assert!(is_official_tg_ws_url("wss://kws2.web.telegram.org/apiws"));
         assert!(!is_official_tg_ws_url("wss://kws2.web.telegram.org.evil.com/apiws"));
         assert!(normalize_redirect_url("http://evil.com/apiws").is_none());
@@ -1949,5 +2178,95 @@ mod tests {
             unsafe { fa_tg_proxy_stop() };
             assert_eq!(unsafe { fa_tg_proxy_is_running() }, 0);
         }
+    }
+
+    #[test]
+    fn mtproto_splitter_enforces_buffer_cap_against_oom_dos() {
+        let key = [0x42u8; 32];
+        let iv = [0x11u8; 16];
+        let mut enc = Aes256Ctr::new(&key.into(), &iv.into());
+        let dec = Aes256Ctr::new(&key.into(), &iv.into());
+
+        /* Declare an incomplete 900 KiB intermediate frame, then push > MAX_SPLITTER_BUFFER */
+        let mut raw = Vec::with_capacity(MAX_SPLITTER_BUFFER + 4096);
+        raw.extend_from_slice(&(900u32 * 1024u32).to_le_bytes());
+        raw.resize(MAX_SPLITTER_BUFFER + 4096, 0xAB);
+        enc.apply_keystream(&mut raw);
+
+        let mut splitter = MtprotoMsgSplitter::new(0xeeee_eeee, dec);
+        let out = splitter.push(&raw[..512 * 1024]);
+        assert!(out.is_empty());
+        assert!(!splitter.passthrough);
+
+        let out2 = splitter.push(&raw[512 * 1024..]);
+        assert!(!out2.is_empty());
+        assert!(splitter.passthrough);
+        assert!(splitter.plain_buf.is_empty());
+        assert!(splitter.enc_buf.is_empty());
+    }
+
+    #[tokio::test]
+    async fn copy_bidirectional_idle_closes_stalled_pair() {
+        let l1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let l2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let a1 = l1.local_addr().unwrap();
+        let a2 = l2.local_addr().unwrap();
+
+        let _hold1 = TcpStream::connect(a1).await.unwrap();
+        let _hold2 = TcpStream::connect(a2).await.unwrap();
+        let (mut s1, _) = l1.accept().await.unwrap();
+        let (mut s2, _) = l2.accept().await.unwrap();
+
+        let t0 = Instant::now();
+        let (up, down) = copy_bidirectional_idle(&mut s1, &mut s2, Duration::from_millis(80)).await;
+        assert_eq!((up, down), (0, 0));
+        assert!(t0.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn shared_state_caches_tls_and_evicts_expired_caches() {
+        let state = SharedState::new(ProxyConfig {
+            allow_lan: false,
+            auth_user: String::new(),
+            auth_pass: String::new(),
+            custom_domain: String::new(),
+        });
+        /* BDPI-060: TLS connector initialized once and cached */
+        assert!(state.tls.is_some());
+
+        /* BDPI-056: expired redirect and best_endpoint entries are purged by reaper */
+        let old = Instant::now()
+            .checked_sub(Duration::from_secs(3600))
+            .unwrap_or_else(Instant::now);
+        {
+            let mut redirs = state.redirects.lock().unwrap();
+            redirs.insert((2, false), ("wss://kws2.web.telegram.org/apiws".to_string(), old));
+        }
+        {
+            let mut best = state.best_endpoints.lock().unwrap();
+            let sa: SocketAddr = "149.154.167.91:443".parse().unwrap();
+            best.insert((2, false), ("wss://kws2.web.telegram.org/apiws".to_string(), sa, 0, old));
+        }
+
+        let _ = state.evict_expired_pool_entries();
+        if old.elapsed() >= REDIRECT_CACHE_TTL {
+            assert!(state.redirects.lock().unwrap().is_empty());
+        }
+        if old.elapsed() >= BEST_EP_TTL {
+            assert!(state.best_endpoints.lock().unwrap().is_empty());
+        }
+
+        /* BDPI-051: constant-time compare + per-IP brute-force rate limit */
+        assert!(ct_eq(b"secret12", b"secret12"));
+        assert!(!ct_eq(b"secret12", b"secret13"));
+        assert!(!ct_eq(b"secret", b"secret12"));
+        let ip: IpAddr = "192.168.1.55".parse().unwrap();
+        assert!(!state.auth_is_rate_limited(ip));
+        for _ in 0..5 {
+            state.record_auth_failure(ip);
+        }
+        assert!(state.auth_is_rate_limited(ip));
+        state.clear_auth_failures(ip);
+        assert!(!state.auth_is_rate_limited(ip));
     }
 }

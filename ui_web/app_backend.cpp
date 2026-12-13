@@ -1,8 +1,11 @@
 #include "app_backend.h"
+#include "app_messages.h"
 #include "logger.h"
 #include "../third_party/json/json.hpp"
 
 #include <shlobj.h>
+#include <exdisp.h>
+#include <shldisp.h>
 #include <shellapi.h>
 #include <commdlg.h>
 #include <algorithm>
@@ -11,9 +14,10 @@
 #include <cstring>
 #include <ctime>
 #include <fstream>
+#include <future>
 #include <random>
-#include <set>
 #include <sstream>
+#include <unordered_set>
 
 using json = nlohmann::json;
 
@@ -66,7 +70,7 @@ std::string cleanDomain(std::string tok) {
     if (tok.rfind("https://", 0) == 0) tok = tok.substr(8);
     else if (tok.rfind("http://", 0) == 0) tok = tok.substr(7);
     size_t sl = tok.find('/');
-    if (sl != std::string::npos) tok = tok.substr(0, sl);
+    if (sl != std::string::npos) tok.resize(sl);
     while (!tok.empty() && (tok.front() == '*' || tok.front() == '.')) tok.erase(tok.begin());
     while (!tok.empty() && tok.back() == '.') tok.pop_back();
     if (tok.empty() || tok.find('.') == std::string::npos ||
@@ -180,14 +184,65 @@ std::wstring AppBackend::scriptsDirW() {
     return appScripts;
 }
 
+bool AppBackend::isReparsePointPath(const std::wstring &path) {
+    if (path.empty()) return false;
+    DWORD attr = GetFileAttributesW(path.c_str());
+    return (attr != INVALID_FILE_ATTRIBUTES) && ((attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0);
+}
+
+std::wstring AppBackend::resolveScriptPathW(const std::string &path) {
+    if (path.empty()) return {};
+    std::wstring sdir = scriptsDirW();
+    wchar_t canonDir[MAX_PATH * 2] = {0};
+    DWORD dlen = GetFullPathNameW(sdir.c_str(), MAX_PATH * 2, canonDir, nullptr);
+    if (dlen == 0 || dlen >= MAX_PATH * 2) return {};
+    std::wstring baseDir(canonDir, dlen);
+    if (!baseDir.empty() && baseDir.back() != L'\\') baseDir.push_back(L'\\');
+    if (isReparsePointPath(sdir)) return {};
+
+    std::wstring raw = utf8ToWide(path);
+    if (raw.empty()) return {};
+    /* Поддерживаем как имя файла (foo.lua), так и полный путь строго внутри scriptsDirW() */
+    std::wstring candidate = (raw.find_first_of(L"\\/:") == std::wstring::npos)
+        ? (baseDir + raw)
+        : raw;
+
+    wchar_t canonTarget[MAX_PATH * 2] = {0};
+    DWORD tlen = GetFullPathNameW(candidate.c_str(), MAX_PATH * 2, canonTarget, nullptr);
+    if (tlen == 0 || tlen >= MAX_PATH * 2) return {};
+    std::wstring target(canonTarget, tlen);
+
+    if (target.size() <= baseDir.size() ||
+        _wcsnicmp(target.c_str(), baseDir.c_str(), baseDir.size()) != 0) {
+        return {};
+    }
+    if (target.size() < 4 || _wcsicmp(target.c_str() + target.size() - 4, L".lua") != 0) {
+        return {};
+    }
+    if (isReparsePointPath(target)) return {};
+    return target;
+}
+
 bool AppBackend::atomicWriteFileUtf8(const std::wstring &path, const std::string &data) {
     size_t slash = path.find_last_of(L"\\/");
     if (slash != std::wstring::npos) {
-        CreateDirectoryW(path.substr(0, slash).c_str(), nullptr);
+        std::wstring parent = path.substr(0, slash);
+        CreateDirectoryW(parent.c_str(), nullptr);
+        if (isReparsePointPath(parent)) return false;
     }
+    if (isReparsePointPath(path)) return false;
+
     std::wstring tmp = path + L".tmp";
-    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (isReparsePointPath(tmp)) return false;
+
+    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
+    BY_HANDLE_FILE_INFORMATION fi{};
+    if (GetFileInformationByHandle(h, &fi) && (fi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        CloseHandle(h);
+        return false;
+    }
     DWORD written = 0;
     BOOL ok = TRUE;
     if (!data.empty()) {
@@ -200,6 +255,10 @@ bool AppBackend::atomicWriteFileUtf8(const std::wstring &path, const std::string
         DeleteFileW(tmp.c_str());
         return false;
     }
+    if (isReparsePointPath(path)) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
     if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         DeleteFileW(tmp.c_str());
         return false;
@@ -208,8 +267,15 @@ bool AppBackend::atomicWriteFileUtf8(const std::wstring &path, const std::string
 }
 
 std::string AppBackend::readFileUtf8(const std::wstring &path) {
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (isReparsePointPath(path)) return {};
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (h == INVALID_HANDLE_VALUE) return {};
+    BY_HANDLE_FILE_INFORMATION fi{};
+    if (GetFileInformationByHandle(h, &fi) && (fi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        CloseHandle(h);
+        return {};
+    }
     LARGE_INTEGER sz{};
     if (!GetFileSizeEx(h, &sz) || sz.QuadPart <= 0 || sz.QuadPart > 32LL * 1024 * 1024) {
         CloseHandle(h);
@@ -231,13 +297,18 @@ std::string AppBackend::readFileUtf8(const std::wstring &path) {
 }
 
 int AppBackend::countNonEmptyLines(const std::wstring &path) {
+    /* Zero-copy линейный подсчёт без std::istringstream и 250k строковых аллокаций (BDPI-058) */
     const std::string txt = readFileUtf8(path);
     int c = 0;
-    std::istringstream iss(txt);
-    std::string line;
-    while (std::getline(iss, line)) {
-        line = trimStr(line);
-        if (!line.empty() && line[0] != '#') c++;
+    const char *p = txt.data();
+    const char *end = p + txt.size();
+    while (p < end) {
+        const char *nl = static_cast<const char*>(std::memchr(p, '\n', static_cast<size_t>(end - p)));
+        const char *lineEnd = nl ? nl : end;
+        const char *s = p;
+        while (s < lineEnd && (*s == ' ' || *s == '\t' || *s == '\r')) ++s;
+        if (s < lineEnd && *s != '#') ++c;
+        p = nl ? (nl + 1) : end;
     }
     return c;
 }
@@ -253,33 +324,89 @@ std::string AppBackend::generateRandomPassword() {
     return out;
 }
 
-void AppBackend::runHiddenProcess(const std::wstring &exe, const std::wstring &args, DWORD timeoutMs) {
-    std::wstring cmdLine = L"\"" + exe + L"\" " + args;
+std::wstring AppBackend::system32ToolPath(const wchar_t *toolName) {
+    if (!toolName || !toolName[0]) return {};
+    std::wstring name(toolName);
+    if (name.find_first_of(L"\\/:") != std::wstring::npos || name.find(L"..") != std::wstring::npos) {
+        return {};
+    }
+    wchar_t sysDir[MAX_PATH] = {0};
+    UINT n = GetSystemDirectoryW(sysDir, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return {};
+    std::wstring full(sysDir, n);
+    if (!full.empty() && full.back() != L'\\') full.push_back(L'\\');
+    full += name;
+    return full;
+}
+
+void AppBackend::runHiddenProcess(const std::wstring &exe, const std::wstring &args,
+                                  DWORD timeoutMs, const std::atomic<bool> *cancelFlag) {
+    if (exe.empty() || (cancelFlag && cancelFlag->load())) return;
+    std::wstring appPath = exe;
+    if (appPath.find_first_of(L"\\/") == std::wstring::npos) {
+        appPath = system32ToolPath(appPath.c_str());
+    }
+    if (appPath.size() < 3 || appPath[1] != L':' || appPath[2] != L'\\') {
+        return; /* Never invoke unqualified or relative binaries from an elevated process */
+    }
+    std::wstring cmdLine = L"\"" + appPath + L"\" " + args;
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
-    if (CreateProcessW(nullptr, cmdLine.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+    if (CreateProcessW(appPath.c_str(), cmdLine.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
                        nullptr, nullptr, &si, &pi)) {
-        WaitForSingleObject(pi.hProcess, timeoutMs);
+        ULONGLONG start = GetTickCount64();
+        bool exited = false;
+        while ((GetTickCount64() - start) < timeoutMs) {
+            if (cancelFlag && cancelFlag->load()) break;
+            if (WaitForSingleObject(pi.hProcess, 100) == WAIT_OBJECT_0) {
+                exited = true;
+                break;
+            }
+        }
+        if (!exited) {
+            TerminateProcess(pi.hProcess, 1);
+            WaitForSingleObject(pi.hProcess, 500);
+        }
         CloseHandle(pi.hProcess);
         CloseHandle(pi.hThread);
     }
 }
 
 bool AppBackend::setWindowsAutostartTask(bool enable) {
+    const std::wstring schtasksPath = system32ToolPath(L"schtasks.exe");
+    if (schtasksPath.empty()) return false;
+
     wchar_t exe[MAX_PATH] = {0};
-    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    DWORD exeLen = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    if (exeLen == 0 || exeLen >= MAX_PATH) return false;
+    std::wstring exeStr(exe, exeLen);
+    if (enable) {
+        if (isReparsePointPath(exeStr)) {
+            LOG_E("Autostart rejected: executable path is a reparse point");
+            return false;
+        }
+        wchar_t pf[MAX_PATH] = {0};
+        if (GetEnvironmentVariableW(L"ProgramFiles", pf, MAX_PATH) > 0) {
+            std::wstring pfPrefix(pf);
+            if (_wcsnicmp(exeStr.c_str(), pfPrefix.c_str(), pfPrefix.size()) != 0) {
+                LOG_W("Security warning: autostart task with /RL HIGHEST points outside Program Files (%s)",
+                      wideToUtf8(exeStr).c_str());
+            }
+        }
+    }
+
     std::wstring cmd;
     if (enable) {
-        cmd = L"schtasks.exe /Create /TN BypassDPI_AutoStart /SC ONLOGON /RL HIGHEST /TR \"\\\"" +
-              std::wstring(exe) + L"\\\" --minimized\" /F";
+        cmd = L"\"" + schtasksPath + L"\" /Create /TN BypassDPI_AutoStart /SC ONLOGON /RL HIGHEST /TR \"\\\"" +
+              exeStr + L"\\\" --minimized\" /F";
     } else {
-        cmd = L"schtasks.exe /Delete /TN BypassDPI_AutoStart /F";
+        cmd = L"\"" + schtasksPath + L"\" /Delete /TN BypassDPI_AutoStart /F";
     }
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+    if (!CreateProcessW(schtasksPath.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
                         nullptr, nullptr, &si, &pi)) {
         return false;
     }
@@ -306,16 +433,14 @@ AppBackend::AppBackend(EmitFn emitFn) : m_emitFn(std::move(emitFn)) {
         std::lock_guard<std::mutex> lk(m_cfgMutex);
         applyListsToCoreLocked();
         if (!m_cfg.active_lua_script.empty()) {
-            std::wstring luaPath = utf8ToWide(m_cfg.active_lua_script);
-            if (GetFileAttributesW(luaPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
-                luaPath = scriptsDirW() + L"\\" + utf8ToWide(m_cfg.active_lua_script);
-            }
-            if (GetFileAttributesW(luaPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            std::wstring luaPath = resolveScriptPathW(m_cfg.active_lua_script);
+            if (!luaPath.empty() && GetFileAttributesW(luaPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
                 char errBuf[256] = {0};
                 engine_lua_load_file(wideToUtf8(luaPath).c_str(), errBuf, sizeof(errBuf));
             }
         }
     }
+    refreshExtraListCounts();
 
     m_engineThread = std::thread([this]() {
         while (true) {
@@ -335,6 +460,7 @@ AppBackend::AppBackend(EmitFn emitFn) : m_emitFn(std::move(emitFn)) {
 AppBackend::~AppBackend() {
     m_shuttingDown.store(true);
     m_autoTestCancel.store(true);
+    engine_cancel_http();
 
     {
         std::lock_guard<std::mutex> lk(g_backendLogMutex);
@@ -454,52 +580,75 @@ void AppBackend::loadConfig() {
 
     const std::string raw = readFileUtf8(appDataDirW() + L"\\config.json");
     if (!raw.empty()) {
+        json j;
+        bool parsedOk = false;
         try {
-            json j = json::parse(raw);
-            if (j.contains("lang")) m_cfg.lang = j["lang"].get<std::string>();
-            if (j.contains("theme")) {
-                std::string th = j["theme"].get<std::string>();
+            j = json::parse(raw);
+            parsedOk = j.is_object();
+        } catch (...) {
+            parsedOk = false;
+        }
+        if (parsedOk) {
+            /* BDPI-051: пополевое чтение с проверкой типа — одно битое поле не сбрасывает весь конфиг */
+            auto readStr = [&](const char *key, std::string &dst, bool nonEmptyOnly = false) {
+                auto it = j.find(key);
+                if (it != j.end() && it->is_string()) {
+                    const std::string v = it->get<std::string>();
+                    if (!nonEmptyOnly || !v.empty()) dst = v;
+                }
+            };
+            auto readBool = [&](const char *key, bool &dst) {
+                auto it = j.find(key);
+                if (it != j.end() && it->is_boolean()) dst = it->get<bool>();
+            };
+            auto readInt = [&](const char *key, int &dst, int lo, int hi) {
+                auto it = j.find(key);
+                if (it != j.end() && it->is_number_integer()) {
+                    dst = std::clamp(it->get<int>(), lo, hi);
+                }
+            };
+
+            readStr("lang", m_cfg.lang, true);
+            {
+                std::string th;
+                readStr("theme", th, true);
                 if (th == "obsidian" || th == "light" || th == "purple" ||
                     th == "anime" || th == "cyber" || th == "ocean") {
                     m_cfg.theme = th;
                 }
             }
-            if (j.contains("pro_mode")) m_cfg.pro_mode = j["pro_mode"].get<bool>();
-            if (j.contains("close_to_tray")) m_cfg.close_to_tray = j["close_to_tray"].get<bool>();
-            if (j.contains("windows_autostart")) m_cfg.windows_autostart = j["windows_autostart"].get<bool>();
-            if (j.contains("active_preset")) m_cfg.active_preset = j["active_preset"].get<int>();
-            if (j.contains("custom_cmdline")) m_cfg.custom_cmdline = j["custom_cmdline"].get<std::string>();
-            if (j.contains("fake_ttl")) m_cfg.fake_ttl = j["fake_ttl"].get<int>();
-            if (j.contains("auto_ttl_delta")) m_cfg.auto_ttl_delta = j["auto_ttl_delta"].get<int>();
-            if (j.contains("split_pos")) m_cfg.split_pos = j["split_pos"].get<int>();
-            if (j.contains("repeats")) m_cfg.repeats = j["repeats"].get<int>();
-            if (j.contains("fragment_count")) m_cfg.fragment_count = j["fragment_count"].get<int>();
-            if (j.contains("fooling_mode")) m_cfg.fooling_mode = j["fooling_mode"].get<int>();
-            if (j.contains("quic_mode")) m_cfg.quic_mode = j["quic_mode"].get<int>();
-            if (j.contains("all_domains")) m_cfg.all_domains = j["all_domains"].get<bool>();
-            if (j.contains("syndata_on_syn")) m_cfg.syndata_on_syn = j["syndata_on_syn"].get<bool>();
-            if (j.contains("seqovl")) m_cfg.seqovl = j["seqovl"].get<int>();
-            if (j.contains("wssize")) m_cfg.wssize = j["wssize"].get<int>();
-            if (j.contains("udplen_inc")) m_cfg.udplen_inc = j["udplen_inc"].get<int>();
-            if (j.contains("wgobfs")) m_cfg.wgobfs = j["wgobfs"].get<bool>();
-            if (j.contains("auto_circular")) m_cfg.auto_circular = j["auto_circular"].get<bool>();
-            if (j.contains("smart_tls_fake")) m_cfg.smart_tls_fake = j["smart_tls_fake"].get<bool>();
-            if (j.contains("fake_host")) m_cfg.fake_host = j["fake_host"].get<std::string>();
-            if (j.contains("active_lua_script")) m_cfg.active_lua_script = j["active_lua_script"].get<std::string>();
-            if (j.contains("hostlist") && !j["hostlist"].get<std::string>().empty())
-                m_cfg.hostlist = j["hostlist"].get<std::string>();
-            if (j.contains("ip_ranges") && !j["ip_ranges"].get<std::string>().empty())
-                m_cfg.ip_ranges = j["ip_ranges"].get<std::string>();
-            if (j.contains("tg_auto_start")) m_cfg.tg_auto_start = j["tg_auto_start"].get<bool>();
-            if (j.contains("tg_port")) m_cfg.tg_port = std::clamp(j["tg_port"].get<int>(), 1024, 65535);
-            if (j.contains("tg_allow_lan")) m_cfg.tg_allow_lan = j["tg_allow_lan"].get<bool>();
-            if (j.contains("tg_lan_pass") && !j["tg_lan_pass"].get<std::string>().empty())
-                m_cfg.tg_lan_pass = j["tg_lan_pass"].get<std::string>();
-            if (j.contains("tg_custom_domain")) m_cfg.tg_custom_domain = j["tg_custom_domain"].get<std::string>();
-            if (j.contains("autotest_suite")) m_cfg.autotest_suite = j["autotest_suite"].get<int>();
-            if (j.contains("autotest_hosts") && !j["autotest_hosts"].get<std::string>().empty())
-                m_cfg.autotest_hosts = j["autotest_hosts"].get<std::string>();
-        } catch (...) {
+            readBool("pro_mode", m_cfg.pro_mode);
+            readBool("close_to_tray", m_cfg.close_to_tray);
+            readBool("windows_autostart", m_cfg.windows_autostart);
+            readInt("active_preset", m_cfg.active_preset, 0, 100);
+            readStr("custom_cmdline", m_cfg.custom_cmdline);
+            readInt("fake_ttl", m_cfg.fake_ttl, 0, 255);
+            readInt("auto_ttl_delta", m_cfg.auto_ttl_delta, 0, 30);
+            readInt("split_pos", m_cfg.split_pos, 0, 4096);
+            readInt("repeats", m_cfg.repeats, 1, 20);
+            readInt("fragment_count", m_cfg.fragment_count, 2, 64);
+            readInt("fooling_mode", m_cfg.fooling_mode, 0, 10);
+            readInt("quic_mode", m_cfg.quic_mode, 0, 2);
+            readBool("all_domains", m_cfg.all_domains);
+            readBool("syndata_on_syn", m_cfg.syndata_on_syn);
+            readInt("seqovl", m_cfg.seqovl, 0, 652);
+            readInt("wssize", m_cfg.wssize, 0, 65535);
+            readInt("wssize_scale", m_cfg.wssize_scale, 0, 14);
+            readInt("udplen_inc", m_cfg.udplen_inc, 0, 64);
+            readBool("wgobfs", m_cfg.wgobfs);
+            readBool("auto_circular", m_cfg.auto_circular);
+            readBool("smart_tls_fake", m_cfg.smart_tls_fake);
+            readStr("fake_host", m_cfg.fake_host);
+            readStr("active_lua_script", m_cfg.active_lua_script);
+            readStr("hostlist", m_cfg.hostlist, true);
+            readStr("ip_ranges", m_cfg.ip_ranges, true);
+            readBool("tg_auto_start", m_cfg.tg_auto_start);
+            readInt("tg_port", m_cfg.tg_port, 1024, 65535);
+            readBool("tg_allow_lan", m_cfg.tg_allow_lan);
+            readStr("tg_lan_pass", m_cfg.tg_lan_pass, true);
+            readStr("tg_custom_domain", m_cfg.tg_custom_domain);
+            readInt("autotest_suite", m_cfg.autotest_suite, 0, 10);
+            readStr("autotest_hosts", m_cfg.autotest_hosts, true);
         }
     }
     syncStrategyFromConfigLocked();
@@ -525,6 +674,7 @@ void AppBackend::saveConfigLocked() {
         {"syndata_on_syn", m_cfg.syndata_on_syn},
         {"seqovl", m_cfg.seqovl},
         {"wssize", m_cfg.wssize},
+        {"wssize_scale", m_cfg.wssize_scale},
         {"udplen_inc", m_cfg.udplen_inc},
         {"wgobfs", m_cfg.wgobfs},
         {"auto_circular", m_cfg.auto_circular},
@@ -544,6 +694,26 @@ void AppBackend::saveConfigLocked() {
     atomicWriteFileUtf8(appDataDirW() + L"\\config.json", j.dump(2));
 }
 
+void AppBackend::syncConfigFieldsFromStrategyLocked(const strategy_t &s) {
+    m_cfg.fake_ttl = s.fake_ttl;
+    m_cfg.auto_ttl_delta = s.autottl_delta;
+    m_cfg.split_pos = static_cast<int>(s.split_pos);
+    m_cfg.repeats = s.repeats;
+    m_cfg.fragment_count = s.fragment_count;
+    m_cfg.fooling_mode = CmdlineParser::foolingModeFromFlags(s.fooling);
+    m_cfg.quic_mode = static_cast<int>(s.quic_mode);
+    m_cfg.all_domains = s.all_domains != 0;
+    m_cfg.syndata_on_syn = s.syndata_on_syn != 0;
+    m_cfg.seqovl = s.seqovl;
+    m_cfg.wssize = s.wssize;
+    m_cfg.wssize_scale = s.wssize_scale;
+    m_cfg.udplen_inc = s.udplen_inc;
+    m_cfg.wgobfs = s.wgobfs != 0;
+    m_cfg.auto_circular = s.auto_circular != 0;
+    m_cfg.smart_tls_fake = s.tls_mod != 0;
+    m_cfg.fake_host = s.fake_host;
+}
+
 void AppBackend::syncStrategyFromConfigLocked() {
     const int customIdx = static_cast<int>(CmdlineParser::presets().size());
     if (m_cfg.active_preset >= customIdx && !m_cfg.custom_cmdline.empty()) {
@@ -551,12 +721,21 @@ void AppBackend::syncStrategyFromConfigLocked() {
         if (CmdlineParser::parse(m_cfg.custom_cmdline, &parsed, nullptr)) {
             m_strategy = parsed;
             if (m_cfg.all_domains) m_strategy.all_domains = 1;
+            syncConfigFieldsFromStrategyLocked(m_strategy);
             return;
         }
     }
     m_cfg.active_preset = std::clamp(m_cfg.active_preset, 0, customIdx - 1);
     m_strategy = CmdlineParser::presetStrategy(m_cfg.active_preset);
     m_strategy.all_domains = m_cfg.all_domains ? 1 : 0;
+    syncConfigFieldsFromStrategyLocked(m_strategy);
+}
+
+void AppBackend::refreshExtraListCounts() {
+    int d = countNonEmptyLines(listsDirW() + L"\\extra_domains.txt");
+    int ip = countNonEmptyLines(listsDirW() + L"\\extra_ipranges.txt");
+    m_extDomainCount.store(d);
+    m_extIpCount.store(ip);
 }
 
 void AppBackend::applyListsToCoreLocked() {
@@ -570,6 +749,84 @@ void AppBackend::applyListsToCoreLocked() {
     std::string extraIps = trimStr(readFileUtf8(listsDirW() + L"\\extra_ipranges.txt"));
     if (!extraIps.empty()) ips = ips.empty() ? extraIps : (ips + "\n" + extraIps);
     engine_set_ip_ranges(ips.c_str());
+}
+
+void AppBackend::applyListsToCoreAsync() {
+    enqueueEngineTask([this]() {
+        if (m_autoTestRunning.load() || m_shuttingDown.load()) return;
+        std::string userHosts, userIps;
+        {
+            std::lock_guard<std::mutex> lk(m_cfgMutex);
+            userHosts = trimStr(m_cfg.hostlist);
+            userIps = trimStr(m_cfg.ip_ranges);
+        }
+        std::string extraHosts = trimStr(readFileUtf8(listsDirW() + L"\\extra_domains.txt"));
+        if (!extraHosts.empty()) userHosts = userHosts.empty() ? extraHosts : (userHosts + "\n" + extraHosts);
+        engine_set_hostlist(userHosts.c_str());
+
+        std::string extraIps = trimStr(readFileUtf8(listsDirW() + L"\\extra_ipranges.txt"));
+        if (!extraIps.empty()) userIps = userIps.empty() ? extraIps : (userIps + "\n" + extraIps);
+        engine_set_ip_ranges(userIps.c_str());
+    });
+}
+
+void AppBackend::enqueueEngineRestart(bool reloadLists) {
+    if (m_autoTestRunning.load() || m_shuttingDown.load()) return;
+    m_desiredBypassRunning.store(true);
+    enqueueEngineTask([this, reloadLists]() {
+        if (m_autoTestRunning.load() || m_shuttingDown.load()) return;
+        m_engineOpInFlight.store(true);
+        strategy_t s;
+        std::string userHosts, userIps;
+        {
+            std::lock_guard<std::mutex> lk(m_cfgMutex);
+            s = m_strategy;
+            if (reloadLists) {
+                userHosts = trimStr(m_cfg.hostlist);
+                userIps = trimStr(m_cfg.ip_ranges);
+            }
+        }
+        if (reloadLists) {
+            std::string extraHosts = trimStr(readFileUtf8(listsDirW() + L"\\extra_domains.txt"));
+            if (!extraHosts.empty()) userHosts = userHosts.empty() ? extraHosts : (userHosts + "\n" + extraHosts);
+            engine_set_hostlist(userHosts.c_str());
+
+            std::string extraIps = trimStr(readFileUtf8(listsDirW() + L"\\extra_ipranges.txt"));
+            if (!extraIps.empty()) userIps = userIps.empty() ? extraIps : (userIps + "\n" + extraIps);
+            engine_set_ip_ranges(userIps.c_str());
+        }
+        if (engine_is_running()) engine_stop();
+        engine_result_t res = engine_start(&s);
+        if (res == ENGINE_ERR_NOT_ADMIN) {
+            LOG_E("Запуск отклонён: запусти BypassDPI от имени Администратора");
+        } else if (res == ENGINE_ERR_WINDIVERT_OPEN) {
+            LOG_E("Ошибка открытия драйвера WinDivert");
+        } else if (res == ENGINE_ERR_ALREADY_RUNNING) {
+            LOG_W("Поток движка ещё завершается — повтори запуск через пару секунд");
+            emitJson(json({ {"type", "toast"}, {"level", "error"}, {"msg", "Engine is busy shutting down, retry shortly"} }).dump());
+        }
+        bool run = (engine_is_running() != 0);
+        m_desiredBypassRunning.store(run);
+        m_engineOpInFlight.store(false);
+        emitJson(json({ {"type", "engine_state"}, {"running", run} }).dump());
+        if (m_hwnd) PostMessageW(m_hwnd, WM_TRAY_UPDATE, 0, 0);
+    });
+}
+
+void AppBackend::drainEngineQueue() {
+    if (m_shuttingDown.load()) return;
+    auto barrier = std::make_shared<std::promise<void>>();
+    std::future<void> fut = barrier->get_future();
+    enqueueEngineTask([barrier]() { barrier->set_value(); });
+    fut.wait_for(std::chrono::seconds(6));
+}
+
+void AppBackend::rememberEvent(std::string &slot, const std::string &payload) {
+    {
+        std::lock_guard<std::mutex> lk(m_lastEventsMutex);
+        slot = payload;
+    }
+    emitJson(payload);
 }
 
 bool AppBackend::closeToTray() const {
@@ -637,8 +894,8 @@ void AppBackend::pushFullState() {
             std::string l;
             while (std::getline(iss, l)) { l = trimStr(l); if (!l.empty() && l[0] != '#') userIp++; }
         }
-        int extDom = countNonEmptyLines(listsDirW() + L"\\extra_domains.txt");
-        int extIp  = countNonEmptyLines(listsDirW() + L"\\extra_ipranges.txt");
+        int extDom = m_extDomainCount.load();
+        int extIp  = m_extIpCount.load();
 
         std::string localTgUri = "tg://socks?server=127.0.0.1&port=" + std::to_string(m_cfg.tg_port);
         if (m_cfg.tg_allow_lan) {
@@ -651,11 +908,10 @@ void AppBackend::pushFullState() {
 
         std::string luaCode;
         if (!m_cfg.active_lua_script.empty()) {
-            std::wstring lp = utf8ToWide(m_cfg.active_lua_script);
-            if (GetFileAttributesW(lp.c_str()) == INVALID_FILE_ATTRIBUTES) {
-                lp = sdir + L"\\" + lp;
+            std::wstring lp = resolveScriptPathW(m_cfg.active_lua_script);
+            if (!lp.empty()) {
+                luaCode = readFileUtf8(lp);
             }
-            luaCode = readFileUtf8(lp);
         }
 
         st = {
@@ -728,11 +984,34 @@ void AppBackend::pushFullState() {
     if (!hist.empty()) {
         emitJson(json({ {"type", "logs_replay"}, {"items", hist} }).dump());
     }
+
+    /* BDPI-053: восстанавливаем последние итоги фоновых операций, завершившихся в трее */
+    std::string evAuto, evDiag, evList, evDc;
+    {
+        std::lock_guard<std::mutex> lk(m_lastEventsMutex);
+        evAuto = m_lastAutoTestEvent;
+        evDiag = m_lastDiagEvent;
+        evList = m_lastListDoneEvent;
+        evDc   = m_lastTgDcEvent;
+    }
+    if (!evAuto.empty()) emitJson(evAuto);
+    if (!evDiag.empty()) emitJson(evDiag);
+    if (!evList.empty()) emitJson(evList);
+    if (!evDc.empty())   emitJson(evDc);
+
     pollTick();
 }
 
 void AppBackend::pollTick() {
     flushLogs();
+
+    /* BDPI-057: периодически освобождаем завершившиеся std::thread handles даже при простое */
+    {
+        std::unique_lock<std::mutex> lk(m_bgMutex, std::try_to_lock);
+        if (lk.owns_lock()) {
+            reapFinishedBgLocked();
+        }
+    }
 
     engine_stats_t est{};
     engine_get_stats(&est);
@@ -768,41 +1047,58 @@ void AppBackend::pollTick() {
 
 void AppBackend::startBypass() {
     if (m_autoTestRunning.load() || m_engineOpInFlight.exchange(true)) return;
+    m_desiredBypassRunning.store(true);
     enqueueEngineTask([this]() {
         strategy_t strat;
+        std::string userHosts, userIps;
         {
             std::lock_guard<std::mutex> lk(m_cfgMutex);
-            applyListsToCoreLocked();
+            userHosts = trimStr(m_cfg.hostlist);
+            userIps = trimStr(m_cfg.ip_ranges);
             strat = m_strategy;
         }
+        std::string extraHosts = trimStr(readFileUtf8(listsDirW() + L"\\extra_domains.txt"));
+        if (!extraHosts.empty()) userHosts = userHosts.empty() ? extraHosts : (userHosts + "\n" + extraHosts);
+        engine_set_hostlist(userHosts.c_str());
+        std::string extraIps = trimStr(readFileUtf8(listsDirW() + L"\\extra_ipranges.txt"));
+        if (!extraIps.empty()) userIps = userIps.empty() ? extraIps : (userIps + "\n" + extraIps);
+        engine_set_ip_ranges(userIps.c_str());
+
         if (!engine_is_running()) {
             engine_result_t res = engine_start(&strat);
             if (res == ENGINE_ERR_NOT_ADMIN) {
                 LOG_E("Запуск отклонён: запусти BypassDPI от имени Администратора");
             } else if (res == ENGINE_ERR_WINDIVERT_OPEN) {
                 LOG_E("Ошибка открытия драйвера WinDivert");
+            } else if (res == ENGINE_ERR_ALREADY_RUNNING) {
+                LOG_W("Поток движка ещё завершается — повтори запуск через пару секунд");
+                emitJson(json({ {"type", "toast"}, {"level", "error"}, {"msg", "Engine is busy shutting down, retry shortly"} }).dump());
             }
         }
-        m_engineOpInFlight.store(false);
         bool run = (engine_is_running() != 0);
+        m_desiredBypassRunning.store(run);
+        m_engineOpInFlight.store(false);
         emitJson(json({ {"type", "engine_state"}, {"running", run} }).dump());
-        if (m_hwnd) PostMessageW(m_hwnd, WM_APP + 2, 0, 0);
+        if (m_hwnd) PostMessageW(m_hwnd, WM_TRAY_UPDATE, 0, 0);
     });
 }
 
 void AppBackend::stopBypass() {
     if (m_autoTestRunning.load() || m_engineOpInFlight.exchange(true)) return;
+    m_desiredBypassRunning.store(false);
     enqueueEngineTask([this]() {
         engine_stop();
-        m_engineOpInFlight.store(false);
         bool run = (engine_is_running() != 0);
+        m_desiredBypassRunning.store(run);
+        m_engineOpInFlight.store(false);
         emitJson(json({ {"type", "engine_state"}, {"running", run} }).dump());
-        if (m_hwnd) PostMessageW(m_hwnd, WM_APP + 2, 0, 0);
+        if (m_hwnd) PostMessageW(m_hwnd, WM_TRAY_UPDATE, 0, 0);
     });
 }
 
 void AppBackend::toggleBypass() {
-    if (engine_is_running()) stopBypass();
+    bool cur = m_engineOpInFlight.load() ? m_desiredBypassRunning.load() : (engine_is_running() != 0);
+    if (cur) stopBypass();
     else startBypass();
 }
 
@@ -830,7 +1126,7 @@ void AppBackend::setAutoStart(bool enable) {
             m_cfg.windows_autostart = enable;
             saveConfigLocked();
         }
-        if (m_hwnd) PostMessageW(m_hwnd, WM_APP + 2, 0, 0);
+        if (m_hwnd) PostMessageW(m_hwnd, WM_TRAY_UPDATE, 0, 0);
     });
 }
 
@@ -840,14 +1136,168 @@ void AppBackend::setCloseToTray(bool enable) {
     saveConfigLocked();
 }
 
+std::string AppBackend::sanitizeScriptFilename(const std::string &raw) {
+    std::string name = trimStr(raw);
+    if (name.empty() || name == "inline.lua") name = "custom_bypass.lua";
+    /* Запрещаем любые разделители путей, двоеточия (NTFS ADS) и управляющие символы */
+    if (name.find_first_of("\\/:*?\"<>|") != std::string::npos) return {};
+    if (name.find("..") != std::string::npos) return {};
+    if (name.front() == '.') return {};
+    for (unsigned char c : name) {
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-')) {
+            return {};
+        }
+    }
+    if (name.size() < 4 || lowerStr(name.substr(name.size() - 4)) != ".lua") {
+        name += ".lua";
+    }
+    if (name.size() > 120) return {};
+
+    /* Запрещаем зарезервированные имена устройств Windows (CON, PRN, AUX, NUL, COM1..9, LPT1..9) */
+    size_t dot = name.find('.');
+    std::string stem = lowerStr((dot == std::string::npos) ? name : name.substr(0, dot));
+    if (stem.empty()) return {};
+    if (stem == "con" || stem == "prn" || stem == "aux" || stem == "nul") return {};
+    if ((stem.size() == 4) &&
+        (stem.rfind("com", 0) == 0 || stem.rfind("lpt", 0) == 0) &&
+        (stem[3] >= '1' && stem[3] <= '9')) {
+        return {};
+    }
+    return name;
+}
+
+bool AppBackend::isAllowedExternalUrl(const std::string &url) {
+    if (url.size() < 12 || url.size() > 512) return false;
+    if (url.rfind("https://", 0) != 0) return false;
+    for (unsigned char c : url) {
+        if (c <= 0x20 || c == 0x7F || c == '"' || c == '\'' || c == '<' || c == '>' || c == '\\') {
+            return false;
+        }
+    }
+    const size_t hostStart = 8;
+    size_t authEnd = url.find_first_of("/?#", hostStart);
+    std::string authority = (authEnd == std::string::npos)
+        ? url.substr(hostStart)
+        : url.substr(hostStart, authEnd - hostStart);
+    if (authority.empty() || authority.find('@') != std::string::npos) return false;
+
+    size_t colon = authority.find(':');
+    if (colon != std::string::npos) {
+        if (authority.substr(colon + 1) != "443") return false;
+        authority.resize(colon);
+    }
+    std::string host = lowerStr(authority);
+    static const char *kAllowedHosts[] = {
+        "github.com",
+        "developer.microsoft.com",
+        "t.me",
+        "telegram.org",
+        "ntc.party"
+    };
+    for (const char *allowed : kAllowedHosts) {
+        size_t alen = std::strlen(allowed);
+        if (host == allowed) return true;
+        if (host.size() > alen + 1 && host[host.size() - alen - 1] == '.' &&
+            host.compare(host.size() - alen, alen, allowed) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool AppBackend::openUnelevated(HWND hwnd, const std::wstring &target) {
+    if (target.empty()) return false;
+
+    /* BDPI-050: открываем URL/папку через IShellDispatch2::ShellExecute процесса Explorer.exe
+     * (Medium Integrity), чтобы не запускать браузер/Проводник с правами Администратора. */
+    HRESULT coHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    bool launched = false;
+    IShellWindows *shellWindows = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_ShellWindows, nullptr, CLSCTX_LOCAL_SERVER,
+                                   IID_PPV_ARGS(&shellWindows))) && shellWindows) {
+        VARIANT vEmpty;
+        VariantInit(&vEmpty);
+        long hwndDesktop = 0;
+        IDispatch *dispDesktop = nullptr;
+        if (SUCCEEDED(shellWindows->FindWindowSW(&vEmpty, &vEmpty, SWC_DESKTOP,
+                                                 &hwndDesktop, SWFO_NEEDDISPATCH, &dispDesktop)) && dispDesktop) {
+            IServiceProvider *sp = nullptr;
+            if (SUCCEEDED(dispDesktop->QueryInterface(IID_PPV_ARGS(&sp))) && sp) {
+                IShellBrowser *browser = nullptr;
+                if (SUCCEEDED(sp->QueryService(SID_STopLevelBrowser, IID_PPV_ARGS(&browser))) && browser) {
+                    IShellView *view = nullptr;
+                    if (SUCCEEDED(browser->QueryActiveShellView(&view)) && view) {
+                        IDispatch *dispBg = nullptr;
+                        if (SUCCEEDED(view->GetItemObject(SVGIO_BACKGROUND, IID_PPV_ARGS(&dispBg))) && dispBg) {
+                            IShellFolderViewDual *folderView = nullptr;
+                            if (SUCCEEDED(dispBg->QueryInterface(IID_PPV_ARGS(&folderView))) && folderView) {
+                                IDispatch *dispApp = nullptr;
+                                if (SUCCEEDED(folderView->get_Application(&dispApp)) && dispApp) {
+                                    IShellDispatch2 *shellDisp = nullptr;
+                                    if (SUCCEEDED(dispApp->QueryInterface(IID_PPV_ARGS(&shellDisp))) && shellDisp) {
+                                        BSTR bFile = SysAllocString(target.c_str());
+                                        BSTR bVerb = SysAllocString(L"open");
+                                        VARIANT vArgs, vDir, vVerb, vShow;
+                                        VariantInit(&vArgs);
+                                        VariantInit(&vDir);
+                                        VariantInit(&vVerb);
+                                        VariantInit(&vShow);
+                                        vVerb.vt = VT_BSTR;
+                                        vVerb.bstrVal = bVerb;
+                                        vShow.vt = VT_INT;
+                                        vShow.intVal = SW_SHOWNORMAL;
+                                        if (bFile && SUCCEEDED(shellDisp->ShellExecute(bFile, vArgs, vDir, vVerb, vShow))) {
+                                            launched = true;
+                                        }
+                                        if (bFile) SysFreeString(bFile);
+                                        if (bVerb) SysFreeString(bVerb);
+                                        shellDisp->Release();
+                                    }
+                                    dispApp->Release();
+                                }
+                                folderView->Release();
+                            }
+                            dispBg->Release();
+                        }
+                        view->Release();
+                    }
+                    browser->Release();
+                }
+                sp->Release();
+            }
+            dispDesktop->Release();
+        }
+        shellWindows->Release();
+    }
+    if (SUCCEEDED(coHr)) {
+        CoUninitialize();
+    }
+
+    if (!launched) {
+        HINSTANCE r = ShellExecuteW(hwnd, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        launched = (reinterpret_cast<INT_PTR>(r) > 32);
+    }
+    return launched;
+}
+
 void AppBackend::configureFirewallAsync(bool enable, int port) {
     spawnBg([this, enable, port]() {
         std::lock_guard<std::mutex> lk(m_fwMutex);
-        runHiddenProcess(L"netsh.exe", L"advfirewall firewall delete rule name=\"BypassDPI Telegram Proxy\"", 5000);
-        if (enable) {
-            std::wstring add = L"advfirewall firewall add rule name=\"BypassDPI Telegram Proxy\" dir=in action=allow protocol=TCP localport=" +
-                               std::to_wstring(port) + L" profile=private,domain";
-            runHiddenProcess(L"netsh.exe", add, 5000);
+        if (m_shuttingDown.load()) return;
+        const std::wstring netshPath = system32ToolPath(L"netsh.exe");
+        if (netshPath.empty()) return;
+        runHiddenProcess(netshPath, L"advfirewall firewall delete rule name=\"BypassDPI Telegram Proxy\"", 5000, &m_shuttingDown);
+        runHiddenProcess(netshPath, L"advfirewall firewall delete rule name=\"BypassDPI Telegram Proxy (UDP)\"", 5000, &m_shuttingDown);
+        if (enable && !m_shuttingDown.load()) {
+            const std::wstring portStr = std::to_wstring(port);
+            std::wstring addTcp = L"advfirewall firewall add rule name=\"BypassDPI Telegram Proxy\" dir=in action=allow protocol=TCP localport=" +
+                                  portStr + L" profile=private,domain";
+            runHiddenProcess(netshPath, addTcp, 5000, &m_shuttingDown);
+            /* BDPI-048: разрешаем входящий UDP для SOCKS5 UDP ASSOCIATE (голосовые звонки Telegram по LAN) */
+            std::wstring addUdp = L"advfirewall firewall add rule name=\"BypassDPI Telegram Proxy (UDP)\" dir=in action=allow protocol=UDP localport=" +
+                                  portStr + L" profile=private,domain";
+            runHiddenProcess(netshPath, addUdp, 5000, &m_shuttingDown);
         }
     });
 }
@@ -855,6 +1305,7 @@ void AppBackend::configureFirewallAsync(bool enable, int port) {
 void AppBackend::startTelegramAsync(bool silent, bool configureFw) {
     if (m_tgBusy.exchange(true)) return;
     spawnBg([this, silent, configureFw]() {
+        std::lock_guard<std::mutex> opLk(m_tgOpMutex);
         int port; bool lan; std::string user, pass, custom;
         {
             std::lock_guard<std::mutex> lk(m_cfgMutex);
@@ -890,13 +1341,14 @@ void AppBackend::startTelegramAsync(bool silent, bool configureFw) {
                 emitJson(json({ {"type", "tg_state"}, {"running", false}, {"error", err} }).dump());
             }
         }
-        if (m_hwnd) PostMessageW(m_hwnd, WM_APP + 2, 0, 0);
+        if (m_hwnd) PostMessageW(m_hwnd, WM_TRAY_UPDATE, 0, 0);
     });
 }
 
 void AppBackend::stopTelegramAsync(bool clearAutoStart) {
     if (m_tgBusy.exchange(true)) return;
     spawnBg([this, clearAutoStart]() {
+        std::lock_guard<std::mutex> opLk(m_tgOpMutex);
         engine_tg_proxy_stop();
         m_tgRunning.store(false);
         m_tgBusy.store(false);
@@ -906,7 +1358,47 @@ void AppBackend::stopTelegramAsync(bool clearAutoStart) {
             saveConfigLocked();
         }
         emitJson(json({ {"type", "tg_state"}, {"running", false}, {"error", ""} }).dump());
-        if (m_hwnd) PostMessageW(m_hwnd, WM_APP + 2, 0, 0);
+        if (m_hwnd) PostMessageW(m_hwnd, WM_TRAY_UPDATE, 0, 0);
+    });
+}
+
+void AppBackend::restartTelegramAsync(bool configureFw) {
+    /* BDPI-010: атомарно сериализуем stop + start Telegram Proxy через m_tgOpMutex и m_tgBusy */
+    if (m_tgBusy.exchange(true)) return;
+    spawnBg([this, configureFw]() {
+        std::lock_guard<std::mutex> opLk(m_tgOpMutex);
+        engine_tg_proxy_stop();
+        m_tgRunning.store(false);
+
+        int port; bool lan; std::string user, pass, custom;
+        {
+            std::lock_guard<std::mutex> lk(m_cfgMutex);
+            port = m_cfg.tg_port;
+            lan = m_cfg.tg_allow_lan;
+            user = m_cfg.tg_lan_user;
+            pass = m_cfg.tg_lan_pass;
+            custom = trimStr(m_cfg.tg_custom_domain);
+        }
+        int rc = engine_tg_proxy_start(
+            static_cast<uint16_t>(port),
+            lan ? 1 : 0,
+            lan ? user.c_str() : nullptr,
+            lan ? pass.c_str() : nullptr,
+            custom.empty() ? nullptr : custom.c_str()
+        );
+        m_tgBusy.store(false);
+        if (rc == 0 || rc == -1) {
+            m_tgRunning.store(true);
+            if (configureFw) configureFirewallAsync(lan, port);
+            emitJson(json({ {"type", "tg_state"}, {"running", true}, {"error", ""} }).dump());
+        } else {
+            m_tgRunning.store(false);
+            std::string err = (rc == -2)
+                ? ("Port " + std::to_string(port) + " already in use")
+                : ("Failed to restart Telegram WS Proxy (code " + std::to_string(rc) + ")");
+            emitJson(json({ {"type", "tg_state"}, {"running", false}, {"error", err} }).dump());
+        }
+        if (m_hwnd) PostMessageW(m_hwnd, WM_TRAY_UPDATE, 0, 0);
     });
 }
 
@@ -926,7 +1418,7 @@ void AppBackend::runTelegramDcProbeAsync(const std::string &customDomain) {
             });
         }
         m_dcProbeRunning.store(false);
-        emitJson(json({ {"type", "tg_dc_result"}, {"probes", arr} }).dump());
+        rememberEvent(m_lastTgDcEvent, json({ {"type", "tg_dc_result"}, {"probes", arr} }).dump());
     });
 }
 
@@ -977,7 +1469,7 @@ void AppBackend::runDiagnosticsAsync() {
         }
 
         m_diagRunning.store(false);
-        emitJson(json({
+        rememberEvent(m_lastDiagEvent, json({
             {"type", "diag_result"},
             {"is_admin", res.is_admin != 0},
             {"windivert_ok", res.windivert_ok != 0},
@@ -996,6 +1488,7 @@ void AppBackend::startOnlineListDownload(const std::string &sourceName, const st
 
     emitJson(json({ {"type", "list_progress"}, {"busy", true}, {"source", sourceName} }).dump());
     spawnBg([this, sourceName, url, isIpList]() {
+        if (!m_shuttingDown.load()) engine_reset_http_cancel();
         char *buf = nullptr;
         size_t len = 0;
         int ok = engine_http_get_text(url.c_str(), 25000, &buf, &len);
@@ -1008,14 +1501,17 @@ void AppBackend::startOnlineListDownload(const std::string &sourceName, const st
             buf = nullptr;
 
             std::wstring dest = listsDirW() + (isIpList ? L"\\extra_ipranges.txt" : L"\\extra_domains.txt");
-            std::set<std::string> seen;
+            std::unordered_set<std::string> seen;
             std::vector<std::string> ordered;
+            const size_t estLines = std::min<size_t>(downloaded.size() / 16 + 1024, 300000);
+            seen.reserve(estLines);
+            ordered.reserve(estLines);
             {
                 std::istringstream iss(readFileUtf8(dest));
                 std::string l;
                 while (std::getline(iss, l)) {
                     l = trimStr(l);
-                    if (!l.empty() && seen.insert(l).second) ordered.push_back(l);
+                    if (!l.empty() && seen.insert(l).second) ordered.push_back(std::move(l));
                 }
             }
             int before = static_cast<int>(ordered.size());
@@ -1039,7 +1535,7 @@ void AppBackend::startOnlineListDownload(const std::string &sourceName, const st
                     }
                 } else {
                     std::string dom = cleanDomain(line);
-                    if (!dom.empty() && seen.insert(dom).second) ordered.push_back(dom);
+                    if (!dom.empty() && seen.insert(dom).second) ordered.push_back(std::move(dom));
                 }
             }
             added = static_cast<int>(ordered.size()) - before;
@@ -1048,10 +1544,13 @@ void AppBackend::startOnlineListDownload(const std::string &sourceName, const st
             if (total == 0) {
                 errMsg = "No valid entries found in downloaded list.";
             } else {
+                size_t totalBytes = ordered.size();
+                for (const auto &item : ordered) totalBytes += item.size();
                 std::string joined;
+                joined.reserve(totalBytes);
                 for (size_t i = 0; i < ordered.size(); ++i) {
-                    if (i) joined += "\n";
-                    joined += ordered[i];
+                    if (i) joined.push_back('\n');
+                    joined.append(ordered[i]);
                 }
                 if (!atomicWriteFileUtf8(dest, joined)) {
                     errMsg = "Failed to save list file to disk.";
@@ -1066,9 +1565,10 @@ void AppBackend::startOnlineListDownload(const std::string &sourceName, const st
         }
 
         m_downloadingList.store(false);
-        int extDom = countNonEmptyLines(listsDirW() + L"\\extra_domains.txt");
-        int extIp  = countNonEmptyLines(listsDirW() + L"\\extra_ipranges.txt");
-        emitJson(json({
+        refreshExtraListCounts();
+        int extDom = m_extDomainCount.load();
+        int extIp  = m_extIpCount.load();
+        rememberEvent(m_lastListDoneEvent, json({
             {"type", "list_done"},
             {"source", sourceName},
             {"is_ip", isIpList},
@@ -1085,13 +1585,13 @@ void AppBackend::runAutoTest(std::vector<std::string> hosts, bool quickSetup, bo
     if (m_autoTestRunning.exchange(true)) return;
     m_autoTestCancel.store(false);
     emitJson(json({ {"type", "autotest_state"}, {"running", true} }).dump());
-    if (m_hwnd) PostMessageW(m_hwnd, WM_APP + 2, 0, 0);
+    if (m_hwnd) PostMessageW(m_hwnd, WM_TRAY_UPDATE, 0, 0);
 
     std::lock_guard<std::mutex> tlk(m_autoTestThreadMutex);
     if (m_autoTestThread.joinable()) m_autoTestThread.join();
 
     m_autoTestThread = std::thread([this, hosts = std::move(hosts), quickSetup, fastStop]() {
-        const DWORD testStartTick = GetTickCount();
+        const ULONGLONG testStartTick = GetTickCount64();
 
         /* Временно приостанавливаем пользовательский Lua-хук, чтобы не искажал замеры стратегий */
         struct LuaSuspendGuard {
@@ -1099,7 +1599,8 @@ void AppBackend::runAutoTest(std::vector<std::string> hosts, bool quickSetup, bo
             ~LuaSuspendGuard() { engine_lua_set_suspended(0); }
         } luaGuard;
 
-        /* Барьер: останавливаем движок перед тестом */
+        /* Барьер (BDPI-052): дожидаемся завершения всех задач в m_engineQueue, затем останавливаем движок */
+        drainEngineQueue();
         if (engine_is_running()) {
             engine_stop();
             Sleep(60);
@@ -1107,7 +1608,7 @@ void AppBackend::runAutoTest(std::vector<std::string> hosts, bool quickSetup, bo
         if (m_autoTestCancel.load() || m_shuttingDown.load()) {
             m_autoTestRunning.store(false);
             emitJson(json({ {"type", "autotest_done"}, {"cancelled", true}, {"quick", quickSetup}, {"best_row", -1} }).dump());
-            if (m_hwnd) PostMessageW(m_hwnd, WM_APP + 2, 0, 0);
+            if (m_hwnd) PostMessageW(m_hwnd, WM_TRAY_UPDATE, 0, 0);
             return;
         }
 
@@ -1129,7 +1630,7 @@ void AppBackend::runAutoTest(std::vector<std::string> hosts, bool quickSetup, bo
         if (m_autoTestCancel.load() || m_shuttingDown.load()) {
             m_autoTestRunning.store(false);
             emitJson(json({ {"type", "autotest_done"}, {"cancelled", true}, {"quick", quickSetup}, {"best_row", -1} }).dump());
-            if (m_hwnd) PostMessageW(m_hwnd, WM_APP + 2, 0, 0);
+            if (m_hwnd) PostMessageW(m_hwnd, WM_TRAY_UPDATE, 0, 0);
             return;
         }
         if (canaryOk.load() == 0) {
@@ -1138,7 +1639,7 @@ void AppBackend::runAutoTest(std::vector<std::string> hosts, bool quickSetup, bo
                 {"type", "autotest_aborted"},
                 {"reason", "No internet connection (ya.ru, vk.com, example.com all failed) — check network/DNS/antivirus."}
             }).dump());
-            if (m_hwnd) PostMessageW(m_hwnd, WM_APP + 2, 0, 0);
+            if (m_hwnd) PostMessageW(m_hwnd, WM_TRAY_UPDATE, 0, 0);
             return;
         }
 
@@ -1171,7 +1672,7 @@ void AppBackend::runAutoTest(std::vector<std::string> hosts, bool quickSetup, bo
         if (m_autoTestCancel.load() || m_shuttingDown.load()) {
             m_autoTestRunning.store(false);
             emitJson(json({ {"type", "autotest_done"}, {"cancelled", true}, {"quick", quickSetup}, {"best_row", -1} }).dump());
-            if (m_hwnd) PostMessageW(m_hwnd, WM_APP + 2, 0, 0);
+            if (m_hwnd) PostMessageW(m_hwnd, WM_TRAY_UPDATE, 0, 0);
             return;
         }
 
@@ -1237,7 +1738,7 @@ void AppBackend::runAutoTest(std::vector<std::string> hosts, bool quickSetup, bo
                 {"type", "autotest_row_start"},
                 {"row", static_cast<int>(p)},
                 {"name", cands[p].name},
-                {"elapsed_sec", static_cast<int>((GetTickCount() - testStartTick) / 1000)}
+                {"elapsed_sec", static_cast<int>((GetTickCount64() - testStartTick) / 1000ULL)}
             }).dump());
 
             strategy_t strat{};
@@ -1256,7 +1757,7 @@ void AppBackend::runAutoTest(std::vector<std::string> hosts, bool quickSetup, bo
                         ? "Administrator privileges required (run as Administrator)."
                         : "Failed to open WinDivert driver."}
                 }).dump());
-                if (m_hwnd) PostMessageW(m_hwnd, WM_APP + 2, 0, 0);
+                if (m_hwnd) PostMessageW(m_hwnd, WM_TRAY_UPDATE, 0, 0);
                 return;
             }
             Sleep(110);
@@ -1339,7 +1840,7 @@ void AppBackend::runAutoTest(std::vector<std::string> hosts, bool quickSetup, bo
                 {"best_name", bestRow >= 0 ? cands[static_cast<size_t>(bestRow)].name : ""},
                 {"best_unblocked", bestUnblocked},
                 {"best_passed", bestPassed},
-                {"elapsed_sec", static_cast<int>((GetTickCount() - testStartTick) / 1000)},
+                {"elapsed_sec", static_cast<int>((GetTickCount64() - testStartTick) / 1000ULL)},
                 {"cells", hostCells}
             }).dump());
 
@@ -1372,13 +1873,14 @@ void AppBackend::runAutoTest(std::vector<std::string> hosts, bool quickSetup, bo
                     m_cfg.active_preset = static_cast<int>(CmdlineParser::presets().size());
                     m_cfg.custom_cmdline = CmdlineParser::format(parsed);
                     m_strategy = parsed;
+                    syncConfigFieldsFromStrategyLocked(parsed);
                     saveConfigLocked();
                 }
                 startBypass();
             }
         }
 
-        emitJson(json({
+        rememberEvent(m_lastAutoTestEvent, json({
             {"type", "autotest_done"},
             {"cancelled", cancelled},
             {"early_stopped", earlyStopped},
@@ -1392,9 +1894,9 @@ void AppBackend::runAutoTest(std::vector<std::string> hosts, bool quickSetup, bo
             {"dns_warning", baseDnsErrs >= 2},
             {"stall16k_detected", baseStall16k >= 1},
             {"all_open_baseline", blockedIdx.empty()},
-            {"elapsed_sec", static_cast<int>((GetTickCount() - testStartTick) / 1000)}
+            {"elapsed_sec", static_cast<int>((GetTickCount64() - testStartTick) / 1000ULL)}
         }).dump());
-        if (m_hwnd) PostMessageW(m_hwnd, WM_APP + 2, 0, 0);
+        if (m_hwnd) PostMessageW(m_hwnd, WM_TRAY_UPDATE, 0, 0);
     });
 }
 
@@ -1407,14 +1909,14 @@ void AppBackend::handleMessage(const std::string &jsonText) {
             pushFullState();
         } else if (cmd == "win_drag") {
             if (m_hwnd) {
-                PostMessageW(m_hwnd, WM_APP + 5, 0, 0);
+                PostMessageW(m_hwnd, WM_START_DRAG, 0, 0);
             }
         } else if (cmd == "win_min") {
             if (m_hwnd) ShowWindow(m_hwnd, SW_MINIMIZE);
         } else if (cmd == "win_max") {
             if (m_hwnd) ShowWindow(m_hwnd, IsZoomed(m_hwnd) ? SW_RESTORE : SW_MAXIMIZE);
         } else if (cmd == "win_tray") {
-            if (m_hwnd) PostMessageW(m_hwnd, WM_APP + 3, 0, 0);
+            if (m_hwnd) PostMessageW(m_hwnd, WM_HIDE_TO_TRAY, 0, 0);
         } else if (cmd == "win_close") {
             if (m_hwnd) PostMessageW(m_hwnd, WM_CLOSE, 0, 0);
         } else if (cmd == "set_lang") {
@@ -1424,7 +1926,7 @@ void AppBackend::handleMessage(const std::string &jsonText) {
                 m_cfg.lang = (l == "en") ? "en" : "ru";
                 saveConfigLocked();
             }
-            if (m_hwnd) PostMessageW(m_hwnd, WM_APP + 2, 0, 0);
+            if (m_hwnd) PostMessageW(m_hwnd, WM_TRAY_UPDATE, 0, 0);
         } else if (cmd == "set_theme") {
             std::string th = j.value("theme", "obsidian");
             if (th == "obsidian" || th == "light" || th == "purple" ||
@@ -1433,7 +1935,7 @@ void AppBackend::handleMessage(const std::string &jsonText) {
                 m_cfg.theme = th;
                 saveConfigLocked();
             }
-            if (m_hwnd) PostMessageW(m_hwnd, WM_APP + 6, 0, 0);
+            if (m_hwnd) PostMessageW(m_hwnd, WM_THEME_UPDATE, 0, 0);
         } else if (cmd == "set_pro_mode") {
             bool pro = j.value("pro", false);
             std::lock_guard<std::mutex> lk(m_cfgMutex);
@@ -1454,21 +1956,7 @@ void AppBackend::handleMessage(const std::string &jsonText) {
                     m_cfg.active_preset = idx;
                     m_strategy = CmdlineParser::presetStrategy(idx);
                     m_strategy.all_domains = m_cfg.all_domains ? 1 : 0;
-                    m_cfg.fake_ttl = m_strategy.fake_ttl;
-                    m_cfg.auto_ttl_delta = m_strategy.autottl_delta;
-                    m_cfg.split_pos = static_cast<int>(m_strategy.split_pos);
-                    m_cfg.repeats = m_strategy.repeats;
-                    m_cfg.fragment_count = m_strategy.fragment_count;
-                    m_cfg.fooling_mode = CmdlineParser::foolingModeFromFlags(m_strategy.fooling);
-                    m_cfg.quic_mode = static_cast<int>(m_strategy.quic_mode);
-                    m_cfg.syndata_on_syn = m_strategy.syndata_on_syn != 0;
-                    m_cfg.seqovl = m_strategy.seqovl;
-                    m_cfg.wssize = m_strategy.wssize;
-                    m_cfg.udplen_inc = m_strategy.udplen_inc;
-                    m_cfg.wgobfs = m_strategy.wgobfs != 0;
-                    m_cfg.auto_circular = m_strategy.auto_circular != 0;
-                    m_cfg.smart_tls_fake = m_strategy.tls_mod != 0;
-                    m_cfg.fake_host = m_strategy.fake_host;
+                    syncConfigFieldsFromStrategyLocked(m_strategy);
                     saveConfigLocked();
                     newCmd = CmdlineParser::format(m_strategy);
                     needRestart = engine_is_running() && (std::memcmp(&prev, &m_strategy, sizeof(strategy_t)) != 0);
@@ -1476,12 +1964,7 @@ void AppBackend::handleMessage(const std::string &jsonText) {
             }
             pushFullState();
             if (needRestart) {
-                enqueueEngineTask([this]() {
-                    strategy_t s; { std::lock_guard<std::mutex> lk(m_cfgMutex); s = m_strategy; }
-                    engine_stop();
-                    engine_start(&s);
-                    emitJson(json({ {"type", "engine_state"}, {"running", engine_is_running() != 0} }).dump());
-                });
+                enqueueEngineRestart(false);
             }
         } else if (cmd == "apply_cmdline") {
             if (m_autoTestRunning.load()) return;
@@ -1501,33 +1984,12 @@ void AppBackend::handleMessage(const std::string &jsonText) {
                 m_cfg.active_preset = static_cast<int>(CmdlineParser::presets().size());
                 m_cfg.custom_cmdline = CmdlineParser::format(parsed);
                 m_strategy = parsed;
-                m_cfg.fake_ttl = parsed.fake_ttl;
-                m_cfg.auto_ttl_delta = parsed.autottl_delta;
-                m_cfg.split_pos = static_cast<int>(parsed.split_pos);
-                m_cfg.repeats = parsed.repeats;
-                m_cfg.fragment_count = parsed.fragment_count;
-                m_cfg.fooling_mode = CmdlineParser::foolingModeFromFlags(parsed.fooling);
-                m_cfg.quic_mode = static_cast<int>(parsed.quic_mode);
-                m_cfg.all_domains = parsed.all_domains != 0;
-                m_cfg.syndata_on_syn = parsed.syndata_on_syn != 0;
-                m_cfg.seqovl = parsed.seqovl;
-                m_cfg.wssize = parsed.wssize;
-                m_cfg.udplen_inc = parsed.udplen_inc;
-                m_cfg.wgobfs = parsed.wgobfs != 0;
-                m_cfg.auto_circular = parsed.auto_circular != 0;
-                m_cfg.smart_tls_fake = parsed.tls_mod != 0;
-                m_cfg.fake_host = parsed.fake_host;
+                syncConfigFieldsFromStrategyLocked(parsed);
                 saveConfigLocked();
             }
             pushFullState();
             if (wasRunning || autoStart) {
-                enqueueEngineTask([this]() {
-                    strategy_t s; { std::lock_guard<std::mutex> lk(m_cfgMutex); applyListsToCoreLocked(); s = m_strategy; }
-                    if (engine_is_running()) engine_stop();
-                    engine_start(&s);
-                    emitJson(json({ {"type", "engine_state"}, {"running", engine_is_running() != 0} }).dump());
-                    if (m_hwnd) PostMessageW(m_hwnd, WM_APP + 2, 0, 0);
-                });
+                enqueueEngineRestart(true);
             }
         } else if (cmd == "set_all_domains") {
             if (m_autoTestRunning.load()) return;
@@ -1545,17 +2007,17 @@ void AppBackend::handleMessage(const std::string &jsonText) {
             }
             pushFullState();
             if (needRestart) {
-                enqueueEngineTask([this]() {
-                    strategy_t s; { std::lock_guard<std::mutex> lk(m_cfgMutex); s = m_strategy; }
-                    engine_stop(); engine_start(&s);
-                });
+                enqueueEngineRestart(false);
             }
         } else if (cmd == "save_settings") {
             if (m_autoTestRunning.load()) return;
             bool needRestart = false;
+            bool listsChanged = false;
             {
                 std::lock_guard<std::mutex> lk(m_cfgMutex);
                 strategy_t prev = m_strategy;
+                std::string prevHosts = m_cfg.hostlist;
+                std::string prevIps   = m_cfg.ip_ranges;
                 m_cfg.fake_ttl = std::clamp(j.value("fake_ttl", m_cfg.fake_ttl), 1, 255);
                 m_cfg.auto_ttl_delta = std::clamp(j.value("auto_ttl_delta", m_cfg.auto_ttl_delta), 0, 30);
                 m_cfg.split_pos = std::clamp(j.value("split_pos", m_cfg.split_pos), 0, 4096);
@@ -1586,6 +2048,7 @@ void AppBackend::handleMessage(const std::string &jsonText) {
                 m_strategy.fragment_count = static_cast<uint8_t>(m_cfg.fragment_count);
                 m_strategy.seqovl = static_cast<uint16_t>(m_cfg.seqovl);
                 m_strategy.wssize = static_cast<uint16_t>(m_cfg.wssize);
+                m_strategy.wssize_scale = static_cast<uint8_t>(std::clamp(m_cfg.wssize_scale, 0, 14));
                 m_strategy.udplen_inc = static_cast<uint8_t>(m_cfg.udplen_inc);
                 m_strategy.fooling = CmdlineParser::flagsFromFoolingMode(m_cfg.fooling_mode, m_strategy.fooling);
                 m_strategy.quic_mode = (m_cfg.quic_mode == 1) ? QUIC_BLOCK : (m_cfg.quic_mode == 2 ? QUIC_PASS : QUIC_FRAGMENT);
@@ -1598,17 +2061,22 @@ void AppBackend::handleMessage(const std::string &jsonText) {
                     : 0;
                 std::snprintf(m_strategy.fake_host, sizeof(m_strategy.fake_host), "%s", m_cfg.fake_host.c_str());
 
-                applyListsToCoreLocked();
+                bool stratChanged = (std::memcmp(&prev, &m_strategy, sizeof(strategy_t)) != 0);
+                if (stratChanged) {
+                    /* BDPI-008: сохраняем кастомные параметры стратегии так, чтобы они не сбросились после рестарта */
+                    m_cfg.active_preset = static_cast<int>(CmdlineParser::presets().size());
+                    m_cfg.custom_cmdline = CmdlineParser::format(m_strategy);
+                }
+                listsChanged = (m_cfg.hostlist != prevHosts || m_cfg.ip_ranges != prevIps);
                 saveConfigLocked();
-                needRestart = engine_is_running() && (std::memcmp(&prev, &m_strategy, sizeof(strategy_t)) != 0);
+                needRestart = engine_is_running() && stratChanged;
             }
             pushFullState();
             emitJson(json({ {"type", "toast"}, {"level", "ok"}, {"msg", "saved"} }).dump());
             if (needRestart) {
-                enqueueEngineTask([this]() {
-                    strategy_t s; { std::lock_guard<std::mutex> lk(m_cfgMutex); s = m_strategy; }
-                    engine_stop(); engine_start(&s);
-                });
+                enqueueEngineRestart(listsChanged);
+            } else if (listsChanged) {
+                applyListsToCoreAsync();
             }
         } else if (cmd == "reset_settings") {
             if (m_autoTestRunning.load()) return;
@@ -1627,24 +2095,34 @@ void AppBackend::handleMessage(const std::string &jsonText) {
                 syncStrategyFromConfigLocked();
                 engine_lua_unload();
                 engine_circular_reset();
-                applyListsToCoreLocked();
                 saveConfigLocked();
             }
             pushFullState();
             if (wasRunning) {
-                enqueueEngineTask([this]() {
-                    strategy_t s; { std::lock_guard<std::mutex> lk(m_cfgMutex); s = m_strategy; }
-                    engine_stop(); engine_start(&s);
-                });
+                enqueueEngineRestart(true);
+            } else {
+                applyListsToCoreAsync();
             }
         } else if (cmd == "lua_read") {
             std::string path = j.value("path", "");
-            std::string code = path.empty() ? "" : readFileUtf8(utf8ToWide(path));
+            std::string code;
             if (path.empty()) {
+                bool wasActive = (engine_lua_is_active() != 0);
                 engine_lua_unload();
-                std::lock_guard<std::mutex> lk(m_cfgMutex);
-                m_cfg.active_lua_script.clear();
-                saveConfigLocked();
+                {
+                    std::lock_guard<std::mutex> lk(m_cfgMutex);
+                    m_cfg.active_lua_script.clear();
+                    saveConfigLocked();
+                }
+                if (wasActive && engine_is_running()) {
+                    enqueueEngineRestart(false);
+                }
+            } else {
+                /* BDPI-007: читаем .lua файлы строго внутри scriptsDirW() без path traversal и reparse points */
+                std::wstring safePath = resolveScriptPathW(path);
+                if (!safePath.empty()) {
+                    code = readFileUtf8(safePath);
+                }
             }
             emitJson(json({ {"type", "lua_loaded"}, {"path", path}, {"code", code}, {"active", engine_lua_is_active() != 0} }).dump());
         } else if (cmd == "lua_apply") {
@@ -1652,15 +2130,21 @@ void AppBackend::handleMessage(const std::string &jsonText) {
             std::string code = j.value("code", "");
             std::string name = j.value("name", "inline.lua");
             if (trimStr(code).empty()) {
+                bool wasActive = (engine_lua_is_active() != 0);
                 engine_lua_unload();
                 {
                     std::lock_guard<std::mutex> lk(m_cfgMutex);
                     m_cfg.active_lua_script.clear();
                     saveConfigLocked();
                 }
+                if (wasActive && engine_is_running()) {
+                    enqueueEngineRestart(false);
+                }
                 emitJson(json({ {"type", "lua_status"}, {"ok", true}, {"active", false}, {"msg", "unloaded"} }).dump());
                 return;
             }
+            int prevTls = engine_lua_has_tls_hook();
+            int prevUdp = engine_lua_has_udp_hook();
             char errBuf[512] = {0};
             int ok = engine_lua_load_string(code.c_str(), name.c_str(), errBuf, sizeof(errBuf));
             if (!ok || !engine_lua_is_active()) {
@@ -1672,32 +2156,36 @@ void AppBackend::handleMessage(const std::string &jsonText) {
                 m_cfg.active_lua_script = (name == "inline.lua") ? "" : name;
                 saveConfigLocked();
             }
+            /* BDPI-009: перезапускаем WinDivert, если изменились требования фильтра (autottl/udp_hook) */
+            if (engine_is_running() && (engine_lua_has_tls_hook() != prevTls || engine_lua_has_udp_hook() != prevUdp)) {
+                enqueueEngineRestart(false);
+            }
             emitJson(json({ {"type", "lua_status"}, {"ok", true}, {"active", true}, {"msg", name} }).dump());
         } else if (cmd == "lua_save") {
             if (m_autoTestRunning.load()) return;
             std::string code = j.value("code", "");
-            std::string name = trimStr(j.value("name", "custom_bypass.lua"));
-            if (name.empty() || name == "inline.lua") name = "custom_bypass.lua";
-            if (name.size() < 4 || name.substr(name.size() - 4) != ".lua") name += ".lua";
-            /* Санитайз имени файла (только basename) */
-            size_t sl = name.find_last_of("\\/");
-            if (sl != std::string::npos) name = name.substr(sl + 1);
-            std::wstring full = scriptsDirW() + L"\\" + utf8ToWide(name);
-            if (!atomicWriteFileUtf8(full, code)) {
-                emitJson(json({ {"type", "lua_status"}, {"ok", false}, {"active", engine_lua_is_active() != 0}, {"msg", "Write failed"} }).dump());
+            std::string name = sanitizeScriptFilename(j.value("name", "custom_bypass.lua"));
+            std::wstring full = name.empty() ? std::wstring() : resolveScriptPathW(name);
+            if (full.empty() || !atomicWriteFileUtf8(full, code)) {
+                emitJson(json({ {"type", "lua_status"}, {"ok", false}, {"active", engine_lua_is_active() != 0}, {"msg", name.empty() ? "Invalid script filename" : "Write failed"} }).dump());
                 return;
             }
+            int prevTls = engine_lua_has_tls_hook();
+            int prevUdp = engine_lua_has_udp_hook();
             char errBuf[512] = {0};
             int ok = engine_lua_load_string(code.c_str(), name.c_str(), errBuf, sizeof(errBuf));
             if (ok && engine_lua_is_active()) {
                 std::lock_guard<std::mutex> lk(m_cfgMutex);
                 m_cfg.active_lua_script = name;
                 saveConfigLocked();
+                if (engine_is_running() && (engine_lua_has_tls_hook() != prevTls || engine_lua_has_udp_hook() != prevUdp)) {
+                    enqueueEngineRestart(false);
+                }
             }
             pushFullState();
             emitJson(json({ {"type", "lua_status"}, {"ok", ok != 0}, {"active", engine_lua_is_active() != 0}, {"msg", ok ? name : std::string(errBuf)} }).dump());
         } else if (cmd == "lua_open_folder") {
-            ShellExecuteW(m_hwnd, L"open", scriptsDirW().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            openUnelevated(m_hwnd, scriptsDirW());
         } else if (cmd == "download_list") {
             std::string which = j.value("which", "");
             if (which == "af_community") startOnlineListDownload("AntiFilter Community", "https://community.antifilter.download/list/domains.lst", false);
@@ -1718,12 +2206,15 @@ void AppBackend::handleMessage(const std::string &jsonText) {
                 std::string raw = readFileUtf8(fileBuf);
                 std::wstring domPath = listsDirW() + L"\\extra_domains.txt";
                 std::wstring ipPath  = listsDirW() + L"\\extra_ipranges.txt";
-                std::set<std::string> domSet, ipSet;
+                std::unordered_set<std::string> domSet, ipSet;
                 std::vector<std::string> domOut, ipOut;
-                auto loadExisting = [](const std::wstring &p, std::set<std::string> &st, std::vector<std::string> &v) {
+                const size_t est = std::min<size_t>(raw.size() / 16 + 1024, 300000);
+                domSet.reserve(est);
+                domOut.reserve(est);
+                auto loadExisting = [](const std::wstring &p, std::unordered_set<std::string> &st, std::vector<std::string> &v) {
                     std::istringstream iss(readFileUtf8(p));
                     std::string l;
-                    while (std::getline(iss, l)) { l = trimStr(l); if (!l.empty() && st.insert(l).second) v.push_back(l); }
+                    while (std::getline(iss, l)) { l = trimStr(l); if (!l.empty() && st.insert(l).second) v.push_back(std::move(l)); }
                 };
                 loadExisting(domPath, domSet, domOut);
                 loadExisting(ipPath, ipSet, ipOut);
@@ -1740,22 +2231,26 @@ void AppBackend::handleMessage(const std::string &jsonText) {
                             if (!tok.empty()) {
                                 if (tok[0] == '#' || tok.rfind("//", 0) == 0) break;
                                 if (isIpv4OrCidr(tok)) { if (ipSet.insert(tok).second) ipOut.push_back(tok); }
-                                else { std::string d = cleanDomain(tok); if (!d.empty() && domSet.insert(d).second) domOut.push_back(d); }
+                                else { std::string d = cleanDomain(tok); if (!d.empty() && domSet.insert(d).second) domOut.push_back(std::move(d)); }
                                 tok.clear();
                             }
                         } else tok.push_back(c);
                     }
                 }
                 auto joinVec = [](const std::vector<std::string> &v) {
-                    std::string r; for (size_t i = 0; i < v.size(); ++i) { if (i) r += "\n"; r += v[i]; } return r;
+                    size_t bytes = v.size();
+                    for (const auto &s : v) bytes += s.size();
+                    std::string r;
+                    r.reserve(bytes);
+                    for (size_t i = 0; i < v.size(); ++i) { if (i) r.push_back('\n'); r.append(v[i]); }
+                    return r;
                 };
                 if (static_cast<int>(domOut.size()) > dBefore) atomicWriteFileUtf8(domPath, joinVec(domOut));
                 if (static_cast<int>(ipOut.size()) > iBefore) atomicWriteFileUtf8(ipPath, joinVec(ipOut));
-                {
-                    std::lock_guard<std::mutex> lk(m_cfgMutex);
-                    applyListsToCoreLocked();
-                }
-                emitJson(json({
+                m_extDomainCount.store(static_cast<int>(domOut.size()));
+                m_extIpCount.store(static_cast<int>(ipOut.size()));
+                applyListsToCoreAsync();
+                rememberEvent(m_lastListDoneEvent, json({
                     {"type", "list_done"},
                     {"source", "File import"},
                     {"is_ip", false},
@@ -1768,12 +2263,13 @@ void AppBackend::handleMessage(const std::string &jsonText) {
             }
         } else if (cmd == "clear_lists") {
             if (m_downloadingList.load() || m_autoTestRunning.load()) return;
-            DeleteFileW((listsDirW() + L"\\extra_domains.txt").c_str());
-            DeleteFileW((listsDirW() + L"\\extra_ipranges.txt").c_str());
-            {
-                std::lock_guard<std::mutex> lk(m_cfgMutex);
-                applyListsToCoreLocked();
-            }
+            std::wstring dp = listsDirW() + L"\\extra_domains.txt";
+            std::wstring ip = listsDirW() + L"\\extra_ipranges.txt";
+            if (!isReparsePointPath(dp)) DeleteFileW(dp.c_str());
+            if (!isReparsePointPath(ip)) DeleteFileW(ip.c_str());
+            m_extDomainCount.store(0);
+            m_extIpCount.store(0);
+            applyListsToCoreAsync();
             pushFullState();
         } else if (cmd == "tg_toggle") {
             toggleTelegram();
@@ -1787,7 +2283,7 @@ void AppBackend::handleMessage(const std::string &jsonText) {
                     uri += "&user=" + urlEncodeParam(m_cfg.tg_lan_user) + "&pass=" + urlEncodeParam(m_cfg.tg_lan_pass);
                 }
             }
-            ShellExecuteW(m_hwnd, L"open", utf8ToWide(uri).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            openUnelevated(m_hwnd, utf8ToWide(uri));
         } else if (cmd == "tg_set_lan") {
             bool lan = j.value("lan", false);
             int port;
@@ -1798,12 +2294,7 @@ void AppBackend::handleMessage(const std::string &jsonText) {
                 saveConfigLocked();
             }
             if (m_tgRunning.load()) {
-                if (!lan) configureFirewallAsync(false, port);
-                spawnBg([this]() {
-                    engine_tg_proxy_stop();
-                    m_tgRunning.store(false);
-                    startTelegramAsync(false, true);
-                });
+                restartTelegramAsync(true);
             } else {
                 configureFirewallAsync(lan, port);
             }
@@ -1818,11 +2309,7 @@ void AppBackend::handleMessage(const std::string &jsonText) {
                 saveConfigLocked();
             }
             if (m_tgRunning.load()) {
-                spawnBg([this]() {
-                    engine_tg_proxy_stop();
-                    m_tgRunning.store(false);
-                    startTelegramAsync(false, true);
-                });
+                restartTelegramAsync(true);
             }
             pushFullState();
         } else if (cmd == "tg_test_dcs") {
@@ -1858,8 +2345,10 @@ void AppBackend::handleMessage(const std::string &jsonText) {
             runDiagnosticsAsync();
         } else if (cmd == "open_url") {
             std::string u = j.value("url", "");
-            if (u.rfind("https://", 0) == 0) {
-                ShellExecuteW(m_hwnd, L"open", utf8ToWide(u).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            if (isAllowedExternalUrl(u)) {
+                openUnelevated(m_hwnd, utf8ToWide(u));
+            } else {
+                LOG_W("Blocked external URL outside allowlist");
             }
         } else if (cmd == "copy_text") {
             std::string txt = j.value("text", "");
@@ -1900,6 +2389,7 @@ void AppBackend::handleMessage(const std::string &jsonText) {
                     cmdline = pj.value("cmdline", "");
                     hl = pj.value("hostlist", "");
                     ipr = pj.value("ip_ranges", "");
+                    if (ipr.empty()) ipr = pj.value("ipRanges", "");
                 } catch (...) {
                     cmdline = trimStr(raw);
                 }
@@ -1914,17 +2404,17 @@ void AppBackend::handleMessage(const std::string &jsonText) {
                     m_cfg.active_preset = static_cast<int>(CmdlineParser::presets().size());
                     m_cfg.custom_cmdline = CmdlineParser::format(parsed);
                     m_strategy = parsed;
+                    /* BDPI-061: синхронизируем все 16 полей m_cfg, чтобы save_settings не затёр профиль */
+                    syncConfigFieldsFromStrategyLocked(parsed);
                     if (!hl.empty()) m_cfg.hostlist = hl;
                     if (!ipr.empty()) m_cfg.ip_ranges = ipr;
-                    applyListsToCoreLocked();
                     saveConfigLocked();
                 }
                 pushFullState();
                 if (engine_is_running()) {
-                    enqueueEngineTask([this]() {
-                        strategy_t s; { std::lock_guard<std::mutex> lk(m_cfgMutex); s = m_strategy; }
-                        engine_stop(); engine_start(&s);
-                    });
+                    enqueueEngineRestart(true);
+                } else {
+                    applyListsToCoreAsync();
                 }
                 emitJson(json({ {"type", "toast"}, {"level", "ok"}, {"msg", "imported"} }).dump());
             }

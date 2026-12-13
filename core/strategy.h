@@ -63,7 +63,8 @@ typedef struct {
     /* zapret2 extensions */
     uint16_t         seqovl;         /* Sequence Overlap (0 = выкл, 1..652 байт) */
     uint8_t          tls_mod;        /* Битовая маска tls_fake_mod_t (rnd/dupsid/rndsni) */
-    uint16_t         wssize;         /* Window Size Desync (0 = выкл, 1..64 для обхода 16KB/cert DPI) */
+    uint16_t         wssize;         /* Window Size Desync (0 = выкл, 1..65535 для обхода 16KB/cert DPI) */
+    uint8_t          wssize_scale;   /* TCP Window Scale опция (0 = не задано, 1..14 по RFC 7323) */
     uint8_t          udplen_inc;     /* Увеличение длины UDP-пакетов на N байт (0..64) */
     uint8_t          wgobfs;         /* 1 = маскировка хэндшейков WireGuard (wgobfs) */
     uint8_t          auto_circular;  /* 1 = самообучающийся авто-обход по доменам (circular) */
@@ -96,32 +97,12 @@ static inline strategy_t strategy_preset_split(void) {
     return strategy_init_zero(DESYNC_SPLIT, FOOL_NONE, 0, 0, 1, 0, QUIC_BLOCK, 0, 0, 0);
 }
 
-static inline strategy_t strategy_preset_fake_split(void) {
-    return strategy_init_zero(DESYNC_FAKE_SPLIT, FOOL_BADSEQ, 8, 1, 2, 0, QUIC_BLOCK, 2, 0, 0);
-}
-
-static inline strategy_t strategy_preset_disorder(void) {
-    return strategy_init_zero(DESYNC_DISORDER, FOOL_NONE, 0, 0, 1, 0, QUIC_BLOCK, 0, 0, 0);
-}
-
-static inline strategy_t strategy_preset_multisplit(void) {
-    return strategy_init_zero(DESYNC_MULTISPLIT, FOOL_NONE, 0, 0, 1, 16, QUIC_BLOCK, 0, 0, 0);
-}
-
 static inline strategy_t strategy_preset_fake(void) {
     return strategy_init_zero(DESYNC_FAKE, (fooling_flags_t)(FOOL_BADSEQ | FOOL_BADSUM), 8, 0, 3, 0, QUIC_BLOCK, 2, 0, 0);
 }
 
 static inline strategy_t strategy_preset_syndata(void) {
     return strategy_init_zero(DESYNC_SYNDATA, FOOL_BADSUM, 8, 0, 2, 0, QUIC_BLOCK, 0, 0, 1);
-}
-
-static inline strategy_t strategy_preset_fake_disorder(void) {
-    return strategy_init_zero(DESYNC_FAKE_DISORDER, (fooling_flags_t)(FOOL_BADSUM | FOOL_BADSEQ), 8, 0, 3, 0, QUIC_BLOCK, 2, 0, 0);
-}
-
-static inline strategy_t strategy_preset_fake_multisplit(void) {
-    return strategy_init_zero(DESYNC_FAKE_MULTISPLIT, (fooling_flags_t)(FOOL_BADSUM | FOOL_BADSEQ), 8, 0, 3, 16, QUIC_BLOCK, 2, 0, 0);
 }
 
 static inline strategy_t strategy_preset_fake_multidisorder(void) {
@@ -131,22 +112,9 @@ static inline strategy_t strategy_preset_fake_multidisorder(void) {
 }
 
 static inline strategy_t strategy_preset_hostfakesplit(void) {
-    strategy_t s = strategy_init_zero(DESYNC_HOSTFAKESPLIT, FOOL_BADSEQ, 8, 0, 2, 0, QUIC_BLOCK, 2, 0, 0);
+    strategy_t s = strategy_init_zero(DESYNC_HOSTFAKESPLIT, (fooling_flags_t)(FOOL_BADSUM | FOOL_BADTS), 8, 0, 2, 0, QUIC_BLOCK, 2, 0, 0);
     s.tls_mod = (uint8_t)(TLS_MOD_RND | TLS_MOD_DUPSID | TLS_MOD_RNDSNI);
     memcpy(s.fake_host, "ya.ru", 6);
-    return s;
-}
-
-static inline strategy_t strategy_preset_fakeddisorder_seqovl(void) {
-    strategy_t s = strategy_init_zero(DESYNC_FAKEDDISORDER, (fooling_flags_t)(FOOL_BADSEQ | FOOL_BADTS), 8, 0, 2, 0, QUIC_BLOCK, 2, 0, 0);
-    s.seqovl = 16;
-    s.tls_mod = (uint8_t)(TLS_MOD_RND | TLS_MOD_DUPSID | TLS_MOD_RNDSNI);
-    return s;
-}
-
-static inline strategy_t strategy_preset_smart_circular(void) {
-    strategy_t s = strategy_preset_hostfakesplit();
-    s.auto_circular = 1;
     return s;
 }
 

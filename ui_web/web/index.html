@@ -2,6 +2,7 @@
 <html lang="ru" data-theme="obsidian">
 <head>
 <meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>BypassDPI 3.0</title>
 <style>
@@ -1450,8 +1451,8 @@ const HELP_TIPS = {
       "Как именно «испортить» фейковый пакет, чтобы настоящий сервер его проигнорировал, а ТСПУ провайдера принял за чистую монету:\n• BadSeq — неверный номер пакета (работает почти везде)\n• BadSum — сломанная контрольная сумма (супер против ТСПУ, но режут некоторые роутеры)\n• BadTS (PAWS) — устаревшая метка времени TCP (новый метод zapret2!)\n• DataNoAck — пакет без флага ACK",
       "Рекомендация: оставь Auto (берётся из пресета) или пробуй BadSeq + BadTS / BadSum + DataNoAck."],
     quic: ["Обработка QUIC / HTTP3 (UDP 443)",
-      "Браузеры (Chrome/Edge/Firefox) пытаются открывать YouTube и Google через быстрый протокол QUIC (по UDP), который ТСПУ легко глушит. Блокировка QUIC мгновенно заставляет браузер перейти на обычный TCP, где работает наш обход DPI!",
-      "Рекомендация: почти всегда выбирай «Блокировать весь QUIC»."],
+      "Браузеры (Chrome/Edge/Firefox) пытаются открывать YouTube и Google через быстрый протокол QUIC (по UDP), который ТСПУ легко глушит. Блокировка QUIC мгновенно заставляет браузер перейти на обычный TCP, где работает наш обход DPI! Важно: режимы «Блокировать» и «Фрагментировать» действуют на весь трафик UDP/443 (не фильтруются по hostlist).",
+      "Рекомендация: почти всегда выбирай «Блокировать весь QUIC». Если используешь Hysteria2/TUIC на UDP/443 — выбери «Пропускать»."],
     fhost: ["Fake Host SNI (прикрытие для HostFakeSplit)",
       "Какой разрешённый в РФ сайт подставить внутрь обманного пакета в стратегии HostFakeSplit. ТСПУ видит «ya.ru» и спокойно пропускает соединение.",
       "Как подбирать: ya.ru, vk.com, ozon.ru, gosuslugi.ru или max.ru — любой крупный белый сайт."],
@@ -1548,7 +1549,7 @@ const HELP_TIPS = {
     wssize: ["WSSize (TCP Window Size)", "Shrinks the TCP receive window to force smaller server responses, bypassing heavy throttling.", "Tuning: 0 = off, or 1–4 if videos buffer endlessly."],
     udplen: ["UDPLen (UDP Padding)", "Appends random bytes to UDP packets to break voice/gaming DPI signatures.", "Tuning: 0 = off, or 4–16 for Discord voice."],
     fool: ["Fooling Method", "How to make the real server discard the decoy packet while DPI accepts it: BadSeq (wrong seq), BadSum (bad checksum), BadTS (old PAWS timestamp), DataNoAck.", "Recommended: Auto or BadSeq + BadTS."],
-    quic: ["QUIC / HTTP3 Handling", "Browsers use UDP QUIC for YouTube, which DPI easily throttles. Blocking QUIC forces TCP fallback where DPI bypass works.", "Recommended: Block all QUIC."],
+    quic: ["QUIC / HTTP3 Handling (UDP 443)", "Browsers use UDP QUIC for YouTube, which DPI easily throttles. Blocking QUIC forces TCP fallback where DPI bypass works. Note: Block/Fragment modes apply globally to all UDP/443 traffic (not filtered by hostlist).", "Recommended: Block all QUIC. Switch to Pass through if you use Hysteria2/TUIC on UDP/443."],
     fhost: ["Fake Host SNI", "Allowed decoy hostname placed inside HostFakeSplit fake packets (e.g. ya.ru, vk.com, ozon.ru).", "Pick any large unblocked local domain."],
     alldom: ["Bypass All HTTPS Domains", "Applies DPI bypass to EVERY website instead of only the hostlist.", "Useful for Discord Desktop and unlisted sites."],
     syndata: ["Syndata on SYN", "Attaches decoy payload to the initial TCP SYN packet. Very strong on strict home ISPs.", "IMPORTANT: disable when tethering from a mobile phone!"],

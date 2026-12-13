@@ -21,8 +21,9 @@ int lua_engine_load_file(const char *path, char *err_buf, size_t err_buf_len);
 int lua_engine_load_string(const char *code, const char *chunk_name, char *err_buf, size_t err_buf_len);
 void lua_engine_unload(void);
 int lua_engine_is_active(void);
+int lua_engine_has_tls_hook(void);
+int lua_engine_has_udp_hook(void);
 void lua_engine_set_suspended(int suspended);
-void lua_engine_get_script_name(char *out, size_t out_len);
 
 lua_action_t lua_engine_on_tls(const char *sni, const char *dst_ip,
                                uint16_t src_port, uint16_t dst_port,

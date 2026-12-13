@@ -35,6 +35,7 @@ struct AppConfig {
     bool syndata_on_syn = false;
     int seqovl = 0;
     int wssize = 0;
+    int wssize_scale = 0;
     int udplen_inc = 0;
     bool wgobfs = false;
     bool auto_circular = false;
@@ -98,6 +99,12 @@ public:
     static std::wstring appDataDirW();
     static std::wstring listsDirW();
     static std::wstring scriptsDirW();
+    static std::wstring system32ToolPath(const wchar_t *toolName);
+    static std::wstring resolveScriptPathW(const std::string &path);
+    static std::string sanitizeScriptFilename(const std::string &raw);
+    static bool isReparsePointPath(const std::wstring &path);
+    static bool isAllowedExternalUrl(const std::string &url);
+    static bool openUnelevated(HWND hwnd, const std::wstring &target);
     static std::string wideToUtf8(const std::wstring &w);
     static std::wstring utf8ToWide(const std::string &s);
 
@@ -105,9 +112,15 @@ private:
     void loadConfig();
     void saveConfigLocked();
     void syncStrategyFromConfigLocked();
+    void syncConfigFieldsFromStrategyLocked(const strategy_t &s);
     void applyListsToCoreLocked();
+    void applyListsToCoreAsync();
+    void refreshExtraListCounts();
     void enqueueEngineTask(std::function<void()> fn);
+    void enqueueEngineRestart(bool reloadLists = false);
+    void drainEngineQueue();
     void emitJson(const std::string &payload);
+    void rememberEvent(std::string &slot, const std::string &payload);
 
     void onEngineLog(int level, const std::string &msg);
     void runAutoTest(std::vector<std::string> hosts, bool quickSetup, bool fastStop = false);
@@ -116,6 +129,7 @@ private:
     void runTelegramDcProbeAsync(const std::string &customDomain);
     void startTelegramAsync(bool silent, bool configureFw = true);
     void stopTelegramAsync(bool clearAutoStart);
+    void restartTelegramAsync(bool configureFw);
     void configureFirewallAsync(bool enable, int port);
 
     static bool atomicWriteFileUtf8(const std::wstring &path, const std::string &data);
@@ -123,7 +137,8 @@ private:
     static int countNonEmptyLines(const std::wstring &path);
     static std::string generateRandomPassword();
     static bool setWindowsAutostartTask(bool enable);
-    static void runHiddenProcess(const std::wstring &exe, const std::wstring &args, DWORD timeoutMs = 5000);
+    static void runHiddenProcess(const std::wstring &exe, const std::wstring &args,
+                                 DWORD timeoutMs = 5000, const std::atomic<bool> *cancelFlag = nullptr);
 
     EmitFn m_emitFn;
     HWND m_hwnd = nullptr;
@@ -139,6 +154,18 @@ private:
     std::thread m_engineThread;
     std::atomic<bool> m_shuttingDown{false};
     std::atomic<bool> m_engineOpInFlight{false};
+    std::atomic<bool> m_desiredBypassRunning{false};
+
+    /* Cached extra list counts to avoid 16-24MB disk reads on UI thread (BDPI-058) */
+    std::atomic<int> m_extDomainCount{0};
+    std::atomic<int> m_extIpCount{0};
+
+    /* Last background results replayed on tray restore (BDPI-053) */
+    std::mutex m_lastEventsMutex;
+    std::string m_lastAutoTestEvent;
+    std::string m_lastDiagEvent;
+    std::string m_lastListDoneEvent;
+    std::string m_lastTgDcEvent;
 
     /* AutoTest */
     std::atomic<bool> m_autoTestRunning{false};
@@ -150,6 +177,7 @@ private:
     std::atomic<bool> m_tgRunning{false};
     std::atomic<bool> m_tgBusy{false};
     std::atomic<bool> m_dcProbeRunning{false};
+    std::mutex m_tgOpMutex;
     std::mutex m_fwMutex;
 
     /* Downloads & Diagnostics */

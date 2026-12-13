@@ -1,9 +1,9 @@
-//! `fast-anything` Rust hot-path implementations for BypassDPI 2.0.
+//! `fast-anything` Rust hot-path implementations for BypassDPI 3.0.
 //!
 //! Exports a minimal C11-compatible ABI (`#[no_mangle] pub unsafe extern "C"`)
 //! compiled as `bypassdpi_fast.dll` and dynamically loaded via `core/fast_bridge.h`.
-//! Packet-path lookups are wait-free (atomic snapshot loads, zero heap allocation,
-//! zero locks).
+//! Packet-path lookups use a `RwLock` with lock-free index construction and
+//! O(1) snapshot swap on update; zero heap allocation on lookup.
 
 use std::ffi::c_char;
 use std::slice;
@@ -235,44 +235,52 @@ fn hostlist_lookup_bytes(raw: &[u8]) -> i32 {
 
 #[no_mangle]
 pub unsafe extern "C" fn fa_hostlist_set_entries(domains: *const *const c_char, count: u32) {
-    let mut entries: Vec<&[u8]> = Vec::new();
-    if !domains.is_null() && count > 0 {
-        entries.reserve((count as usize).min(65536));
-        for i in 0..(count as usize) {
-            let p = *domains.add(i);
-            if !p.is_null() {
-                let s = cstr_bytes_upto(p as *const u8, 4096);
-                if !s.is_empty() {
-                    entries.push(s);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut entries: Vec<&[u8]> = Vec::new();
+        if !domains.is_null() && count > 0 {
+            entries.reserve((count as usize).min(65536));
+            for i in 0..(count as usize) {
+                let p = *domains.add(i);
+                if !p.is_null() {
+                    let s = cstr_bytes_upto(p as *const u8, 4096);
+                    if !s.is_empty() {
+                        entries.push(s);
+                    }
                 }
             }
         }
-    }
 
-    let new_index = HostlistIndex::from_slices(&entries);
-    let old = {
-        let mut guard = HOSTLIST_INDEX.write().unwrap_or_else(|e| e.into_inner());
-        guard.replace(new_index)
-    };
-    drop(old);
+        let new_index = HostlistIndex::from_slices(&entries);
+        let old = {
+            let mut guard = HOSTLIST_INDEX.write().unwrap_or_else(|e| e.into_inner());
+            guard.replace(new_index)
+        };
+        drop(old);
+    }));
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn fa_hostlist_contains(hostname: *const c_char) -> i32 {
-    if hostname.is_null() {
-        return 0;
-    }
-    let s = cstr_bytes_upto(hostname as *const u8, 4096);
-    hostlist_lookup_bytes(s)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if hostname.is_null() {
+            return 0;
+        }
+        let s = cstr_bytes_upto(hostname as *const u8, 4096);
+        hostlist_lookup_bytes(s)
+    }))
+    .unwrap_or(0)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn fa_hostlist_contains_len(hostname: *const u8, len: u32) -> i32 {
-    if hostname.is_null() || len == 0 {
-        return 0;
-    }
-    let s = slice::from_raw_parts(hostname, len as usize);
-    hostlist_lookup_bytes(s)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if hostname.is_null() || len == 0 {
+            return 0;
+        }
+        let s = slice::from_raw_parts(hostname, len as usize);
+        hostlist_lookup_bytes(s)
+    }))
+    .unwrap_or(0)
 }
 
 // ---------------------------------------------------------------------------
@@ -390,29 +398,34 @@ pub unsafe extern "C" fn fa_ip_ranges_set_raw(
     masks_host: *const u32,
     count: u32,
 ) {
-    let idx = if networks_host.is_null() || masks_host.is_null() || count == 0 {
-        IpRangeIndex::empty()
-    } else {
-        let nets = slice::from_raw_parts(networks_host, count as usize);
-        let masks = slice::from_raw_parts(masks_host, count as usize);
-        IpRangeIndex::from_raw(nets, masks)
-    };
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let idx = if networks_host.is_null() || masks_host.is_null() || count == 0 {
+            IpRangeIndex::empty()
+        } else {
+            let nets = slice::from_raw_parts(networks_host, count as usize);
+            let masks = slice::from_raw_parts(masks_host, count as usize);
+            IpRangeIndex::from_raw(nets, masks)
+        };
 
-    let old = {
-        let mut guard = IPRANGE_INDEX.write().unwrap_or_else(|e| e.into_inner());
-        guard.replace(idx)
-    };
-    drop(old);
+        let old = {
+            let mut guard = IPRANGE_INDEX.write().unwrap_or_else(|e| e.into_inner());
+            guard.replace(idx)
+        };
+        drop(old);
+    }));
 }
 
 #[no_mangle]
 pub extern "C" fn fa_ip_range_contains(ip_network_order: u32) -> i32 {
-    let guard = IPRANGE_INDEX.read().unwrap_or_else(|e| e.into_inner());
-    let ip_host = u32::from_be(ip_network_order);
-    match guard.as_ref() {
-        Some(idx) if idx.contains_host(ip_host) => 1,
-        _ => 0,
-    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let guard = IPRANGE_INDEX.read().unwrap_or_else(|e| e.into_inner());
+        let ip_host = u32::from_be(ip_network_order);
+        match guard.as_ref() {
+            Some(idx) if idx.contains_host(ip_host) => 1,
+            _ => 0,
+        }
+    }))
+    .unwrap_or(0)
 }
 
 // ---------------------------------------------------------------------------
@@ -456,58 +469,65 @@ const fn calc_hops(observed_ttl: u8) -> u8 {
 
 #[no_mangle]
 pub extern "C" fn fa_hop_cache_clear() {
-    for slot in &HOP_SLOTS {
-        slot.store(0, Ordering::Relaxed);
-    }
-    for hand in &HOP_CLOCK {
-        hand.store(0, Ordering::Relaxed);
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        for slot in &HOP_SLOTS {
+            slot.store(0, Ordering::Relaxed);
+        }
+        for hand in &HOP_CLOCK {
+            hand.store(0, Ordering::Relaxed);
+        }
+    }));
 }
 
 #[no_mangle]
 pub extern "C" fn fa_hop_cache_record(src_ip_net: u32, observed_ttl: u8) {
-    let hops = calc_hops(observed_ttl);
-    let packed = pack_hop_entry(src_ip_net, hops);
-    let set = hop_set_index(src_ip_net);
-    let base = set * HOP_WAYS;
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let hops = calc_hops(observed_ttl);
+        let packed = pack_hop_entry(src_ip_net, hops);
+        let set = hop_set_index(src_ip_net);
+        let base = set * HOP_WAYS;
 
-    let mut empty_idx: Option<usize> = None;
-    for w in 0..HOP_WAYS {
-        let val = HOP_SLOTS[base + w].load(Ordering::Relaxed);
-        if (val >> 40) == 0 {
-            if empty_idx.is_none() {
-                empty_idx = Some(base + w);
+        let mut empty_idx: Option<usize> = None;
+        for w in 0..HOP_WAYS {
+            let val = HOP_SLOTS[base + w].load(Ordering::Relaxed);
+            if (val >> 40) == 0 {
+                if empty_idx.is_none() {
+                    empty_idx = Some(base + w);
+                }
+            } else if (val as u32) == src_ip_net {
+                HOP_SLOTS[base + w].store(packed, Ordering::Relaxed);
+                return;
             }
-        } else if (val as u32) == src_ip_net {
-            HOP_SLOTS[base + w].store(packed, Ordering::Relaxed);
-            return;
         }
-    }
 
-    let target = if let Some(idx) = empty_idx {
-        idx
-    } else {
-        let w = (HOP_CLOCK[set].fetch_add(1, Ordering::Relaxed) as usize) & (HOP_WAYS - 1);
-        base + w
-    };
-    HOP_SLOTS[target].store(packed, Ordering::Relaxed);
+        let target = if let Some(idx) = empty_idx {
+            idx
+        } else {
+            let w = (HOP_CLOCK[set].fetch_add(1, Ordering::Relaxed) as usize) & (HOP_WAYS - 1);
+            base + w
+        };
+        HOP_SLOTS[target].store(packed, Ordering::Relaxed);
+    }));
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn fa_hop_cache_lookup(dst_ip_net: u32, out_hops: *mut u8) -> i32 {
-    if out_hops.is_null() {
-        return 0;
-    }
-    let set = hop_set_index(dst_ip_net);
-    let base = set * HOP_WAYS;
-    for w in 0..HOP_WAYS {
-        let val = HOP_SLOTS[base + w].load(Ordering::Relaxed);
-        if (val >> 40) != 0 && (val as u32) == dst_ip_net {
-            *out_hops = (val >> 32) as u8;
-            return 1;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if out_hops.is_null() {
+            return 0;
         }
-    }
-    0
+        let set = hop_set_index(dst_ip_net);
+        let base = set * HOP_WAYS;
+        for w in 0..HOP_WAYS {
+            let val = HOP_SLOTS[base + w].load(Ordering::Relaxed);
+            if (val >> 40) != 0 && (val as u32) == dst_ip_net {
+                *out_hops = (val >> 32) as u8;
+                return 1;
+            }
+        }
+        0
+    }))
+    .unwrap_or(0)
 }
 
 // ---------------------------------------------------------------------------
@@ -521,33 +541,53 @@ fn parse_sni_inner(payload: &[u8]) -> Option<(u32, u32)> {
         return None;
     }
 
+    /* BDPI-039: restrict parsing to first TLS record and first Handshake message boundaries */
+    let mut max_end = len;
+    if payload[0] == 0x16 {
+        let rec_len = u16::from_be_bytes([payload[3], payload[4]]) as usize;
+        if rec_len > 0 && 5 + rec_len < max_end {
+            max_end = 5 + rec_len;
+        }
+    }
+    if payload[5] == 0x01 {
+        let hs_len = ((payload[6] as usize) << 16)
+            | ((payload[7] as usize) << 8)
+            | (payload[8] as usize);
+        if hs_len > 0 && 9 + hs_len < max_end {
+            max_end = 9 + hs_len;
+        }
+    }
+    if max_end < 43 {
+        return None;
+    }
+
     let mut pos: usize = 5 + 4 + 2 + 32; // record(5) + handshake(4) + version(2) + random(32) = 43
 
-    if pos + 1 > len {
+    if pos + 1 > max_end {
         return None;
     }
     let session_id_len = payload[pos] as usize;
     pos += 1 + session_id_len;
 
-    if pos + 2 > len {
+    if pos + 2 > max_end {
         return None;
     }
     let cipher_suites_len = u16::from_be_bytes([payload[pos], payload[pos + 1]]) as usize;
     pos += 2 + cipher_suites_len;
 
-    if pos + 1 > len {
+    if pos + 1 > max_end {
         return None;
     }
     let compression_len = payload[pos] as usize;
     pos += 1 + compression_len;
 
-    if pos + 2 > len {
+    if pos + 2 > max_end {
         return None;
     }
     let ext_total_len = u16::from_be_bytes([payload[pos], payload[pos + 1]]) as usize;
     pos += 2;
 
-    let ext_end = (pos + ext_total_len).min(len);
+    let ext_end = (pos + ext_total_len).min(max_end);
 
     while pos + 4 <= ext_end {
         let ext_type = u16::from_be_bytes([payload[pos], payload[pos + 1]]);
@@ -571,21 +611,21 @@ fn parse_sni_inner(payload: &[u8]) -> Option<(u32, u32)> {
             }
             let list_end = sp + list_len;
 
-            if sp + 3 > list_end {
-                return None;
-            }
-            let name_type = payload[sp];
-            let name_len = u16::from_be_bytes([payload[sp + 1], payload[sp + 2]]) as usize;
-            sp += 3;
+            /* RFC 6066 §3: iterate through all ServerNameList entries */
+            while sp + 3 <= list_end {
+                let name_type = payload[sp];
+                let name_len = u16::from_be_bytes([payload[sp + 1], payload[sp + 2]]) as usize;
+                sp += 3;
 
-            if name_type != 0x00 || name_len == 0 {
-                return None;
+                if name_len > list_end - sp {
+                    return None;
+                }
+                if name_type == 0x00 && name_len > 0 {
+                    return Some((sp as u32, name_len as u32));
+                }
+                sp += name_len;
             }
-            if name_len > list_end - sp {
-                return None;
-            }
-
-            return Some((sp as u32, name_len as u32));
+            return None;
         }
 
         pos = sni_ext_end;
@@ -601,21 +641,24 @@ pub unsafe extern "C" fn fa_find_sni(
     out_offset: *mut u32,
     out_len: *mut u32,
 ) -> i32 {
-    if payload.is_null() || payload_len < 43 {
-        return 0;
-    }
-    let s = slice::from_raw_parts(payload, payload_len as usize);
-    if let Some((off, len)) = parse_sni_inner(s) {
-        if !out_offset.is_null() {
-            *out_offset = off;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if payload.is_null() || payload_len < 43 {
+            return 0;
         }
-        if !out_len.is_null() {
-            *out_len = len;
+        let s = slice::from_raw_parts(payload, payload_len as usize);
+        if let Some((off, len)) = parse_sni_inner(s) {
+            if !out_offset.is_null() {
+                *out_offset = off;
+            }
+            if !out_len.is_null() {
+                *out_len = len;
+            }
+            1
+        } else {
+            0
         }
-        1
-    } else {
-        0
-    }
+    }))
+    .unwrap_or(0)
 }
 
 #[no_mangle]
@@ -626,44 +669,47 @@ pub unsafe extern "C" fn fa_inspect_tls_client_hello(
     out_sni_offset: *mut u32,
     out_sni_len: *mut u32,
 ) -> u32 {
-    if payload.is_null() || payload_len < 6 {
-        return FA_TLS_NONE;
-    }
-    let s = slice::from_raw_parts(payload, payload_len as usize);
-    if s[0] != 0x16 || s[1] != 0x03 || s[5] != 0x01 {
-        return FA_TLS_NONE;
-    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if payload.is_null() || payload_len < 6 {
+            return FA_TLS_NONE;
+        }
+        let s = slice::from_raw_parts(payload, payload_len as usize);
+        if s[0] != 0x16 || s[1] != 0x03 || s[5] != 0x01 {
+            return FA_TLS_NONE;
+        }
 
-    let mut flags = FA_TLS_IS_CLIENT_HELLO;
-    let Some((off, slen)) = parse_sni_inner(s) else {
-        return flags;
-    };
+        let mut flags = FA_TLS_IS_CLIENT_HELLO;
+        let Some((off, slen)) = parse_sni_inner(s) else {
+            return flags;
+        };
 
-    if !out_sni_offset.is_null() {
-        *out_sni_offset = off;
-    }
-    if !out_sni_len.is_null() {
-        *out_sni_len = slen;
-    }
-    flags |= FA_TLS_HAS_SNI;
+        if !out_sni_offset.is_null() {
+            *out_sni_offset = off;
+        }
+        if !out_sni_len.is_null() {
+            *out_sni_len = slen;
+        }
+        flags |= FA_TLS_HAS_SNI;
 
-    if all_domains != 0 {
-        flags |= FA_TLS_DOMAIN_MATCHED;
-        return flags;
-    }
+        if all_domains != 0 {
+            flags |= FA_TLS_DOMAIN_MATCHED;
+            return flags;
+        }
 
-    // Match core/engine.c `char hostname[256]` (RFC 1035 max 253 bytes) and stop at NUL.
-    let copy_len = (slen as usize).min(255);
-    let raw_slice = &s[off as usize..off as usize + copy_len];
-    let effective_len = raw_slice
-        .iter()
-        .position(|&b| b == 0)
-        .unwrap_or(raw_slice.len());
-    if hostlist_lookup_bytes(&raw_slice[..effective_len]) != 0 {
-        flags |= FA_TLS_DOMAIN_MATCHED;
-    }
+        // Match core/engine.c `char hostname[256]` (RFC 1035 max 253 bytes) and stop at NUL.
+        let copy_len = (slen as usize).min(255);
+        let raw_slice = &s[off as usize..off as usize + copy_len];
+        let effective_len = raw_slice
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(raw_slice.len());
+        if hostlist_lookup_bytes(&raw_slice[..effective_len]) != 0 {
+            flags |= FA_TLS_DOMAIN_MATCHED;
+        }
 
-    flags
+        flags
+    }))
+    .unwrap_or(FA_TLS_NONE)
 }
 
 // ---------------------------------------------------------------------------
@@ -702,80 +748,83 @@ pub unsafe extern "C" fn fa_compute_multisplit_cuts(
     out_cuts: *mut u32,
     max_cuts: i32,
 ) -> i32 {
-    if out_cuts.is_null() || payload_len < 2 || max_cuts < 3 {
-        return 0;
-    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if out_cuts.is_null() || payload_len < 2 || max_cuts < 3 {
+            return 0;
+        }
 
-    if fragment_count < 2 {
-        fragment_count = 2;
-    }
-    if fragment_count > MAX_FRAGMENTS {
-        fragment_count = MAX_FRAGMENTS;
-    }
-    if (fragment_count as i32) >= max_cuts {
-        fragment_count = (max_cuts - 1) as u8;
-    }
+        if fragment_count < 2 {
+            fragment_count = 2;
+        }
+        if fragment_count > MAX_FRAGMENTS {
+            fragment_count = MAX_FRAGMENTS;
+        }
+        if (fragment_count as i32) >= max_cuts {
+            fragment_count = (max_cuts - 1) as u8;
+        }
 
-    let cuts = slice::from_raw_parts_mut(out_cuts, max_cuts as usize);
-    let mut n_cuts: usize = 0;
-    cuts[n_cuts] = 0;
-    n_cuts += 1;
-    cuts[n_cuts] = 1;
-    n_cuts += 1;
+        let cuts = slice::from_raw_parts_mut(out_cuts, max_cuts as usize);
+        let mut n_cuts: usize = 0;
+        cuts[n_cuts] = 0;
+        n_cuts += 1;
+        cuts[n_cuts] = 1;
+        n_cuts += 1;
 
-    let sni_mid = if sni_len > 0 {
-        sni_offset.wrapping_add(sni_len / 2)
-    } else {
-        0
-    };
+        let sni_mid = if sni_len > 0 {
+            sni_offset.wrapping_add(sni_len / 2)
+        } else {
+            0
+        };
 
-    let desired_cuts = (fragment_count as i32) + 1;
-    let mut inner_cuts = desired_cuts - 2;
-    if inner_cuts < 1 {
-        inner_cuts = 1;
-    }
+        let desired_cuts = (fragment_count as i32) + 1;
+        let mut inner_cuts = desired_cuts - 2;
+        if inner_cuts < 1 {
+            inner_cuts = 1;
+        }
 
-    let mut inserted_sni_mid = false;
-    let limit = (max_cuts - 1) as usize;
-    let span = (payload_len - 1) as u64;
-    let div = inner_cuts as usize;
+        let mut inserted_sni_mid = false;
+        let limit = (max_cuts - 1) as usize;
+        let span = (payload_len - 1) as u64;
+        let div = inner_cuts as usize;
 
-    let mut i = 1i32;
-    while i < inner_cuts && n_cuts < limit {
-        let p = 1u32 + fast_div_small(span * (i as u64), div);
-        if !inserted_sni_mid && sni_mid > 1 && sni_mid < payload_len && p >= sni_mid {
-            if sni_mid > cuts[n_cuts - 1] {
-                cuts[n_cuts] = sni_mid;
+        let mut i = 1i32;
+        while i < inner_cuts && n_cuts < limit {
+            let p = 1u32 + fast_div_small(span * (i as u64), div);
+            if !inserted_sni_mid && sni_mid > 1 && sni_mid < payload_len && p >= sni_mid {
+                if sni_mid > cuts[n_cuts - 1] {
+                    cuts[n_cuts] = sni_mid;
+                    n_cuts += 1;
+                }
+                inserted_sni_mid = true;
+                if n_cuts >= limit {
+                    break;
+                }
+            }
+            if p > cuts[n_cuts - 1] && p < payload_len {
+                cuts[n_cuts] = p;
                 n_cuts += 1;
             }
-            inserted_sni_mid = true;
-            if n_cuts >= limit {
-                break;
-            }
+            i += 1;
         }
-        if p > cuts[n_cuts - 1] && p < payload_len {
-            cuts[n_cuts] = p;
+
+        if !inserted_sni_mid && sni_mid > cuts[n_cuts - 1] && sni_mid < payload_len && n_cuts < limit {
+            cuts[n_cuts] = sni_mid;
             n_cuts += 1;
         }
-        i += 1;
-    }
 
-    if !inserted_sni_mid && sni_mid > cuts[n_cuts - 1] && sni_mid < payload_len && n_cuts < limit {
-        cuts[n_cuts] = sni_mid;
-        n_cuts += 1;
-    }
+        if payload_len > cuts[n_cuts - 1] {
+            cuts[n_cuts] = payload_len;
+            n_cuts += 1;
+        }
 
-    if payload_len > cuts[n_cuts - 1] {
-        cuts[n_cuts] = payload_len;
-        n_cuts += 1;
-    }
-
-    n_cuts as i32
+        n_cuts as i32
+    }))
+    .unwrap_or(0)
 }
 
 #[no_mangle]
 pub extern "C" fn fa_abi_version() -> u32 {
-    FA_ABI_VERSION
+    std::panic::catch_unwind(|| FA_ABI_VERSION).unwrap_or(0)
 }
 
 // ---------------------------------------------------------------------------
@@ -913,6 +962,60 @@ mod tests {
             )
         };
         assert_eq!(flags_trunc, FA_TLS_IS_CLIENT_HELLO);
+    }
+
+    #[test]
+    fn sni_multi_entry_and_record_boundaries() {
+        // BDPI-039: ServerNameList with leading non-host_name entry (0x01) followed by host_name (0x00)
+        let sni_b = b"multi.youtube.com";
+        let unknown_entry = [0x01u8, 0x00, 0x03, b'f', b'o', b'o'];
+        let list_len = unknown_entry.len() + 1 + 2 + sni_b.len();
+        let ext_sni_body = 2 + list_len;
+        let ext_total = 2 + 2 + ext_sni_body;
+        let hs_body = 2 + 32 + 1 + 4 + 2 + 2 + ext_total;
+        let total = 5 + 4 + hs_body;
+
+        let mut buf = Vec::with_capacity(total + 32);
+        buf.extend_from_slice(&[
+            0x16,
+            0x03,
+            0x01,
+            ((total - 5) >> 8) as u8,
+            ((total - 5) & 0xFF) as u8,
+            0x01,
+            (hs_body >> 16) as u8,
+            ((hs_body >> 8) & 0xFF) as u8,
+            (hs_body & 0xFF) as u8,
+            0x03,
+            0x03,
+        ]);
+        buf.extend(1u8..=32u8);
+        buf.push(0x00);
+        buf.extend_from_slice(&[0x00, 0x02, 0x13, 0x01]);
+        buf.extend_from_slice(&[0x01, 0x00]);
+        buf.extend_from_slice(&[(ext_total >> 8) as u8, (ext_total & 0xFF) as u8]);
+        buf.extend_from_slice(&[0x00, 0x00, (ext_sni_body >> 8) as u8, (ext_sni_body & 0xFF) as u8]);
+        buf.extend_from_slice(&[(list_len >> 8) as u8, (list_len & 0xFF) as u8]);
+        buf.extend_from_slice(&unknown_entry);
+        buf.push(0x00);
+        buf.extend_from_slice(&[(sni_b.len() >> 8) as u8, (sni_b.len() & 0xFF) as u8]);
+        buf.extend_from_slice(sni_b);
+
+        let (off, slen) = parse_sni_inner(&buf).expect("must find second ServerName entry");
+        assert_eq!(&buf[off as usize..(off + slen) as usize], sni_b);
+
+        // Coalesced 2nd TLS record containing fake SNI beyond first record's rec_len must NOT be parsed
+        let mut no_sni = vec![0x16, 0x03, 0x01, 0x00, 0x2F, 0x01, 0x00, 0x00, 0x2B, 0x03, 0x03];
+        no_sni.extend(1u8..=32u8);
+        no_sni.push(0x00); // session_id_len
+        no_sni.extend_from_slice(&[0x00, 0x02, 0x13, 0x01]); // ciphers
+        no_sni.extend_from_slice(&[0x01, 0x00]); // compression
+        // Claim 0x0040 extensions (exceeding record length 0x2F) followed by a 2nd record carrying SNI
+        no_sni.extend_from_slice(&[0x00, 0x40]);
+        assert_eq!(no_sni.len(), 5 + 0x2F);
+        no_sni.extend_from_slice(&[0x00, 0x00, 0x00, 0x0C, 0x00, 0x0A, 0x00, 0x00, 0x07]);
+        no_sni.extend_from_slice(b"bad.org");
+        assert!(parse_sni_inner(&no_sni).is_none());
     }
 
     #[test]

@@ -1,5 +1,5 @@
 #ifndef _WIN32_WINNT
-#define _WIN32_WINNT 0x0601
+#define _WIN32_WINNT 0x0A00
 #endif
 #include "lua_engine.h"
 #include "logger.h"
@@ -18,7 +18,14 @@
 typedef struct {
     size_t used;
     size_t limit;
+    int    timed_out;
 } lua_mem_budget_t;
+
+static lua_mem_budget_t *lua_state_budget(lua_State *L) {
+    void *ud = NULL;
+    (void)lua_getallocf(L, &ud);
+    return (lua_mem_budget_t *)ud;
+}
 
 static SRWLOCK g_lua_lock = SRWLOCK_INIT;
 static lua_State *g_L = NULL;
@@ -54,10 +61,78 @@ static void *lua_capped_alloc(void *ud, void *ptr, size_t osize, size_t nsize) {
     return nptr;
 }
 
-/* Предохранитель от бесконечного цикла в пользовательских Lua-скриптах */
+/* Предохранитель от бесконечного цикла в пользовательских Lua-скриптах.
+ * Помечает VM флагом timed_out и переводит hook на шаг 1, чтобы pcall/xpcall
+ * не могли проглотить ошибку таймаута и продолжить бесконечный цикл. */
 static void lua_timeout_hook(lua_State *L, lua_Debug *ar) {
     (void)ar;
+    lua_mem_budget_t *b = lua_state_budget(L);
+    if (b != NULL) {
+        b->timed_out = 1;
+    }
+    lua_sethook(L, lua_timeout_hook, LUA_MASKCOUNT | LUA_MASKCALL | LUA_MASKRET, 1);
     luaL_error(L, "Lua script instruction limit exceeded (possible infinite loop)");
+}
+
+/* Безопасная замена pcall: обычные ошибки перехватываются штатно,
+ * но сработавший таймаут песочницы (timed_out) пробрасывается вверх неперехватываемо. */
+static int l_safe_pcall(lua_State *L) {
+    lua_mem_budget_t *b = lua_state_budget(L);
+    if (b != NULL && b->timed_out) {
+        return luaL_error(L, "Lua script instruction limit exceeded (possible infinite loop)");
+    }
+    luaL_checkany(L, 1);
+    int nargs = lua_gettop(L) - 1;
+    int rc = lua_pcall(L, nargs, LUA_MULTRET, 0);
+    if (b != NULL && b->timed_out) {
+        return luaL_error(L, "Lua script instruction limit exceeded (possible infinite loop)");
+    }
+    lua_pushboolean(L, rc == LUA_OK);
+    lua_insert(L, 1);
+    return lua_gettop(L);
+}
+
+/* Безопасная замена xpcall: НЕ передаёт пользовательский msgh в errfunc (где L->allowhook==0
+ * после lua_timeout_hook!), а запускает msgh только после возврата lua_pcall (когда allowhook==1)
+ * и никогда не запускает msgh при сработавшем таймауте песочницы. */
+static int l_safe_xpcall(lua_State *L) {
+    lua_mem_budget_t *b = lua_state_budget(L);
+    if (b != NULL && b->timed_out) {
+        return luaL_error(L, "Lua script instruction limit exceeded (possible infinite loop)");
+    }
+    int n = lua_gettop(L);
+    luaL_checkany(L, 1);
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+
+    /* Сохраняем msgh на позиции 1, перемещаем f и args выше него */
+    lua_pushvalue(L, 2); /* msgh */
+    lua_remove(L, 2);    /* stack: f, args..., msgh */
+    lua_insert(L, 1);    /* stack: msgh, f, args... */
+
+    int rc = lua_pcall(L, n - 2, LUA_MULTRET, 0);
+    if (b != NULL && b->timed_out) {
+        return luaL_error(L, "Lua script instruction limit exceeded (possible infinite loop)");
+    }
+    if (rc == LUA_OK) {
+        lua_remove(L, 1); /* убрать msgh */
+        lua_pushboolean(L, 1);
+        lua_insert(L, 1);
+        return lua_gettop(L);
+    }
+
+    /* Обычная ошибка (не таймаут): вызываем msgh(err) под активным hook (L->allowhook == 1) */
+    /* stack сейчас: msgh (idx 1), err (idx 2) */
+    int hrc = lua_pcall(L, 1, 1, 0);
+    if (b != NULL && b->timed_out) {
+        return luaL_error(L, "Lua script instruction limit exceeded (possible infinite loop)");
+    }
+    if (hrc != LUA_OK) {
+        lua_pop(L, 1);
+        lua_pushliteral(L, "error in error handling");
+    }
+    lua_pushboolean(L, 0);
+    lua_insert(L, 1);
+    return 2;
 }
 
 /* Безопасное чтение глобальной переменной БЕЗ вызова __index метаметодов */
@@ -91,8 +166,14 @@ static int is_valid_rfc_hostname(const char *s) {
     return 1;
 }
 
-/* Защита от катастрофического бэктрекинга в C-функциях string.find/match/gmatch/gsub */
+/* Защита от катастрофического бэктрекинга в C-функциях string.find/match/gmatch/gsub.
+ * Учитываются все квантификаторы Lua ('*', '+', '-', '?'), т.к. C-код lstrlib.c не тикает Lua hook. */
 static int l_safe_pattern_wrapper(lua_State *L) {
+    lua_mem_budget_t *b = lua_state_budget(L);
+    if (b != NULL && b->timed_out) {
+        return luaL_error(L, "Lua script instruction limit exceeded (possible infinite loop)");
+    }
+
     size_t subj_len = 0, pat_len = 0;
     const char *subj = luaL_checklstring(L, 1, &subj_len);
     const char *pat  = luaL_checklstring(L, 2, &pat_len);
@@ -101,20 +182,46 @@ static int l_safe_pattern_wrapper(lua_State *L) {
     if (subj_len > 4096) {
         return luaL_error(L, "string pattern subject exceeds 4096-byte sandbox limit");
     }
-    if (pat_len > 64) {
-        return luaL_error(L, "string pattern exceeds 64-byte sandbox limit");
-    }
 
-    int quantifiers = 0;
-    for (size_t i = 0; i < pat_len; i++) {
-        if (pat[i] == '%') {
-            i++; /* пропустить экранированный символ */
-            continue;
+    int is_find = lua_toboolean(L, lua_upvalueindex(2));
+    int is_plain = (is_find && lua_gettop(L) >= 4 && lua_toboolean(L, 4));
+
+    if (is_plain) {
+        if (pat_len > 256) {
+            return luaL_error(L, "plain search needle exceeds 256-byte sandbox limit");
         }
-        if (pat[i] == '*' || pat[i] == '+' || pat[i] == '-') {
-            quantifiers++;
-            if (quantifiers > 3) {
-                return luaL_error(L, "string pattern has too many quantifiers (ReDoS sandbox limit)");
+    } else {
+        if (pat_len > 64) {
+            return luaL_error(L, "string pattern exceeds 64-byte sandbox limit");
+        }
+
+        /* Строгий потолок числа квантификаторов: на короткой строке <=512B допускаем до 2
+         * (O(N^2) <= 131K шагов), на более длинной <=4096B — не более 1 (O(N)),
+         * исключая экспоненциальный ('a?a?a?...') и кубический ('.*.*.*b') ReDoS. */
+        const int max_quant = (subj_len <= 512u) ? 2 : 1;
+        int quantifiers = 0;
+        int in_class = 0;
+        for (size_t i = 0; i < pat_len; i++) {
+            unsigned char ch = (unsigned char)pat[i];
+            if (ch == '%') {
+                i++; /* пропустить экранированный символ */
+                continue;
+            }
+            if (!in_class && ch == '[') {
+                in_class = 1;
+                if (i + 1 < pat_len && pat[i + 1] == '^') i++;
+                if (i + 1 < pat_len && pat[i + 1] == ']') i++; /* буквальная ']' в начале класса */
+                continue;
+            }
+            if (in_class) {
+                if (ch == ']') in_class = 0;
+                continue;
+            }
+            if (ch == '*' || ch == '+' || ch == '-' || ch == '?') {
+                quantifiers++;
+                if (quantifiers > max_quant) {
+                    return luaL_error(L, "string pattern has too many quantifiers (ReDoS sandbox limit)");
+                }
             }
         }
     }
@@ -123,14 +230,18 @@ static int l_safe_pattern_wrapper(lua_State *L) {
     lua_pushvalue(L, lua_upvalueindex(1));
     lua_insert(L, 1);
     lua_call(L, nargs, LUA_MULTRET);
+    if (b != NULL && b->timed_out) {
+        return luaL_error(L, "Lua script instruction limit exceeded (possible infinite loop)");
+    }
     return lua_gettop(L);
 }
 
-static void wrap_string_pattern_fn(lua_State *L, int str_tbl_idx, const char *fn_name) {
+static void wrap_string_pattern_fn(lua_State *L, int str_tbl_idx, const char *fn_name, int is_find) {
     int abs_idx = lua_absindex(L, str_tbl_idx);
     lua_pushstring(L, fn_name);
     if (lua_rawget(L, abs_idx) == LUA_TFUNCTION) {
-        lua_pushcclosure(L, l_safe_pattern_wrapper, 1);
+        lua_pushboolean(L, is_find);
+        lua_pushcclosure(L, l_safe_pattern_wrapper, 2);
         lua_pushstring(L, fn_name);
         lua_insert(L, -2);
         lua_rawset(L, abs_idx);
@@ -139,17 +250,25 @@ static void wrap_string_pattern_fn(lua_State *L, int str_tbl_idx, const char *fn
     }
 }
 
+static SRWLOCK g_lua_log_lock = SRWLOCK_INIT;
+
 static int l_dpi_log(lua_State *L) {
     const char *msg = luaL_checkstring(L, 1);
-    static DWORD s_last_log_tick = 0;
+    static ULONGLONG s_last_log_tick = 0;
     static int s_burst = 0;
-    DWORD now = GetTickCount();
-    if (now - s_last_log_tick >= 1000u) {
+    ULONGLONG now = GetTickCount64();
+    int allow = 0;
+    AcquireSRWLockExclusive(&g_lua_log_lock);
+    if (now - s_last_log_tick >= 1000ULL) {
         s_last_log_tick = now;
         s_burst = 0;
     }
     if (s_burst < 20) {
         s_burst++;
+        allow = 1;
+    }
+    ReleaseSRWLockExclusive(&g_lua_log_lock);
+    if (allow) {
         LOG_I("[Lua] %.256s", msg);
     }
     return 0;
@@ -251,15 +370,18 @@ static lua_State *create_sandboxed_state(lua_mem_budget_t **out_budget) {
     /* Загружаем только безопасные стандартные библиотеки (без os / io / package / debug) */
     luaL_requiref(L, "_G", luaopen_base, 1);
     lua_pop(L, 1);
+    /* Не даём pcall/xpcall проглатывать таймаут песочницы или обходить allowhook в msgh */
+    lua_pushcfunction(L, l_safe_pcall);  lua_setglobal(L, "pcall");
+    lua_pushcfunction(L, l_safe_xpcall); lua_setglobal(L, "xpcall");
 
     luaL_requiref(L, LUA_STRLIBNAME, luaopen_string, 1);
     /* Убираем string.dump (генерация байткода) и защищаем pattern-функции от ReDoS */
     lua_pushnil(L);
     lua_setfield(L, -2, "dump");
-    wrap_string_pattern_fn(L, -1, "find");
-    wrap_string_pattern_fn(L, -1, "match");
-    wrap_string_pattern_fn(L, -1, "gmatch");
-    wrap_string_pattern_fn(L, -1, "gsub");
+    wrap_string_pattern_fn(L, -1, "find", 1);
+    wrap_string_pattern_fn(L, -1, "match", 0);
+    wrap_string_pattern_fn(L, -1, "gmatch", 0);
+    wrap_string_pattern_fn(L, -1, "gsub", 0);
     lua_pop(L, 1);
 
     luaL_requiref(L, LUA_TABLIBNAME, luaopen_table, 1);
@@ -357,9 +479,11 @@ int lua_engine_load_string(const char *code, const char *chunk_name, char *err_b
         return 0;
     }
 
+    budget->timed_out = 0;
     lua_sethook(L, lua_timeout_hook, LUA_MASKCOUNT, 200000);
     int rc = lua_pcall(L, 0, 0, 0);
     lua_sethook(L, NULL, 0, 0);
+    budget->timed_out = 0;
     if (rc != LUA_OK) {
         const char *err = lua_tostring(L, -1);
         if (err_buf && err_buf_len > 0) _snprintf_s(err_buf, err_buf_len, _TRUNCATE, "%s", err ? err : "Lua runtime error");
@@ -388,7 +512,6 @@ int lua_engine_load_string(const char *code, const char *chunk_name, char *err_b
 
     lua_State *old_L = NULL;
     lua_mem_budget_t *old_budget = NULL;
-    if (InterlockedCompareExchange(&g_lua_suspended, 0, 0) != 0) return LUA_ACT_FALLTHROUGH;
     AcquireSRWLockExclusive(&g_lua_lock);
     old_L = g_L;
     old_budget = g_lua_budget;
@@ -413,7 +536,17 @@ int lua_engine_load_file(const char *path, char *err_buf, size_t err_buf_len) {
     }
 
     FILE *fp = NULL;
-    if (fopen_s(&fp, path, "rb") != 0 || !fp) {
+    {
+        wchar_t wpath[1024];
+        int wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wpath, (int)(sizeof(wpath) / sizeof(wpath[0])));
+        if (wlen <= 0) {
+            wlen = MultiByteToWideChar(CP_ACP, 0, path, -1, wpath, (int)(sizeof(wpath) / sizeof(wpath[0])));
+        }
+        if (wlen > 0) {
+            (void)_wfopen_s(&fp, wpath, L"rb");
+        }
+    }
+    if (!fp) {
         if (err_buf && err_buf_len > 0) _snprintf_s(err_buf, err_buf_len, _TRUNCATE, "Cannot open file: %s", path);
         return 0;
     }
@@ -449,7 +582,6 @@ int lua_engine_load_file(const char *path, char *err_buf, size_t err_buf_len) {
 void lua_engine_unload(void) {
     lua_State *old_L = NULL;
     lua_mem_budget_t *old_budget = NULL;
-    if (InterlockedCompareExchange(&g_lua_suspended, 0, 0) != 0) return LUA_ACT_FALLTHROUGH;
     AcquireSRWLockExclusive(&g_lua_lock);
     old_L = g_L;
     old_budget = g_lua_budget;
@@ -474,15 +606,22 @@ int lua_engine_is_active(void) {
     return active;
 }
 
-void lua_engine_set_suspended(int suspended) {
-    InterlockedExchange(&g_lua_suspended, suspended ? 1 : 0);
+int lua_engine_has_tls_hook(void) {
+    AcquireSRWLockShared(&g_lua_lock);
+    int has = (g_L != NULL && g_lua_has_tls_hook != 0);
+    ReleaseSRWLockShared(&g_lua_lock);
+    return has;
 }
 
-void lua_engine_get_script_name(char *out, size_t out_len) {
-    if (!out || out_len == 0) return;
+int lua_engine_has_udp_hook(void) {
     AcquireSRWLockShared(&g_lua_lock);
-    _snprintf_s(out, out_len, _TRUNCATE, "%s", g_lua_script_name);
+    int has = (g_L != NULL && g_lua_has_udp_hook != 0);
     ReleaseSRWLockShared(&g_lua_lock);
+    return has;
+}
+
+void lua_engine_set_suspended(int suspended) {
+    InterlockedExchange(&g_lua_suspended, suspended ? 1 : 0);
 }
 
 lua_action_t lua_engine_on_tls(const char *sni, const char *dst_ip,
@@ -491,8 +630,6 @@ lua_action_t lua_engine_on_tls(const char *sni, const char *dst_ip,
                                const strategy_t *base_strat,
                                strategy_t *out_strat) {
     if (!base_strat || !out_strat) return LUA_ACT_FALLTHROUGH;
-    if (InterlockedCompareExchange(&g_lua_suspended, 0, 0) != 0) return LUA_ACT_FALLTHROUGH;
-
     if (InterlockedCompareExchange(&g_lua_suspended, 0, 0) != 0) return LUA_ACT_FALLTHROUGH;
     AcquireSRWLockExclusive(&g_lua_lock);
     if (!g_L || !g_lua_has_tls_hook) {
@@ -520,9 +657,12 @@ lua_action_t lua_engine_on_tls(const char *sni, const char *dst_ip,
         lua_pushstring(L, "payload_len");lua_pushinteger(L, (lua_Integer)payload_len);lua_rawset(L, -3);
         lua_pushstring(L, "is_ipv6");    lua_pushboolean(L, is_ipv6);                 lua_rawset(L, -3);
 
+        lua_mem_budget_t *b = lua_state_budget(L);
+        if (b != NULL) b->timed_out = 0;
         lua_sethook(L, lua_timeout_hook, LUA_MASKCOUNT, 50000);
         int pcall_rc = lua_pcall(L, 1, 1, 0);
         lua_sethook(L, NULL, 0, 0); /* немедленно снимаем hook ДО чтения таблицы */
+        if (b != NULL) b->timed_out = 0;
 
         if (pcall_rc == LUA_OK) {
             if (lua_istable(L, -1)) {
@@ -621,9 +761,9 @@ lua_action_t lua_engine_on_tls(const char *sni, const char *dst_ip,
                 lua_pop(L, 1); /* pop action */
             }
         } else {
-            static DWORD s_last_err_tick = 0;
-            DWORD now = GetTickCount();
-            if (now - s_last_err_tick >= 2000u) {
+            static ULONGLONG s_last_err_tick = 0;
+            ULONGLONG now = GetTickCount64();
+            if (now - s_last_err_tick >= 2000ULL) {
                 s_last_err_tick = now;
                 const char *err = lua_tostring(L, -1);
                 LOG_W("[Lua] on_tls_client_hello error: %s", err ? err : "unknown");
@@ -671,9 +811,12 @@ lua_action_t lua_engine_on_udp(const char *dst_ip,
         lua_pushstring(L, "is_quic");     lua_pushboolean(L, is_quic);                  lua_rawset(L, -3);
         lua_pushstring(L, "is_wg");       lua_pushboolean(L, is_wg);                    lua_rawset(L, -3);
 
+        lua_mem_budget_t *b = lua_state_budget(L);
+        if (b != NULL) b->timed_out = 0;
         lua_sethook(L, lua_timeout_hook, LUA_MASKCOUNT, 50000);
         int pcall_rc = lua_pcall(L, 1, 1, 0);
         lua_sethook(L, NULL, 0, 0);
+        if (b != NULL) b->timed_out = 0;
 
         if (pcall_rc == LUA_OK) {
             if (lua_istable(L, -1)) {
@@ -711,9 +854,9 @@ lua_action_t lua_engine_on_udp(const char *dst_ip,
                 lua_pop(L, 1); /* pop action */
             }
         } else {
-            static DWORD s_last_udp_err_tick = 0;
-            DWORD now = GetTickCount();
-            if (now - s_last_udp_err_tick >= 2000u) {
+            static ULONGLONG s_last_udp_err_tick = 0;
+            ULONGLONG now = GetTickCount64();
+            if (now - s_last_udp_err_tick >= 2000ULL) {
                 s_last_udp_err_tick = now;
                 const char *err = lua_tostring(L, -1);
                 LOG_W("[Lua] on_udp_packet error: %s", err ? err : "unknown");
