@@ -1369,8 +1369,8 @@ const I18N = {
 const SUITES = [
   "www.youtube.com, i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg, discord.com, x.com, rutracker.org",
   "www.youtube.com, i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg, discord.com, gateway.discord.gg, x.com, instagram.com, roblox.com, rutracker.org, soundcloud.com, twitch.tv, chatgpt.com, open.spotify.com",
-  "www.youtube.com, i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg, discord.com, gateway.discord.gg, x.com, instagram.com, facebook.com, roblox.com, rbxcdn.com, rutracker.org, nnmclub.to, jut.su, animego.org, soundcloud.com, open.spotify.com, chatgpt.com, twitch.tv, medium.com",
-  "www.youtube.com, i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg, discord.com, roblox.com, rbxcdn.com, twitch.tv, store.steampowered.com, epicgames.com"
+  "www.youtube.com, i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg, discord.com, gateway.discord.gg, x.com, instagram.com, facebook.com, roblox.com, clientsettings.roblox.com, rutracker.org, nnmclub.to, jut.su, animego.org, soundcloud.com, open.spotify.com, chatgpt.com, twitch.tv, medium.com",
+  "www.youtube.com, i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg, discord.com, roblox.com, clientsettings.roblox.com, twitch.tv, store.steampowered.com, epicgames.com"
 ];
 
 const DOH_SERVERS = [
@@ -2362,8 +2362,8 @@ if (window.chrome && window.chrome.webview) {
         if (d.dns_warning) {
           vd.className = "auto-verdict show warn";
           vd.textContent = S.lang==="ru"
-            ? "⚠ Обнаружена подмена DNS у провайдера — обязательно включи зашифрованный DNS (DoH) во вкладке «Диагностика»!"
-            : "⚠ ISP DNS poisoning detected — enable encrypted DNS (DoH) in the Diagnostics tab!";
+            ? "⚠ Провайдер блокирует или подменяет DNS части доменов — включи шифрованный DNS (DoH 1.1.1.1 / 8.8.8.8) в Параметрах Windows → Сеть → DNS (и в браузере, см. вкладку «Диагностика»)."
+            : "⚠ ISP blocks or spoofs DNS for some domains — enable encrypted DNS (DoH 1.1.1.1 / 8.8.8.8) in Windows Settings → Network → DNS (and browser, see Diagnostics).";
         } else if (d.stall16k_detected) {
           vd.className = "auto-verdict show";
           vd.textContent = S.lang==="ru"
@@ -2443,7 +2443,9 @@ if (window.chrome && window.chrome.webview) {
 
         if (S.bestRow >= 0) {
           const br = document.querySelector(`#autoTable tbody tr[data-row="${S.bestRow}"]`);
-          if (br) { br.classList.add("best"); br.scrollIntoView({block:"nearest"}); }
+          if (br) br.classList.add("best");
+          const aw = $("autoTable").closest(".auto-wrap");
+          if (aw) aw.scrollTop = 0;
           const blkTxt = (d.blocked_total || 0) > 0 ? `+${d.best_unblocked}/${d.blocked_total} · ` : "";
           $("autoStatus").textContent = (S.lang==="ru"?"Готово за ":"Done in ") + `${d.elapsed_sec||0}s`;
           $("autoLeader").textContent = (S.lang==="ru"?"🏆 Лучшая: ":"🏆 Best: ") + `${d.best_name} (${blkTxt}${d.best_passed}/${d.best_total})`;

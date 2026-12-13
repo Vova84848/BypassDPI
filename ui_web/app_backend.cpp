@@ -572,6 +572,44 @@ void AppBackend::flushLogs() {
     emitJson(json({ {"type", "logs"}, {"items", arr} }).dump());
 }
 
+static std::string migrateLegacyAutoTestHosts(const std::string &raw) {
+    if (raw.empty()) return raw;
+    std::vector<std::string> out;
+    std::string tok;
+    auto pushUnique = [&](const std::string &item) {
+        if (item.empty()) return;
+        for (const auto &ex : out) {
+            if (_stricmp(ex.c_str(), item.c_str()) == 0) return;
+        }
+        out.push_back(item);
+    };
+    for (size_t i = 0; i <= raw.size(); ++i) {
+        char c = (i < raw.size()) ? raw[i] : ',';
+        if (c == ',' || std::isspace(static_cast<unsigned char>(c))) {
+            if (!tok.empty()) {
+                std::string lo = lowerStr(tok);
+                /* Заменяем устаревшие apex-домены без A-записи / с чужим TLS-сертификатом */
+                if (lo == "ytimg.com" || lo == "googlevideo.com") {
+                    pushUnique("i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg");
+                } else if (lo == "rbxcdn.com") {
+                    pushUnique("clientsettings.roblox.com");
+                } else {
+                    pushUnique(tok);
+                }
+                tok.clear();
+            }
+        } else {
+            tok.push_back(c);
+        }
+    }
+    std::string joined;
+    for (size_t i = 0; i < out.size(); ++i) {
+        if (i) joined += ", ";
+        joined += out[i];
+    }
+    return joined;
+}
+
 void AppBackend::loadConfig() {
     std::lock_guard<std::mutex> lk(m_cfgMutex);
     m_cfg.hostlist = engine_get_default_hostlist();
@@ -650,6 +688,7 @@ void AppBackend::loadConfig() {
             readStr("tg_custom_domain", m_cfg.tg_custom_domain);
             readInt("autotest_suite", m_cfg.autotest_suite, 0, 10);
             readStr("autotest_hosts", m_cfg.autotest_hosts, true);
+            m_cfg.autotest_hosts = migrateLegacyAutoTestHosts(m_cfg.autotest_hosts);
         }
     }
     syncStrategyFromConfigLocked();
@@ -1609,10 +1648,10 @@ void AppBackend::runDiagnosticsAsync() {
         diagnostics_result_t res{};
         engine_run_diagnostics(&res);
 
-        const char *hosts[] = { "discord.com", "gateway.discord.gg", "updates.discord.com", "www.youtube.com" };
+        const char *hosts[] = { "discord.com", "gateway.discord.gg", "www.youtube.com", "instagram.com", "rutracker.org" };
         bool dnsSuspicious = false;
         std::string dnsSummary;
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < 5; ++i) {
             if (m_shuttingDown.load()) { m_diagRunning.store(false); return; }
             char ip[64] = {0};
             if (i) dnsSummary += "  |  ";
@@ -2517,7 +2556,7 @@ void AppBackend::handleMessage(const std::string &jsonText) {
         } else if (cmd == "tg_test_dcs") {
             runTelegramDcProbeAsync(j.value("worker", ""));
         } else if (cmd == "autotest_start") {
-            std::string raw = j.value("hosts", "");
+            std::string raw = migrateLegacyAutoTestHosts(j.value("hosts", ""));
             int suite = j.value("suite", 1);
             bool quick = j.value("quick", false);
             bool fastStop = j.value("fast_stop", quick);

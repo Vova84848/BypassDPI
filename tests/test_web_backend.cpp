@@ -296,7 +296,8 @@ static void test_web_backend_p3_config_and_sanitization() {
             "tg_port": "corrupted_string_type",
             "pro_mode": 9999,
             "hostlist": "custom.example.org",
-            "tg_lan_pass": "keep_this_secret"
+            "tg_lan_pass": "keep_this_secret",
+            "autotest_hosts": "www.youtube.com, googlevideo.com, ytimg.com, rbxcdn.com, discord.com"
         })JSON";
         HANDLE h = CreateFileW(cfgPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         WB_ASSERT(h != INVALID_HANDLE_VALUE);
@@ -322,6 +323,11 @@ static void test_web_backend_p3_config_and_sanitization() {
         WB_ASSERT(initMsg["cfg"]["tg_port"].get<int>() == 1080); /* fallback default for corrupt field */
         WB_ASSERT(initMsg["cfg"]["hostlist"].get<std::string>() == "custom.example.org");
         WB_ASSERT(initMsg["cfg"]["tg_lan_pass"].get<std::string>() == "keep_this_secret");
+        const std::string migratedHosts = initMsg["cfg"]["autotest_hosts"].get<std::string>();
+        WB_ASSERT(migratedHosts.find("googlevideo.com") == std::string::npos);
+        WB_ASSERT(migratedHosts.find("rbxcdn.com") == std::string::npos);
+        WB_ASSERT(migratedHosts.find("i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg") != std::string::npos);
+        WB_ASSERT(migratedHosts.find("clientsettings.roblox.com") != std::string::npos);
     }
 }
 
