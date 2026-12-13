@@ -104,7 +104,10 @@ public:
     static std::string sanitizeScriptFilename(const std::string &raw);
     static bool isReparsePointPath(const std::wstring &path);
     static bool isAllowedExternalUrl(const std::string &url);
-    static bool openUnelevated(HWND hwnd, const std::wstring &target);
+    static bool openUnelevated(HWND hwnd, const std::wstring &target, const std::wstring &args = L"");
+    static std::wstring extractExePathFromShellCommand(const std::wstring &cmd);
+    static std::wstring findTelegramClientExe();
+    static bool openTelegramUri(HWND hwnd, const std::wstring &uri);
     static std::string wideToUtf8(const std::wstring &w);
     static std::wstring utf8ToWide(const std::string &s);
 

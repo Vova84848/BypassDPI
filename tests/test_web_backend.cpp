@@ -272,6 +272,16 @@ static void test_web_backend_p3_config_and_sanitization() {
         WB_ASSERT(AppBackend::sanitizeScriptFilename(".hidden.lua").empty());
         WB_ASSERT(AppBackend::sanitizeScriptFilename("bad space.lua").empty());
         WB_ASSERT(AppBackend::sanitizeScriptFilename("dir/file.lua").empty());
+
+        /* Telegram shell command parser & URI validation */
+        WB_ASSERT(AppBackend::extractExePathFromShellCommand(L"\"C:\\Users\\player\\Desktop\\aygram\\AyuGram.exe\"  -- \"%1\"") ==
+                  L"C:\\Users\\player\\Desktop\\aygram\\AyuGram.exe");
+        WB_ASSERT(AppBackend::extractExePathFromShellCommand(L"C:\\Apps\\Telegram.exe -- %1") ==
+                  L"C:\\Apps\\Telegram.exe");
+        WB_ASSERT(AppBackend::extractExePathFromShellCommand(L"\"C:\\not_an_exe.txt\" \"%1\"").empty());
+        WB_ASSERT(AppBackend::extractExePathFromShellCommand(L"").empty());
+        WB_ASSERT(!AppBackend::openTelegramUri(nullptr, L"https://evil.com/"));
+        WB_ASSERT(!AppBackend::openTelegramUri(nullptr, L"tg://socks?server=127.0.0.1\" --evil"));
     }
 
     /* 2. BDPI-051: per-field type-safe loadConfig preserves valid fields when one field has wrong JSON type */

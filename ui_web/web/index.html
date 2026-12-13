@@ -2477,7 +2477,8 @@ if (window.chrome && window.chrome.webview) {
       case "toast":
         showToast(d.msg === "saved" ? (S.lang==="ru"?"Настройки сохранены и применены":"Settings saved") :
                   d.msg === "imported" ? (S.lang==="ru"?"Профиль импортирован":"Profile imported") :
-                  d.msg === "exported" ? (S.lang==="ru"?"Профиль экспортирован":"Profile exported") : d.msg,
+                  d.msg === "exported" ? (S.lang==="ru"?"Профиль экспортирован":"Profile exported") :
+                  d.msg === "tg_not_found" ? (S.lang==="ru"?"Telegram не найден — ссылка прокси скопирована в буфер":"Telegram not found — proxy link copied to clipboard") : d.msg,
                   d.level === "error");
         break;
     }

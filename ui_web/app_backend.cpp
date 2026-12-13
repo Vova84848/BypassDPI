@@ -8,6 +8,7 @@
 #include <shldisp.h>
 #include <shellapi.h>
 #include <commdlg.h>
+#include <tlhelp32.h>
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -1206,11 +1207,11 @@ bool AppBackend::isAllowedExternalUrl(const std::string &url) {
     return false;
 }
 
-bool AppBackend::openUnelevated(HWND hwnd, const std::wstring &target) {
+bool AppBackend::openUnelevated(HWND hwnd, const std::wstring &target, const std::wstring &args) {
     if (target.empty()) return false;
 
-    /* BDPI-050: открываем URL/папку через IShellDispatch2::ShellExecute процесса Explorer.exe
-     * (Medium Integrity), чтобы не запускать браузер/Проводник с правами Администратора. */
+    /* BDPI-050: открываем URL/папку/клиент через IShellDispatch2::ShellExecute процесса Explorer.exe
+     * (Medium Integrity), чтобы не запускать браузер/Проводник/Telegram с правами Администратора. */
     HRESULT coHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     bool launched = false;
     IShellWindows *shellWindows = nullptr;
@@ -1237,12 +1238,17 @@ bool AppBackend::openUnelevated(HWND hwnd, const std::wstring &target) {
                                     IShellDispatch2 *shellDisp = nullptr;
                                     if (SUCCEEDED(dispApp->QueryInterface(IID_PPV_ARGS(&shellDisp))) && shellDisp) {
                                         BSTR bFile = SysAllocString(target.c_str());
+                                        BSTR bArgs = args.empty() ? nullptr : SysAllocString(args.c_str());
                                         BSTR bVerb = SysAllocString(L"open");
                                         VARIANT vArgs, vDir, vVerb, vShow;
                                         VariantInit(&vArgs);
                                         VariantInit(&vDir);
                                         VariantInit(&vVerb);
                                         VariantInit(&vShow);
+                                        if (bArgs) {
+                                            vArgs.vt = VT_BSTR;
+                                            vArgs.bstrVal = bArgs;
+                                        }
                                         vVerb.vt = VT_BSTR;
                                         vVerb.bstrVal = bVerb;
                                         vShow.vt = VT_INT;
@@ -1251,6 +1257,7 @@ bool AppBackend::openUnelevated(HWND hwnd, const std::wstring &target) {
                                             launched = true;
                                         }
                                         if (bFile) SysFreeString(bFile);
+                                        if (bArgs) SysFreeString(bArgs);
                                         if (bVerb) SysFreeString(bVerb);
                                         shellDisp->Release();
                                     }
@@ -1275,10 +1282,184 @@ bool AppBackend::openUnelevated(HWND hwnd, const std::wstring &target) {
     }
 
     if (!launched) {
-        HINSTANCE r = ShellExecuteW(hwnd, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        launched = (reinterpret_cast<INT_PTR>(r) > 32);
+        SHELLEXECUTEINFOW sei{};
+        sei.cbSize = sizeof(sei);
+        sei.fMask = SEE_MASK_FLAG_NO_UI;
+        sei.hwnd = hwnd;
+        sei.lpVerb = L"open";
+        sei.lpFile = target.c_str();
+        sei.lpParameters = args.empty() ? nullptr : args.c_str();
+        sei.nShow = SW_SHOWNORMAL;
+        launched = (ShellExecuteExW(&sei) != FALSE);
     }
     return launched;
+}
+
+std::wstring AppBackend::extractExePathFromShellCommand(const std::wstring &cmd) {
+    size_t i = 0;
+    while (i < cmd.size() && (cmd[i] == L' ' || cmd[i] == L'\t')) ++i;
+    if (i >= cmd.size()) return {};
+
+    std::wstring path;
+    if (cmd[i] == L'"') {
+        size_t endQ = cmd.find(L'"', i + 1);
+        if (endQ == std::wstring::npos || endQ <= i + 1) return {};
+        path = cmd.substr(i + 1, endQ - i - 1);
+    } else {
+        size_t endSp = cmd.find_first_of(L" \t", i);
+        path = (endSp == std::wstring::npos) ? cmd.substr(i) : cmd.substr(i, endSp - i);
+    }
+
+    if (path.find(L'%') != std::wstring::npos) {
+        wchar_t expanded[MAX_PATH * 2] = {0};
+        DWORD n = ExpandEnvironmentStringsW(path.c_str(), expanded, MAX_PATH * 2);
+        if (n > 0 && n < MAX_PATH * 2) path.assign(expanded, n - 1);
+    }
+    if (path.size() < 4 || _wcsicmp(path.c_str() + path.size() - 4, L".exe") != 0) return {};
+    return path;
+}
+
+static bool isExistingRegularExe(const std::wstring &path) {
+    if (path.size() < 4) return false;
+    DWORD attr = GetFileAttributesW(path.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES) return false;
+    if (attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+    return true;
+}
+
+static std::wstring readRegDefaultString(HKEY root, const std::wstring &subkey, const wchar_t *valueName = nullptr) {
+    HKEY hk = nullptr;
+    if (RegOpenKeyExW(root, subkey.c_str(), 0, KEY_READ, &hk) != ERROR_SUCCESS) return {};
+    wchar_t buf[MAX_PATH * 4] = {0};
+    DWORD cb = sizeof(buf) - sizeof(wchar_t);
+    DWORD type = 0;
+    std::wstring res;
+    if (RegQueryValueExW(hk, valueName, nullptr, &type, reinterpret_cast<LPBYTE>(buf), &cb) == ERROR_SUCCESS &&
+        (type == REG_SZ || type == REG_EXPAND_SZ) && cb >= sizeof(wchar_t)) {
+        size_t len = cb / sizeof(wchar_t);
+        while (len > 0 && buf[len - 1] == L'\0') --len;
+        res.assign(buf, len);
+    }
+    RegCloseKey(hk);
+    return res;
+}
+
+std::wstring AppBackend::findTelegramClientExe() {
+    static const wchar_t *kKnownNames[] = {
+        L"Telegram.exe", L"AyuGram.exe", L"64Gram.exe", L"Kotatogram.exe",
+        L"Materialgram.exe", L"exteraGram.exe", L"Forkgram.exe", L"iMe.exe"
+    };
+
+    /* 1. Сначала ищем уже запущенный Telegram / AyuGram / 64Gram / Kotatogram */
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W pe{};
+        pe.dwSize = sizeof(pe);
+        if (Process32FirstW(snap, &pe)) {
+            do {
+                bool match = false;
+                for (const wchar_t *kn : kKnownNames) {
+                    if (_wcsicmp(pe.szExeFile, kn) == 0) { match = true; break; }
+                }
+                if (!match) continue;
+                HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+                if (hp) {
+                    wchar_t img[MAX_PATH * 2] = {0};
+                    DWORD sz = MAX_PATH * 2;
+                    if (QueryFullProcessImageNameW(hp, 0, img, &sz) && sz > 0) {
+                        std::wstring cand(img, sz);
+                        if (isExistingRegularExe(cand)) {
+                            CloseHandle(hp);
+                            CloseHandle(snap);
+                            return cand;
+                        }
+                    }
+                    CloseHandle(hp);
+                }
+            } while (Process32NextW(snap, &pe));
+        }
+        CloseHandle(snap);
+    }
+
+    /* 2. Проверяем ProgId в реестре (UserChoice -> известные форки -> tg), валидируя существование .exe */
+    std::vector<std::wstring> progIds;
+    std::wstring userChoice = readRegDefaultString(
+        HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\tg\\UserChoice",
+        L"ProgId");
+    if (!userChoice.empty()) progIds.push_back(userChoice);
+    for (const wchar_t *pid : { L"AyuGram.tg", L"tdesktop.tg", L"64Gram.tg", L"Kotatogram.tg", L"Materialgram.tg", L"tg" }) {
+        progIds.emplace_back(pid);
+    }
+
+    for (const auto &pid : progIds) {
+        for (HKEY root : { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE }) {
+            std::wstring cmd = readRegDefaultString(root, L"Software\\Classes\\" + pid + L"\\shell\\open\\command");
+            if (cmd.empty()) continue;
+            std::wstring exe = extractExePathFromShellCommand(cmd);
+            if (isExistingRegularExe(exe)) return exe;
+        }
+    }
+
+    /* 3. Стандартные пути установки Telegram Desktop / AyuGram */
+    const wchar_t *envPaths[][2] = {
+        { L"APPDATA",      L"\\Telegram Desktop\\Telegram.exe" },
+        { L"LOCALAPPDATA", L"\\Telegram Desktop\\Telegram.exe" },
+        { L"APPDATA",      L"\\AyuGram Desktop\\AyuGram.exe" },
+        { L"LOCALAPPDATA", L"\\AyuGram Desktop\\AyuGram.exe" }
+    };
+    for (const auto &ep : envPaths) {
+        wchar_t base[MAX_PATH] = {0};
+        DWORD n = GetEnvironmentVariableW(ep[0], base, MAX_PATH);
+        if (n > 0 && n < MAX_PATH) {
+            std::wstring cand = std::wstring(base, n) + ep[1];
+            if (isExistingRegularExe(cand)) return cand;
+        }
+    }
+
+    return {};
+}
+
+bool AppBackend::openTelegramUri(HWND hwnd, const std::wstring &uri) {
+    if (uri.rfind(L"tg://", 0) != 0) return false;
+    for (wchar_t ch : uri) {
+        if (ch <= 0x20 || ch == L'"' || ch == L'\'' || ch == L'<' || ch == L'>') return false;
+    }
+
+    /* 1. Если найден живой desktop-клиент (Telegram / AyuGram / 64Gram / ...) — передаём URI напрямую через "--" */
+    std::wstring clientExe = findTelegramClientExe();
+    if (!clientExe.empty()) {
+        std::wstring args = L"-- \"" + uri + L"\"";
+        if (openUnelevated(hwnd, clientExe, args)) {
+            return true;
+        }
+    }
+
+    /* 2. Иначе проверяем UWP/Store-обработчик (DelegateExecute) и запускаем строго без системного окна ошибки */
+    std::wstring userChoice = readRegDefaultString(
+        HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\tg\\UserChoice",
+        L"ProgId");
+    bool hasDelegate = false;
+    if (!userChoice.empty()) {
+        std::wstring del = readRegDefaultString(
+            HKEY_CURRENT_USER,
+            L"Software\\Classes\\" + userChoice + L"\\shell\\open\\command",
+            L"DelegateExecute");
+        if (!del.empty()) hasDelegate = true;
+    }
+    if (hasDelegate) {
+        SHELLEXECUTEINFOW sei{};
+        sei.cbSize = sizeof(sei);
+        sei.fMask = SEE_MASK_FLAG_NO_UI;
+        sei.hwnd = hwnd;
+        sei.lpVerb = L"open";
+        sei.lpFile = uri.c_str();
+        sei.nShow = SW_SHOWNORMAL;
+        if (ShellExecuteExW(&sei) != FALSE) return true;
+    }
+
+    return false;
 }
 
 void AppBackend::configureFirewallAsync(bool enable, int port) {
@@ -2283,7 +2464,28 @@ void AppBackend::handleMessage(const std::string &jsonText) {
                     uri += "&user=" + urlEncodeParam(m_cfg.tg_lan_user) + "&pass=" + urlEncodeParam(m_cfg.tg_lan_pass);
                 }
             }
-            openUnelevated(m_hwnd, utf8ToWide(uri));
+            if (!openTelegramUri(m_hwnd, utf8ToWide(uri))) {
+                /* Telegram Desktop не найден — копируем ссылку в буфер и подсказываем пользователю без системной ошибки */
+                std::wstring w = utf8ToWide(uri);
+                if (OpenClipboard(m_hwnd)) {
+                    EmptyClipboard();
+                    SIZE_T bytes = (w.size() + 1) * sizeof(wchar_t);
+                    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+                    if (hMem) {
+                        void *dst = GlobalLock(hMem);
+                        if (dst) {
+                            std::memcpy(dst, w.c_str(), bytes);
+                            GlobalUnlock(hMem);
+                            if (!SetClipboardData(CF_UNICODETEXT, hMem)) GlobalFree(hMem);
+                        } else {
+                            GlobalFree(hMem);
+                        }
+                    }
+                    CloseClipboard();
+                }
+                LOG_W("Telegram client not found for tg:// link; copied proxy URI to clipboard");
+                emitJson(json({ {"type", "toast"}, {"level", "err"}, {"msg", "tg_not_found"} }).dump());
+            }
         } else if (cmd == "tg_set_lan") {
             bool lan = j.value("lan", false);
             int port;
