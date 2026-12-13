@@ -1,4 +1,4 @@
-# BypassDPI 3.0
+# BypassDPI 3.1
 
 Сверхлёгкое автономное Windows-приложение для обхода DPI (Deep Packet Inspection) и блокировок без VPN:
 - **Ядро на чистом C11 + WinDivert** с техниками **zapret2** (`HostFakeSplit`, `FakedDisorder + SeqOvl`, `WSSize`, `BadTS`, `Circular Auto-Bypass`);
@@ -16,7 +16,7 @@
 > **Ничего сложного устанавливать не нужно!**
 > В архиве со страницы [Releases](https://github.com/Vova84848/BypassDPI/releases) уже собрано всё необходимое: `BypassDPI.exe`, драйвер `WinDivert`, Rust-модуль `bypassdpi_fast.dll`, библиотеки Microsoft Visual C++ (`vcruntime140`/`msvcp140`), готовые Lua 5.4 скрипты (`scripts/`) и профиль.
 
-1. Скачай **`BypassDPI-v3.0-win64.zip`** со страницы [Releases](https://github.com/Vova84848/BypassDPI/releases).
+1. Скачай **`BypassDPI-v3.1-win64.zip`** со страницы [Releases](https://github.com/Vova84848/BypassDPI/releases).
 2. Распакуй архив целиком в любую папку (например, `C:\BypassDPI` — все `.dll`, `.sys` и папки `scripts/` рядом с `BypassDPI.exe` должны оставаться вместе).
 3. Запусти **`BypassDPI.exe`** и подтверди запрос прав администратора (UAC нужен для драйвера WinDivert).
 4. Нажми большую круглую кнопку включения по центру или **«Подобрать лучший режим»** — умный Автоподбор 3.0 сам найдёт идеальную стратегию для твоего провайдера.
@@ -27,6 +27,25 @@
 - **Права администратора** (запрашиваются автоматически при запуске)
 - **Microsoft Edge WebView2 Runtime** — уже предустановлен в Windows 11 и обновлённой Windows 10. Если на старой сборке Windows 10 появится сообщение о его отсутствии, скачай официальный [WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 - *Примечание про антивирус:* некоторые антивирусы и Windows Defender могут реагировать на драйвер `WinDivert64.sys` (используется во всех DPI-утилитах вроде zapret / GoodbyeDPI). При необходимости добавь папку с программой в исключения.
+
+---
+
+## Что нового в v3.1
+
+Крупное обновление безопасности, стабильности и сетевого ядра по итогам полного технического аудита (64 исправления):
+
+- **Исправлены ключевые стратегии обхода (`SYNDATA` / `HOSTFAKESPLIT` / `WSSize`):**
+  - `SYNDATA` и `HOSTFAKESPLIT` на Windows 10/11 больше не портят TCP-рукопожатие ложным `BADSEQ` при холодном кеше хопов и отсутствии TCP Timestamps; генерация фейкового SNI теперь строго соответствует RFC 1035 (поддержка `fake_host` до 63 байт);
+  - Добавлена полная поддержка **IPv6** в AutoTTL, `AutoCircular`, проверке DNS-заглушек и расчёте MTU (`MAX_PACKET = 65575`);
+  - Реализовано реальное применение `--wssize=W:S` на TCP SYN-пакетах, добавлен фильтр `!loopback`, а парсер TLS SNI поддерживает multi-entry `ServerNameList` (RFC 6066) и строгие границы TLS-записи в C11 и Rust;
+- **Усиление безопасности (UAC / Lua / Telegram Proxy / UI):**
+  - **Песочница Lua 5.4.7:** таймаут инструкций больше невозможно перехватить через `pcall`/`xpcall`, закрыты ReDoS-паттерны, из сборки полностью исключены `os`/`io`/`package`/`debug`, заблокированы path traversal, симлинки и DOS-имена (`CON.lua`, `NUL.lua` и т.д.);
+  - **Telegram SOCKS5/WS Proxy (Rust):** защита от SSRF (блокировка loopback, LAN, IPv4-mapped IPv6 и поддельных WS URL), лимиты буферов против OOM DoS, constant-time проверка пароля и per-IP rate-limiting;
+  - **Win32 + WebView2:** ссылки и папки открываются без прав администратора (unelevated) и по белому списку, `schtasks`/`netsh` вызываются строго из `System32`, включены строгий `Content-Security-Policy` и **Control Flow Guard (`/guard:cf`)** во всех бинарниках (C/C++/Rust);
+- **Производительность и надёжность:**
+  - C11-поиск по списку доменов ускорен в **~93×** (хеш-индекс O(labels)), IP-диапазоны — бинарный поиск по объединённым интервалам;
+  - Отказоустойчивое пополевое чтение `config.json`, мгновенная отмена загрузок при закрытии, кешированный подсчёт больших списков (0 фризов UI), сохранение результатов фоновых задач при сворачивании в трей;
+  - Весь код проходит **0 предупреждений `/W4`**, **0 ошибок AddressSanitizer** и **0 предупреждений MSVC PREfast (`/analyze`)**, плюс автосборка портативного ZIP через `CMake install` / `CPack`.
 
 ---
 
@@ -73,7 +92,7 @@ ctest --test-dir build --output-on-failure
 > **Self-contained portable bundle (~1.2 MB zip, zero Qt DLLs)!**
 > Everything is included in the [Releases](https://github.com/Vova84848/BypassDPI/releases) archive: `BypassDPI.exe`, `WinDivert`, Rust `bypassdpi_fast.dll`, Visual C++ runtime DLLs (`vcruntime140`/`msvcp140`), Lua 5.4.7 scripts, and default profiles.
 
-1. Download **`BypassDPI-v3.0-win64.zip`** from [Releases](https://github.com/Vova84848/BypassDPI/releases).
+1. Download **`BypassDPI-v3.1-win64.zip`** from [Releases](https://github.com/Vova84848/BypassDPI/releases).
 2. Extract all files into any folder (keep `.dll`, `.sys`, and `scripts/` next to `BypassDPI.exe`).
 3. Run **`BypassDPI.exe`** and accept the Administrator UAC prompt.
 4. Click the Power Orb — or run **Smart Auto-Test 3.0** to find the best strategy for your ISP.
@@ -82,6 +101,14 @@ ctest --test-dir build --output-on-failure
 ### Requirements
 - **Windows 10 / 11 (x64)** + **Administrator privileges** (UAC)
 - **Microsoft Edge WebView2 Runtime** (pre-installed on Windows 11 and modern Windows 10; if missing on older Windows 10, install the official [WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)).
+
+## What's New in v3.1
+
+Major security, reliability, and network-core hardening release (64 audit fixes across P0–P3):
+
+- **Network Core & DPI Evasion Fixes:** fixed `SYNDATA` and `HOSTFAKESPLIT` fooling on Windows 10/11 (RFC 1035 fake SNI up to 63 bytes, safe `BADSUM`/TCP TS handling), full **IPv6** support for AutoTTL / AutoCircular / MTU (`65575`), working `--wssize=W:S` SYN Window Scale patching, `!loopback` filter, and RFC 6066 multi-entry SNI + TLS record boundary enforcement in both C11 and Rust.
+- **Security Hardening:** un-catchable Lua 5.4.7 timeout hook (immune to `pcall`/`xpcall`), ReDoS guards, stripped `os`/`io`/`package`/`debug` at compile time, strict script path & DOS-name sanitization, Rust Telegram proxy SSRF + OOM + constant-time/rate-limited auth protections, unelevated URL/folder launch with allowlist, full `System32` tool paths, WebView2 CSP, and **Control Flow Guard (`/guard:cf`)** across all C/C++/Rust binaries.
+- **Performance & Reliability:** ~93× faster C11 hostlist hash index, merged-interval IP range lookup, per-field type-safe `config.json` loading, cancellable HTTP downloads, cached extra-list counts, background thread reaping, CMake `install()` / CPack ZIP packaging, verified with 0 `/W4` warnings, 0 MSVC ASan errors, and 0 PREfast warnings.
 
 ## What's New in v3.0
 

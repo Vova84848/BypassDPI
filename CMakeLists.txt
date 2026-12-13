@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(BypassDPI VERSION 3.0.0 LANGUAGES C CXX)
+project(BypassDPI VERSION 3.1.0 LANGUAGES C CXX)
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "BypassDPI requires a 64-bit (x64) Windows toolchain.")
@@ -314,5 +314,6 @@ install(DIRECTORY
 
 set(CPACK_PACKAGE_NAME "BypassDPI")
 set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+set(CPACK_PACKAGE_FILE_NAME "BypassDPI-v${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}-win64")
 set(CPACK_GENERATOR "ZIP")
 include(CPack)

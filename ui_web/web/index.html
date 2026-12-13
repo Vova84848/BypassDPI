@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>BypassDPI 3.0</title>
+<title>BypassDPI 3.1</title>
 <style>
 /* ============================================================================
    6 BESPOKE VISUAL THEMES (Glassmorphism + Layered Art Scenes)
@@ -655,7 +655,7 @@ th.th-blocked::after{content:"";display:inline-block;width:6px;height:6px;border
     <div class="tb-drag" id="tbDrag">
       <div class="dot" id="topDot"></div>
       <span class="brand">BypassDPI</span>
-      <span class="badge">v3.0</span>
+      <span class="badge">v3.1</span>
     </div>
     <button class="tb-pill" id="themeBtn" title="Style / Theme">
       <span class="swatch-dot" id="themeSwatchDot"></span>
@@ -1021,7 +1021,7 @@ th.th-blocked::after{content:"";display:inline-block;width:6px;height:6px;border
                 <button class="btn sm" id="importProfBtn" data-i="import_prof"></button>
                 <button class="btn sm" id="exportProfBtn" data-i="export_prof"></button>
               </div>
-              <div class="hint" style="margin-top:auto">BypassDPI 3.0  •  Win32 + WebView2 + zapret2 + Lua 5.4</div>
+              <div class="hint" style="margin-top:auto">BypassDPI 3.1  •  Win32 + WebView2 + zapret2 + Lua 5.4</div>
             </div>
             <div class="card col" style="flex:1.6;min-height:0">
               <div class="card-title" data-i="c_logs"></div>
@@ -1245,7 +1245,7 @@ th.th-blocked::after{content:"";display:inline-block;width:6px;height:6px;border
       <section class="page" id="page-about">
         <div class="card col" style="flex:1;gap:14px">
           <div class="card-title" data-i="about_title"></div>
-          <div style="font-size:22px;font-weight:800">BypassDPI 3.0 <span class="badge">Win32 + WebView2</span></div>
+          <div style="font-size:22px;font-weight:800">BypassDPI 3.1 <span class="badge">Win32 + WebView2</span></div>
           <div class="hint" style="max-width:none" data-i="about_desc"></div>
           <div id="aboutFeatures" style="color:var(--text2);line-height:1.7;white-space:pre-line"></div>
           <div style="margin-top:auto"><button class="btn sm sky" id="ghBtn">GitHub: Vova84848/BypassDPI</button></div>
@@ -1313,7 +1313,7 @@ const I18N = {
     diag_title:"СИСТЕМНАЯ ДИАГНОСТИКА", diag_rerun:"Повторить проверку",
     d_admin:"Права администратора", d_wd:"Драйвер WinDivert", d_dns:"Системный DNS (Discord / YouTube)", d_hosts:"Файл hosts (конфликты)",
     about_title:"О ПРОГРАММЕ BYPASSDPI",
-    about_desc:"Сверхлёгкая Windows-версия BypassDPI 3.0 без Qt DLL: нативный Win32 + WebView2 (автовыгрузка в трее до ~5 МБ RAM), C11 WinDivert-ядро, встроенная песочница Lua 5.4.7 и Rust WebSocket-прокси для Telegram.",
+    about_desc:"Сверхлёгкая Windows-версия BypassDPI 3.1 без Qt DLL: нативный Win32 + WebView2 (автовыгрузка в трее до ~5 МБ RAM), C11 WinDivert-ядро, встроенная песочница Lua 5.4.7 и Rust WebSocket-прокси для Telegram.",
     about_feats:"• 6 авторских визуальных тем (Тёмный, Светлый, Космос, Аниме Сакура с ветками и лепестками, Киберпанк, Океан)\n• HostFakeSplit / FakedSplit / FakedDisorder + SeqOvl — техники zapret2 против нового ТСПУ\n• Динамические TLS-фейки (rnd / dupsid / rndsni / fake_host) + BadTS (PAWS)\n• Circular Auto-Bypass — самообучающийся перебор стратегий по доменам при RST/ретрансмите\n• Встроенная песочница Lua 5.4.7 + 4 готовых скрипта в scripts/\n• WSSize + UDPLen + WG Obfs + Telegram WS Proxy + QR-код для телефона + базы РКН / AntiFilter"
   },
   en: {
@@ -1361,7 +1361,7 @@ const I18N = {
     diag_title:"SYSTEM DIAGNOSTICS", diag_rerun:"Re-run Diagnostics",
     d_admin:"Administrator Rights", d_wd:"WinDivert Driver", d_dns:"System DNS (Discord / YouTube)", d_hosts:"Windows hosts file (conflicts)",
     about_title:"ABOUT BYPASSDPI",
-    about_desc:"Ultra-light Windows build of BypassDPI 3.0 with zero Qt DLLs: native Win32 + WebView2 (auto-unloads in tray to ~5 MB RAM), C11 WinDivert core, sandboxed Lua 5.4.7 & Rust Telegram WS proxy.",
+    about_desc:"Ultra-light Windows build of BypassDPI 3.1 with zero Qt DLLs: native Win32 + WebView2 (auto-unloads in tray to ~5 MB RAM), C11 WinDivert core, sandboxed Lua 5.4.7 & Rust Telegram WS proxy.",
     about_feats:"• 6 bespoke visual themes (Obsidian, Porcelain Light, Amethyst Nebula, Sakura Anime, Cyberpunk, Ocean)\n• HostFakeSplit / FakedSplit / FakedDisorder + SeqOvl — zapret2 DPI evasion\n• Dynamic TLS Fakes (rnd / dupsid / rndsni / fake_host) + BadTS (PAWS)\n• Circular Auto-Bypass — self-learning per-domain failover on RST/retransmit\n• Embedded Sandboxed Lua 5.4.7 + 4 ready scripts in scripts/\n• WSSize + UDPLen + WG Obfs + Telegram WS Proxy + Phone QR + RKN / AntiFilter blocklists"
   }
 };
@@ -2030,7 +2030,7 @@ function populateFromInit(d){
   }
   if (d.lua_code) $("luaEditor").value = d.lua_code;
   else if (!$("luaEditor").value.trim()) {
-    $("luaEditor").value = "-- BypassDPI 3.0 Sandboxed Lua 5.4 Hook\n-- function on_tls_client_hello(ctx)\n--   if dpi.match_domain(ctx.sni, \"youtube.com\") then\n--     return dpi.run(\"hostfakesplit\", { fake_host=\"ya.ru\", fooling=\"badseq,badts\" })\n--   end\n--   return dpi.pass()\n-- end\n";
+    $("luaEditor").value = "-- BypassDPI 3.1 Sandboxed Lua 5.4 Hook\n-- function on_tls_client_hello(ctx)\n--   if dpi.match_domain(ctx.sni, \"youtube.com\") then\n--     return dpi.run(\"hostfakesplit\", { fake_host=\"ya.ru\", fooling=\"badseq,badts\" })\n--   end\n--   return dpi.pass()\n-- end\n";
   }
   $("luaStatus").textContent = S.luaActive
     ? (S.lang==="ru" ? "Lua 5.4 хук активен (sandboxed)" : "Lua 5.4 hook active (sandboxed)")

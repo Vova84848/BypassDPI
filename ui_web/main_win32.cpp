@@ -189,9 +189,9 @@ void updateTrayIconVisuals() {
 
     bool ru = (g_backend->language() == "ru");
     std::wstring tip = ru
-        ? (std::wstring(L"BypassDPI 3.0 — ") + (bypassOn ? L"Защита ВКЛ" : L"Защита ВЫКЛ") +
+        ? (std::wstring(L"BypassDPI 3.1 — ") + (bypassOn ? L"Защита ВКЛ" : L"Защита ВЫКЛ") +
            L" | Telegram: " + (tgOn ? L"ВКЛ" : L"ВЫКЛ"))
-        : (std::wstring(L"BypassDPI 3.0 — ") + (bypassOn ? L"Bypass ON" : L"Bypass OFF") +
+        : (std::wstring(L"BypassDPI 3.1 — ") + (bypassOn ? L"Bypass ON" : L"Bypass OFF") +
            L" | Telegram: " + (tgOn ? L"ON" : L"OFF"));
 
     g_nid.hIcon = g_trayIconHandle;
@@ -284,7 +284,7 @@ void createWebView() {
                 if (gen == g_wvGeneration && FAILED(hr) && !g_quitting) {
                     MessageBoxW(g_hwnd,
                         L"Microsoft Edge WebView2 Runtime не найден.\nУстановите его с https://developer.microsoft.com/microsoft-edge/webview2/",
-                        L"BypassDPI 3.0", MB_ICONERROR | MB_OK);
+                        L"BypassDPI 3.1", MB_ICONERROR | MB_OK);
                 }
                 return S_OK;
             }
@@ -397,7 +397,7 @@ void createWebView() {
         g_wvCreating = false;
         MessageBoxW(g_hwnd,
             L"Не удалось инициализировать WebView2 Runtime.\nСкачайте Evergreen Runtime: https://developer.microsoft.com/microsoft-edge/webview2/",
-            L"BypassDPI 3.0", MB_ICONERROR | MB_OK);
+            L"BypassDPI 3.1", MB_ICONERROR | MB_OK);
     }
 }
 
@@ -411,7 +411,7 @@ void hideToTray(bool showBalloon) {
         g_trayHintShown = true;
         bool ru = (g_backend->language() == "ru");
         g_nid.uFlags = NIF_INFO;
-        wcsncpy_s(g_nid.szInfoTitle, L"BypassDPI 3.0", _TRUNCATE);
+        wcsncpy_s(g_nid.szInfoTitle, L"BypassDPI 3.1", _TRUNCATE);
         wcsncpy_s(g_nid.szInfo,
                   ru ? L"Свёрнуто в трей (режим экономии памяти ~5 МБ). Защита и Telegram продолжают работать!"
                      : L"Minimized to tray (low-RAM mode ~5 MB). Protection & Telegram keep running!",
@@ -643,7 +643,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
     int sy = (GetSystemMetrics(SM_CYSCREEN) - H) / 2;
 
     g_hwnd = CreateWindowExW(
-        0, kWndClass, L"BypassDPI 3.0",
+        0, kWndClass, L"BypassDPI 3.1",
         WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU,
         sx, sy, W, H, nullptr, nullptr, hInst, nullptr);
 
@@ -691,7 +691,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
     g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY_CALLBACK;
     g_nid.hIcon = g_trayIconHandle;
-    wcsncpy_s(g_nid.szTip, L"BypassDPI 3.0", _TRUNCATE);
+    wcsncpy_s(g_nid.szTip, L"BypassDPI 3.1", _TRUNCATE);
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 
     SetTimer(g_hwnd, TIMER_POLL_STATS, 450, nullptr);

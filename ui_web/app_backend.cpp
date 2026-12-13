@@ -2438,7 +2438,7 @@ void AppBackend::handleMessage(const std::string &jsonText) {
                         outData = cmdStr;
                     } else {
                         outData = json({
-                            {"name", "BypassDPI 3.0 Profile"},
+                            {"name", "BypassDPI 3.1 Profile"},
                             {"cmdline", cmdStr},
                             {"hostlist", m_cfg.hostlist},
                             {"ip_ranges", m_cfg.ip_ranges}

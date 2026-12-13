@@ -4218,7 +4218,7 @@ int engine_http_get_text(const char *url, int timeout_ms, char **out_buf, size_t
     const ULONGLONG start_tick = GetTickCount64();
     const ULONGLONG total_deadline = (ULONGLONG)timeout_ms * 3u;
 
-    HINTERNET hInternet = InternetOpenA("BypassDPI-ListUpdater/3.0",
+    HINTERNET hInternet = InternetOpenA("BypassDPI-ListUpdater/3.1",
                                         INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
     if (!hInternet) return 0;
 
