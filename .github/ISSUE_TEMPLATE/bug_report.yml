@@ -1,0 +1,53 @@
+name: "🐛 Баг-репорт / Программа не работает"
+description: "Сообщить об ошибке, падении, проблеме обхода у твоего провайдера или сбое интерфейса"
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо за репорт! Чем точнее данные ниже, тем быстрее получится воспроизвести и починить проблему.
+  - type: input
+    id: version
+    attributes:
+      label: Версия BypassDPI
+      placeholder: "например, v3.2 (из правого верхнего угла / вкладки «О программе»)"
+    validations:
+      required: true
+  - type: dropdown
+    id: windows
+    attributes:
+      label: Версия Windows
+      options:
+        - Windows 11 (x64)
+        - Windows 10 (x64)
+        - Другая (укажу ниже)
+    validations:
+      required: true
+  - type: input
+    id: isp
+    attributes:
+      label: Провайдер и тип подключения (опционально)
+      placeholder: "например, Ростелеком / МТС / Билайн / Дом.ру · Wi-Fi / Кабель / Раздача с телефона"
+  - type: textarea
+    id: description
+    attributes:
+      label: Что именно не работает?
+      description: Опиши проблему простыми словами и шаги, как её повторить.
+      placeholder: "1. Запустил BypassDPI.exe от администратора\n2. Нажал ...\n3. Произошло ..."
+    validations:
+      required: true
+  - type: textarea
+    id: diag
+    attributes:
+      label: Что показывает вкладка «Диагностика» и «Автоподбор»?
+      description: Скриншот вкладки «Диагностика» / «Автоподбор» (можно просто перетащить картинку сюда) или текст из вкладки «Логи».
+      placeholder: "Перетащи сюда скриншот или скопируй последние строки из вкладки «Логи»..."
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Быстрая самопроверка
+      options:
+        - label: Папка с программой распакована целиком (WinDivert.dll, WinDivert64.sys, bypassdpi_fast.dll рядом с BypassDPI.exe)
+        - label: Запускаю от имени Администратора и антивирус не удалил WinDivert64.sys
+        - label: Пробовал включить «Системный DoH» в 1 клик (если сайты падали с ошибкой DNS)

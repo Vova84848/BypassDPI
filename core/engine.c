@@ -10,6 +10,7 @@
 #include <iphlpapi.h>
 #include <windivert.h>
 #include <wininet.h>
+#include <bcrypt.h>
 #include "fast_bridge.h"
 #include <stdlib.h>
 #include <string.h>
@@ -4218,7 +4219,7 @@ int engine_http_get_text(const char *url, int timeout_ms, char **out_buf, size_t
     const ULONGLONG start_tick = GetTickCount64();
     const ULONGLONG total_deadline = (ULONGLONG)timeout_ms * 3u;
 
-    HINTERNET hInternet = InternetOpenA("BypassDPI-ListUpdater/3.1",
+    HINTERNET hInternet = InternetOpenA("BypassDPI-ListUpdater/3.2",
                                         INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
     if (!hInternet) return 0;
 
@@ -4326,6 +4327,224 @@ int engine_http_get_text(const char *url, int timeout_ms, char **out_buf, size_t
 
 void engine_free_buf(char *buf) {
     free(buf);
+}
+
+static void sha256_bytes_to_hex(const uint8_t digest[32], char *out_hex, size_t out_cap) {
+    static const char kHex[] = "0123456789abcdef";
+    if (!out_hex || out_cap < 65) return;
+    for (int i = 0; i < 32; i++) {
+        out_hex[i * 2]     = kHex[(digest[i] >> 4) & 0x0Fu];
+        out_hex[i * 2 + 1] = kHex[digest[i] & 0x0Fu];
+    }
+    out_hex[64] = '\0';
+}
+
+int engine_sha256_file(const wchar_t *path, char *out_sha256_hex, size_t out_sha256_cap) {
+    if (!path || !path[0] || !out_sha256_hex || out_sha256_cap < 65) return 0;
+    out_sha256_hex[0] = '\0';
+
+    HANDLE hFile = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                               FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (hFile == INVALID_HANDLE_VALUE) return 0;
+
+    BY_HANDLE_FILE_INFORMATION fi;
+    if (!GetFileInformationByHandle(hFile, &fi) || (fi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        CloseHandle(hFile);
+        return 0;
+    }
+
+    BCRYPT_ALG_HANDLE hAlg = NULL;
+    BCRYPT_HASH_HANDLE hHash = NULL;
+    DWORD obj_len = 0, cb_res = 0;
+    uint8_t *hash_obj = NULL;
+    uint8_t *io_buf = NULL;
+    int ok = 0;
+
+    if (BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA256_ALGORITHM, NULL, 0) == 0 &&
+        BCryptGetProperty(hAlg, BCRYPT_OBJECT_LENGTH, (PUCHAR)&obj_len, sizeof(obj_len), &cb_res, 0) == 0 &&
+        obj_len > 0 && obj_len <= 65536u) {
+        hash_obj = (uint8_t *)malloc(obj_len);
+        io_buf = (uint8_t *)malloc(32768u);
+        if (hash_obj && io_buf &&
+            BCryptCreateHash(hAlg, &hHash, hash_obj, obj_len, NULL, 0, 0) == 0) {
+            ok = 1;
+            for (;;) {
+                DWORD rd = 0;
+                if (!ReadFile(hFile, io_buf, 32768u, &rd, NULL)) { ok = 0; break; }
+                if (rd == 0) break;
+                if (BCryptHashData(hHash, io_buf, rd, 0) != 0) { ok = 0; break; }
+            }
+            if (ok) {
+                uint8_t digest[32];
+                if (BCryptFinishHash(hHash, digest, sizeof(digest), 0) == 0) {
+                    sha256_bytes_to_hex(digest, out_sha256_hex, out_sha256_cap);
+                } else {
+                    ok = 0;
+                }
+            }
+        }
+    }
+
+    if (hHash) BCryptDestroyHash(hHash);
+    if (hAlg)  BCryptCloseAlgorithmProvider(hAlg, 0);
+    free(hash_obj);
+    free(io_buf);
+    CloseHandle(hFile);
+    return ok;
+}
+
+int engine_http_download_file(const char *url, const wchar_t *dest_path, int timeout_ms,
+                              size_t max_bytes, char *out_sha256_hex, size_t out_sha256_cap) {
+    if (out_sha256_hex && out_sha256_cap > 0) out_sha256_hex[0] = '\0';
+    if (!url || _strnicmp(url, "https://", 8) != 0 || !dest_path || !dest_path[0]) return 0;
+    if (timeout_ms <= 0) timeout_ms = 30000;
+    if (max_bytes == 0 || max_bytes > 128u * 1024u * 1024u) max_bytes = 64u * 1024u * 1024u;
+    if (InterlockedCompareExchange(&g_http_cancel, 0, 0) != 0) return 0;
+
+    ULONGLONG start_tick = GetTickCount64();
+    ULONGLONG total_deadline = (ULONGLONG)timeout_ms * 4ULL;
+    if (total_deadline < 30000ULL) total_deadline = 30000ULL;
+
+    HINTERNET hInternet = InternetOpenA("BypassDPI-Updater/3.2",
+                                        INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
+    if (!hInternet) return 0;
+
+    AcquireSRWLockExclusive(&g_http_lock);
+    if (InterlockedCompareExchange(&g_http_cancel, 0, 0) != 0) {
+        ReleaseSRWLockExclusive(&g_http_lock);
+        InternetCloseHandle(hInternet);
+        return 0;
+    }
+    g_active_http_inet = hInternet;
+    ReleaseSRWLockExclusive(&g_http_lock);
+
+    InternetSetOptionA(hInternet, INTERNET_OPTION_CONNECT_TIMEOUT, &timeout_ms, sizeof(timeout_ms));
+    InternetSetOptionA(hInternet, INTERNET_OPTION_SEND_TIMEOUT, &timeout_ms, sizeof(timeout_ms));
+    InternetSetOptionA(hInternet, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeout_ms, sizeof(timeout_ms));
+
+    DWORD flags = INTERNET_FLAG_SECURE | INTERNET_FLAG_RELOAD | INTERNET_FLAG_PRAGMA_NOCACHE |
+                  INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_NO_UI;
+    HINTERNET hUrl = InternetOpenUrlA(hInternet, url, "Accept: application/octet-stream,*/*\r\n", 38, flags, 0);
+    if (!hUrl) {
+        AcquireSRWLockExclusive(&g_http_lock);
+        if (g_active_http_inet == hInternet) g_active_http_inet = NULL;
+        else hInternet = NULL;
+        ReleaseSRWLockExclusive(&g_http_lock);
+        if (hInternet) InternetCloseHandle(hInternet);
+        return 0;
+    }
+
+    AcquireSRWLockExclusive(&g_http_lock);
+    if (InterlockedCompareExchange(&g_http_cancel, 0, 0) != 0) {
+        if (g_active_http_inet == hInternet) g_active_http_inet = NULL;
+        else hInternet = NULL;
+        ReleaseSRWLockExclusive(&g_http_lock);
+        InternetCloseHandle(hUrl);
+        if (hInternet) InternetCloseHandle(hInternet);
+        return 0;
+    }
+    g_active_http_url = hUrl;
+    ReleaseSRWLockExclusive(&g_http_lock);
+
+    DWORD status_code = 0, status_size = sizeof(status_code);
+    int ok = (HttpQueryInfoA(hUrl, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER,
+                             &status_code, &status_size, NULL) &&
+              status_code >= 200 && status_code < 300) ? 1 : 0;
+
+    HANDLE hFile = INVALID_HANDLE_VALUE;
+    BCRYPT_ALG_HANDLE hAlg = NULL;
+    BCRYPT_HASH_HANDLE hHash = NULL;
+    uint8_t *hash_obj = NULL;
+    uint8_t *io_buf = NULL;
+    size_t total_written = 0;
+
+    if (ok) {
+        hFile = CreateFileW(dest_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        if (hFile == INVALID_HANDLE_VALUE) {
+            ok = 0;
+        } else {
+            BY_HANDLE_FILE_INFORMATION fi;
+            if (!GetFileInformationByHandle(hFile, &fi) || (fi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                ok = 0;
+            }
+        }
+    }
+
+    if (ok) {
+        DWORD obj_len = 0, cb_res = 0;
+        if (BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA256_ALGORITHM, NULL, 0) == 0 &&
+            BCryptGetProperty(hAlg, BCRYPT_OBJECT_LENGTH, (PUCHAR)&obj_len, sizeof(obj_len), &cb_res, 0) == 0 &&
+            obj_len > 0 && obj_len <= 65536u) {
+            hash_obj = (uint8_t *)malloc(obj_len);
+            io_buf = (uint8_t *)malloc(32768u);
+            if (!hash_obj || !io_buf || BCryptCreateHash(hAlg, &hHash, hash_obj, obj_len, NULL, 0, 0) != 0) {
+                ok = 0;
+            }
+        } else {
+            ok = 0;
+        }
+    }
+
+    while (ok) {
+        if (InterlockedCompareExchange(&g_http_cancel, 0, 0) != 0 ||
+            (GetTickCount64() - start_tick) >= total_deadline) {
+            ok = 0;
+            break;
+        }
+        DWORD got = 0;
+        if (!InternetReadFile(hUrl, io_buf, 32768u, &got)) {
+            ok = 0;
+            break;
+        }
+        if (got == 0) break;
+        if (total_written + (size_t)got > max_bytes) {
+            ok = 0;
+            break;
+        }
+        DWORD wr = 0;
+        if (!WriteFile(hFile, io_buf, got, &wr, NULL) || wr != got) {
+            ok = 0;
+            break;
+        }
+        if (BCryptHashData(hHash, io_buf, got, 0) != 0) {
+            ok = 0;
+            break;
+        }
+        total_written += (size_t)got;
+    }
+
+    if (ok && total_written > 0 && out_sha256_hex && out_sha256_cap >= 65) {
+        uint8_t digest[32];
+        if (BCryptFinishHash(hHash, digest, sizeof(digest), 0) == 0) {
+            sha256_bytes_to_hex(digest, out_sha256_hex, out_sha256_cap);
+        } else {
+            ok = 0;
+        }
+    } else if (total_written == 0) {
+        ok = 0;
+    }
+
+    if (hHash) BCryptDestroyHash(hHash);
+    if (hAlg)  BCryptCloseAlgorithmProvider(hAlg, 0);
+    free(hash_obj);
+    free(io_buf);
+    if (hFile != INVALID_HANDLE_VALUE) {
+        FlushFileBuffers(hFile);
+        CloseHandle(hFile);
+        if (!ok) DeleteFileW(dest_path);
+    }
+
+    AcquireSRWLockExclusive(&g_http_lock);
+    if (g_active_http_url == hUrl) g_active_http_url = NULL;
+    else hUrl = NULL;
+    if (g_active_http_inet == hInternet) g_active_http_inet = NULL;
+    else hInternet = NULL;
+    ReleaseSRWLockExclusive(&g_http_lock);
+
+    if (hUrl) InternetCloseHandle(hUrl);
+    if (hInternet) InternetCloseHandle(hInternet);
+    return ok;
 }
 
 _Static_assert(sizeof(tg_proxy_stats_t) == 64, "tg_proxy_stats_t ABI mismatch with Rust FaTgProxyStats");

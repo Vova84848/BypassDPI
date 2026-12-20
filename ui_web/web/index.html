@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>BypassDPI 3.1</title>
+<title>BypassDPI 3.2</title>
 <style>
 /* ============================================================================
    6 BESPOKE VISUAL THEMES (Glassmorphism + Layered Art Scenes)
@@ -655,8 +655,9 @@ th.th-blocked::after{content:"";display:inline-block;width:6px;height:6px;border
     <div class="tb-drag" id="tbDrag">
       <div class="dot" id="topDot"></div>
       <span class="brand">BypassDPI</span>
-      <span class="badge">v3.1</span>
+      <span class="badge">v3.2</span>
     </div>
+    <button class="tb-pill" id="updateTopBtn" style="display:none;border-color:var(--accent-bd);color:var(--accent)"></button>
     <button class="tb-pill" id="themeBtn" title="Style / Theme">
       <span class="swatch-dot" id="themeSwatchDot"></span>
       <span id="themeBtnLbl">Стиль</span>
@@ -986,9 +987,10 @@ th.th-blocked::after{content:"";display:inline-block;width:6px;height:6px;border
               <div class="mini-val" id="mTg">—</div>
             </div>
           </div>
-          <div class="grid2">
+          <div class="grid3">
             <button class="btn" id="quickAutoBtn"></button>
             <button class="btn sky" id="quickTgBtn"></button>
+            <button class="btn" id="quickDohBtn"></button>
           </div>
         </div>
 
@@ -1021,7 +1023,11 @@ th.th-blocked::after{content:"";display:inline-block;width:6px;height:6px;border
                 <button class="btn sm" id="importProfBtn" data-i="import_prof"></button>
                 <button class="btn sm" id="exportProfBtn" data-i="export_prof"></button>
               </div>
-              <div class="hint" style="margin-top:auto">BypassDPI 3.1  •  Win32 + WebView2 + zapret2 + Lua 5.4</div>
+              <div class="row" style="gap:6px">
+                <button class="btn sm" id="proDohBtn" style="flex:1"></button>
+                <button class="btn sm danger" id="proDohRestoreBtn" style="display:none" data-i="doh_restore"></button>
+              </div>
+              <div class="hint" style="margin-top:auto">BypassDPI 3.2  •  Win32 + WebView2 + zapret2 + Lua 5.4</div>
             </div>
             <div class="card col" style="flex:1.6;min-height:0">
               <div class="card-title" data-i="c_logs"></div>
@@ -1102,6 +1108,12 @@ th.th-blocked::after{content:"";display:inline-block;width:6px;height:6px;border
             <div id="autoStatus" style="font-size:12px;font-weight:600;color:var(--sky)"></div>
           </div>
           <div class="auto-verdict" id="autoVerdict"></div>
+          <div class="auto-verdict" id="autoComboBox" style="border-color:var(--accent-bd);background:rgba(16,185,129,.12);color:var(--text)">
+            <div class="row-between" style="flex-wrap:wrap;gap:8px">
+              <div id="autoComboTxt" style="flex:1;font-size:12px;line-height:1.45"></div>
+              <button class="btn sm emerald" id="autoApplyComboBtn" data-i="auto_apply_combo"></button>
+            </div>
+          </div>
           <div class="pbar"><div id="autoProg"></div></div>
           <div class="tbl-wrap"><table id="autoTable"><thead></thead><tbody></tbody></table></div>
           <div class="row">
@@ -1235,8 +1247,27 @@ th.th-blocked::after{content:"";display:inline-block;width:6px;height:6px;border
           <div class="mini-card"><div class="row-between"><span class="row" style="gap:7px"><strong data-i="d_dns"></strong><span class="help-q" data-tip="d_dns">?</span></span><span id="dDnsSt">...</span></div><div class="hint mono-input" id="dDnsDet"></div></div>
           <div class="mini-card"><div class="row-between"><span class="row" style="gap:7px"><strong data-i="d_hosts"></strong><span class="help-q" data-tip="d_hosts">?</span></span><span id="dHostsSt">...</span></div><div class="hint mono-input" id="dHostsDet"></div></div>
         </div>
+        <div class="card col">
+          <div class="row-between" style="flex-wrap:wrap;gap:8px">
+            <div class="card-title" style="margin:0"><span data-i="svc_title"></span> <span class="help-q" data-tip="svc_hdr">?</span></div>
+            <span class="badge" id="svcStatusBadge">—</span>
+          </div>
+          <div class="hint" data-i="svc_desc" style="max-width:none"></div>
+          <div class="row" style="flex-wrap:wrap;gap:8px">
+            <button class="btn sm primary" id="svcInstallBtn" data-i="svc_install"></button>
+            <button class="btn sm emerald" id="svcStartBtn" data-i="svc_start" style="display:none"></button>
+            <button class="btn sm" id="svcStopBtn" data-i="svc_stop" style="display:none"></button>
+            <button class="btn sm danger" id="svcRemoveBtn" data-i="svc_remove" style="display:none"></button>
+          </div>
+        </div>
         <div class="card col" style="flex:1">
-          <div class="card-title">DNS-OVER-HTTPS (DOH) — AI GEO-UNBLOCK <span class="help-q" data-tip="doh_hdr">?</span></div>
+          <div class="row-between" style="flex-wrap:wrap;gap:8px">
+            <div class="card-title" style="margin:0"><span data-i="doh_sys_title"></span> <span class="help-q" data-tip="doh_hdr">?</span></div>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <span class="badge" id="dohLiveStatus">DNS: —</span>
+              <button class="btn sm danger" id="dohRestoreBtn" data-i="doh_restore"></button>
+            </div>
+          </div>
           <div id="dohList" class="col" style="gap:7px"></div>
         </div>
       </section>
@@ -1245,10 +1276,23 @@ th.th-blocked::after{content:"";display:inline-block;width:6px;height:6px;border
       <section class="page" id="page-about">
         <div class="card col" style="flex:1;gap:14px">
           <div class="card-title" data-i="about_title"></div>
-          <div style="font-size:22px;font-weight:800">BypassDPI 3.1 <span class="badge">Win32 + WebView2</span></div>
+          <div style="font-size:22px;font-weight:800">BypassDPI 3.2 <span class="badge">Win32 + WebView2</span></div>
           <div class="hint" style="max-width:none" data-i="about_desc"></div>
+          <div class="mini-card col" style="gap:8px">
+            <div class="row-between" style="flex-wrap:wrap;gap:8px">
+              <strong style="font-size:12px" data-i="upd_title"></strong>
+              <span class="badge" id="updStatusTxt">v3.2.0</span>
+            </div>
+            <div class="row" style="flex-wrap:wrap;gap:8px">
+              <button class="btn sm" id="updCheckBtn" data-i="upd_check"></button>
+              <button class="btn sm emerald" id="updInstallBtn" style="display:none"></button>
+            </div>
+          </div>
           <div id="aboutFeatures" style="color:var(--text2);line-height:1.7;white-space:pre-line"></div>
-          <div style="margin-top:auto"><button class="btn sm sky" id="ghBtn">GitHub: Vova84848/BypassDPI</button></div>
+          <div class="row" style="margin-top:auto;flex-wrap:wrap;gap:8px">
+            <button class="btn sm sky" id="ghBtn">GitHub: Vova84848/BypassDPI</button>
+            <button class="btn sm emerald" id="tgChanBtn">✈ Telegram: @hex_0x00x</button>
+          </div>
         </div>
       </section>
     </main>
@@ -1281,6 +1325,9 @@ const I18N = {
     m_traffic:"ТРАФИК", m_bypassed:"ОБОШЛИ DPI", m_packets:"ПАКЕТЫ",
     tg_on:"Активен ✓", tg_off:"Отключён",
     q_auto:"⚡ Подобрать лучший режим", q_tg_off:"✈ Настроить Telegram без VPN", q_tg_on:"✈ Telegram без VPN: Активен ✓",
+    q_doh_off:"🛡 Включить системный DoH", q_doh_on:"🛡 Системный DoH",
+    doh_sys_title:"СИСТЕМНЫЙ DNS-OVER-HTTPS (1 КЛИК) — AI GEO-UNBLOCK",
+    doh_enable:"Включить", doh_active:"Активен ✓", doh_restore:"Вернуть как было",
     c_profile:"ПРОФИЛЬ ОБХОДА", c_logs:"ЖИВОЙ ЖУРНАЛ", all_dom_short:"Обходить все HTTPS-домены (для Discord Desktop)",
     apply:"Применить", copy:"Копировать", copied:"Скопировано ✓", clear:"Очистить",
     import_prof:"Импорт профиля...", export_prof:"Экспорт профиля...",
@@ -1290,10 +1337,15 @@ const I18N = {
     tg_lan_title:"РАЗДАЧА НА ТЕЛЕФОН ПО WI-FI (IPHONE / ANDROID)",
     tg_lan_chk:"Разрешить подключение по домашнему Wi-Fi (с логином/паролем и QR-кодом)",
     tg_port:"Локальный порт SOCKS5", tg_worker:"Свой Cloudflare Worker (опционально)", tg_test_dcs:"Проверить DC1–DC5",
-    auto_title:"УМНЫЙ АВТОПОДБОР 3.0 (22 СТРАТЕГИИ, ZAPRET2 ПЕРВЫМИ)",
+    auto_title:"УМНЫЙ АВТОПОДБОР 4.0 (22 СТРАТЕГИИ + КОМБО-ПРОФИЛЬ)",
     auto_faststop:"Быстрый стоп при 100%",
     suite0:"Быстрый (5 сайтов + YouTube 100KB)", suite1:"Стандарт (12 сайтов — рекомендуется)", suite2:"Полный (18 сайтов)", suite3:"Игры + Стриминг (8 сайтов)",
     auto_run:"Запустить автоподбор", auto_stop:"Остановить", auto_apply:"Применить и включить лучшую",
+    auto_apply_combo:"✨ Применить комбо-профиль (Lua)",
+    svc_title:"СЛУЖБА WINDOWS (ТИХИЙ ЗАПУСК БЕЗ UAC)",
+    svc_desc:"Запускает ядро BypassDPI (и Telegram WS Proxy, если включён автозапуск) как системную службу до входа в Windows — без всплывающего окна UAC при каждой перезагрузке.",
+    svc_install:"Установить и запустить службу", svc_start:"Запустить", svc_stop:"Остановить", svc_remove:"Удалить службу",
+    upd_title:"ОБНОВЛЕНИЯ (GITHUB RELEASES + SHA-256)", upd_check:"Проверить обновления",
     stats_title:"СТАТИСТИКА ТРАФИКА И ДВИЖКА", st_state:"Состояние движка", st_quic:"QUIC заблокировано",
     set_lists:"БАЗЫ БЛОКИРОВОК (РКН / ANTIFILTER / GIST)", import_list:"📂 Импорт .txt / .lst", clear_lists:"Очистить внешние базы",
     set_params:"ПАРАМЕТРЫ СТРАТЕГИИ (ZAPRET2 ENGINE)",
@@ -1313,7 +1365,7 @@ const I18N = {
     diag_title:"СИСТЕМНАЯ ДИАГНОСТИКА", diag_rerun:"Повторить проверку",
     d_admin:"Права администратора", d_wd:"Драйвер WinDivert", d_dns:"Системный DNS (Discord / YouTube)", d_hosts:"Файл hosts (конфликты)",
     about_title:"О ПРОГРАММЕ BYPASSDPI",
-    about_desc:"Сверхлёгкая Windows-версия BypassDPI 3.1 без Qt DLL: нативный Win32 + WebView2 (автовыгрузка в трее до ~5 МБ RAM), C11 WinDivert-ядро, встроенная песочница Lua 5.4.7 и Rust WebSocket-прокси для Telegram.",
+    about_desc:"Сверхлёгкая Windows-версия BypassDPI 3.2 без Qt DLL: нативный Win32 + WebView2 (автовыгрузка в трее до ~5 МБ RAM), C11 WinDivert-ядро, встроенная песочница Lua 5.4.7, системный DoH в 1 клик, служба Windows и Rust WebSocket-прокси для Telegram.",
     about_feats:"• 6 авторских визуальных тем (Тёмный, Светлый, Космос, Аниме Сакура с ветками и лепестками, Киберпанк, Океан)\n• HostFakeSplit / FakedSplit / FakedDisorder + SeqOvl — техники zapret2 против нового ТСПУ\n• Динамические TLS-фейки (rnd / dupsid / rndsni / fake_host) + BadTS (PAWS)\n• Circular Auto-Bypass — самообучающийся перебор стратегий по доменам при RST/ретрансмите\n• Встроенная песочница Lua 5.4.7 + 4 готовых скрипта в scripts/\n• WSSize + UDPLen + WG Obfs + Telegram WS Proxy + QR-код для телефона + базы РКН / AntiFilter"
   },
   en: {
@@ -1329,6 +1381,9 @@ const I18N = {
     m_traffic:"TRAFFIC", m_bypassed:"DPI BYPASSED", m_packets:"PACKETS",
     tg_on:"Active ✓", tg_off:"Off",
     q_auto:"⚡ Find best strategy", q_tg_off:"✈ Setup Telegram without VPN", q_tg_on:"✈ Telegram without VPN: Active ✓",
+    q_doh_off:"🛡 Enable System DoH", q_doh_on:"🛡 System DoH",
+    doh_sys_title:"SYSTEM DNS-OVER-HTTPS (1-CLICK) — AI GEO-UNBLOCK",
+    doh_enable:"Enable", doh_active:"Active ✓", doh_restore:"Restore original DNS",
     c_profile:"BYPASS PROFILE", c_logs:"LIVE LOG", all_dom_short:"Bypass all HTTPS domains (for Discord Desktop)",
     apply:"Apply", copy:"Copy", copied:"Copied ✓", clear:"Clear",
     import_prof:"Import profile...", export_prof:"Export profile...",
@@ -1338,10 +1393,15 @@ const I18N = {
     tg_lan_title:"SHARE TO PHONE OVER WI-FI (IPHONE / ANDROID)",
     tg_lan_chk:"Allow connections over local Wi-Fi (with username/password & QR code)",
     tg_port:"Local SOCKS5 port", tg_worker:"Custom Cloudflare Worker (optional)", tg_test_dcs:"Test DC1–DC5",
-    auto_title:"SMART AUTO-TEST 3.0 (22 STRATEGIES, ZAPRET2 FIRST)",
+    auto_title:"SMART AUTO-TEST 4.0 (22 STRATEGIES + COMBO PROFILE)",
     auto_faststop:"Fast stop at 100%",
     suite0:"Quick (5 sites + YouTube 100KB)", suite1:"Standard (12 sites — recommended)", suite2:"Full (18 sites)", suite3:"Gaming + Streaming (8 sites)",
     auto_run:"Run Auto-Test", auto_stop:"Stop", auto_apply:"Apply & Enable Best",
+    auto_apply_combo:"✨ Apply Combo Profile (Lua)",
+    svc_title:"WINDOWS SERVICE (SILENT BOOT WITHOUT UAC)",
+    svc_desc:"Runs BypassDPI core (and Telegram WS Proxy if enabled) as a native Windows Service before user logon — zero UAC prompts after reboot.",
+    svc_install:"Install & Start Service", svc_start:"Start", svc_stop:"Stop", svc_remove:"Uninstall Service",
+    upd_title:"UPDATES (GITHUB RELEASES + SHA-256)", upd_check:"Check for updates",
     stats_title:"TRAFFIC & ENGINE STATISTICS", st_state:"Engine state", st_quic:"QUIC blocked",
     set_lists:"BLOCKLISTS (RKN / ANTIFILTER / GIST)", import_list:"📂 Import .txt / .lst", clear_lists:"Clear external lists",
     set_params:"STRATEGY PARAMETERS (ZAPRET2 ENGINE)",
@@ -1361,7 +1421,7 @@ const I18N = {
     diag_title:"SYSTEM DIAGNOSTICS", diag_rerun:"Re-run Diagnostics",
     d_admin:"Administrator Rights", d_wd:"WinDivert Driver", d_dns:"System DNS (Discord / YouTube)", d_hosts:"Windows hosts file (conflicts)",
     about_title:"ABOUT BYPASSDPI",
-    about_desc:"Ultra-light Windows build of BypassDPI 3.1 with zero Qt DLLs: native Win32 + WebView2 (auto-unloads in tray to ~5 MB RAM), C11 WinDivert core, sandboxed Lua 5.4.7 & Rust Telegram WS proxy.",
+    about_desc:"Ultra-light Windows build of BypassDPI 3.2 with zero Qt DLLs: native Win32 + WebView2 (auto-unloads in tray to ~5 MB RAM), C11 WinDivert core, sandboxed Lua 5.4.7, 1-click System DoH, Windows Service & Rust Telegram WS proxy.",
     about_feats:"• 6 bespoke visual themes (Obsidian, Porcelain Light, Amethyst Nebula, Sakura Anime, Cyberpunk, Ocean)\n• HostFakeSplit / FakedSplit / FakedDisorder + SeqOvl — zapret2 DPI evasion\n• Dynamic TLS Fakes (rnd / dupsid / rndsni / fake_host) + BadTS (PAWS)\n• Circular Auto-Bypass — self-learning per-domain failover on RST/retransmit\n• Embedded Sandboxed Lua 5.4.7 + 4 ready scripts in scripts/\n• WSSize + UDPLen + WG Obfs + Telegram WS Proxy + Phone QR + RKN / AntiFilter blocklists"
   }
 };
@@ -1374,20 +1434,24 @@ const SUITES = [
 ];
 
 const DOH_SERVERS = [
-  ["Google DNS", "https://dns.google/dns-query", "doh_google"],
-  ["AdGuard DNS", "https://dns.adguard-dns.com/dns-query", "doh_adguard"],
-  ["DNS.SB", "https://doh.dns.sb/dns-query", "doh_dnssb"],
-  ["Comss (AI Geo-Unblock)", "https://dns.comss.one/dns-query", "doh_comss"],
-  ["Xbox-DNS (AI Geo-Unblock)", "https://xbox-dns.ru/dns-query", "doh_xbox"],
-  ["Malw DNS (AI Geo-Unblock)", "https://dns.malw.link/dns-query", "doh_malw"]
+  ["cloudflare", "Cloudflare (1.1.1.1)", "https://cloudflare-dns.com/dns-query", "doh_cloudflare"],
+  ["google", "Google DNS (8.8.8.8)", "https://dns.google/dns-query", "doh_google"],
+  ["adguard", "AdGuard DNS", "https://dns.adguard-dns.com/dns-query", "doh_adguard"],
+  ["dnssb", "DNS.SB", "https://doh.dns.sb/dns-query", "doh_dnssb"],
+  ["comss", "Comss (AI Geo-Unblock)", "https://dns.comss.one/dns-query", "doh_comss"],
+  ["xbox", "Xbox-DNS (AI Geo-Unblock)", "https://xbox-dns.ru/dns-query", "doh_xbox"],
+  ["malw", "Malw DNS (AI Geo-Unblock)", "https://dns.malw.link/dns-query", "doh_malw"]
 ];
 
 /* ---- Friendly bilingual (?) explanations for EVERY technical feature & DoH server ---- */
 const HELP_TIPS = {
   ru: {
-    doh_hdr: ["Что такое DNS-over-HTTPS (DoH) и куда его вставлять?",
-      "Обычный DNS провайдера может подменять IP заблокированных сайтов (YouTube, Discord) на заглушку — тогда обход DPI не сработает. DoH шифрует DNS-запросы через HTTPS, чтобы провайдер не мог их подменить.",
-      "Куда вставить: в Chrome / Edge → Настройки → Конфиденциальность → Безопасность → Безопасный DNS → Другой поставщик (вставь скопированную ссылку)."],
+    doh_hdr: ["Что такое системный DNS-over-HTTPS (DoH)?",
+      "Обычный DNS провайдера часто блокирует или подменяет IP сайтов (rutracker, Instagram, Discord) — тогда обход DPI не сработает. Кнопка «Включить» настраивает зашифрованный DoH сразу на уровне всей Windows (через netsh), а «Вернуть как было» восстанавливает исходные настройки DNS.",
+      "Кнопка Copy копирует ссылку DoH для ручной вставки в Chrome / Edge / Firefox."],
+    doh_cloudflare: ["Cloudflare DNS (1.1.1.1)",
+      "Самый быстрый публичный зашифрованный DoH-сервер в мире. Мгновенно снимает DNS-блокировки провайдера на всех сайтах и в Автоподборе.",
+      "Рекомендация: лучший вариант по умолчанию для 1-клик включения."],
     doh_google: ["Google Public DNS (8.8.8.8)",
       "Самый стабильный и быстрый зашифрованный DNS от Google. Защищает от подмены DNS провайдером и не режет домены.",
       "Кому подойдёт: всем как надёжный базовый вариант для YouTube, Discord и игр с минимальным пингом."],
@@ -1419,6 +1483,9 @@ const HELP_TIPS = {
     d_hosts: ["Файл hosts (конфликты)",
       "Проверяет системный файл C:\\Windows\\System32\\drivers\\etc\\hosts на старые прописанные IP от других обходов (goodbyedpi / zapret / старых скриптов), которые могут ломать сайты.",
       "Если нашлись конфликты — лучше очистить лишние строки в файле hosts."],
+    svc_hdr: ["Служба Windows (BypassDPIService)",
+      "Устанавливает BypassDPI.exe --service как нативную службу Windows (LocalSystem). Обход запускается автоматически при старте ПК ещё до входа пользователя и без окон UAC (~4 МБ RAM, без WebView2).",
+      "Все изменения настроек, стратегий и списков автоматически синхронизируются в %ProgramData%\\BypassDPI."],
 
     params_hdr: ["Параметры движка zapret2",
       "Тонкие настройки обхода DPI. Обычному пользователю их трогать НЕ обязательно — проще нажать «Автоподбор» и выбрать лучшую стратегию автоматически.",
@@ -1514,9 +1581,12 @@ const HELP_TIPS = {
       "Выключи галочку, если хочешь прогнать все 22 стратегии и сравнить их пинг."]
   },
   en: {
-    doh_hdr: ["What is DNS-over-HTTPS (DoH) & where to paste it?",
-      "Regular ISP DNS can spoof blocked sites (YouTube, Discord) to fake IPs so DPI bypass fails. DoH encrypts DNS over HTTPS so your ISP cannot tamper with it.",
-      "How to use: Chrome / Edge → Settings → Privacy → Security → Use secure DNS → Custom provider (paste copied URL)."],
+    doh_hdr: ["What is System DNS-over-HTTPS (DoH)?",
+      "ISP DNS often blocks or spoofs domains (rutracker, Instagram, Discord) so DPI bypass never even starts. «Enable» configures encrypted Windows system DoH in 1 click (via netsh), and «Restore original DNS» reverts to your previous DHCP/static DNS.",
+      "Use Copy if you also want to paste the URL into Chrome / Edge / Firefox."],
+    doh_cloudflare: ["Cloudflare DNS (1.1.1.1)",
+      "Fastest public encrypted DoH resolver worldwide. Instantly fixes ISP DNS blocks for all apps and Auto-Test.",
+      "Recommended default for 1-click System DoH."],
     doh_google: ["Google Public DNS (8.8.8.8)",
       "Fastest, most reliable encrypted DNS from Google. Prevents ISP DNS poisoning.",
       "Best for: everyone as a rock-solid default for YouTube, Discord & gaming."],
@@ -1539,6 +1609,9 @@ const HELP_TIPS = {
     d_wd: ["WinDivert Driver", "Core packet interception driver (WinDivert64.sys) that modifies TLS/QUIC/UDP packets on the fly.", "If missing: check that Windows Defender / antivirus didn't quarantine WinDivert64.sys."],
     d_dns: ["System DNS Check", "Checks whether your ISP is poisoning DNS responses for Discord or YouTube.", "If WARN: copy any DoH server below into your browser or Windows 11."],
     d_hosts: ["Hosts File Conflicts", "Scans Windows hosts file for leftover static IPs from old bypass tools that may break sites.", "If conflicts appear, remove outdated entries from the hosts file."],
+    svc_hdr: ["Windows Service (BypassDPIService)",
+      "Registers BypassDPI.exe --service as a native Windows Service (LocalSystem). Starts automatically at boot before user logon with zero UAC prompts (~4 MB RAM, no WebView2).",
+      "Settings, strategies, and blocklists are automatically synced to %ProgramData%\\BypassDPI."],
     params_hdr: ["zapret2 Strategy Parameters", "Fine-grained DPI bypass settings. Most users don't need manual tuning — run Auto-Test instead.", "Click «Save & Apply» at the bottom after editing."],
     ttl: ["Fake TTL (Time To Live)", "Controls how many router hops a decoy packet lives before expiring. It should reach the ISP's DPI box to confuse it, but expire BEFORE reaching the real website.", "Tuning: if AutoTTL is 0, try 8 → 6 → 5 → 4."],
     autottl: ["AutoTTL Delta", "Automatically measures hop distance to each server and sets Fake TTL = (hops − delta).", "Recommended: 2 (works for ~90% of ISPs). Set 0 to disable and use manual Fake TTL."],
@@ -1844,6 +1917,153 @@ function renderLiveVisuals(){
   $("autoRunBtn").disabled = lock;
   $("autoStopBtn").disabled = !lock;
   $("autoApplyBtn").disabled = lock || S.bestRow < 0;
+  renderDohUi();
+  renderServiceUi();
+  renderUpdateUi();
+}
+
+function renderServiceUi(){
+  const sv = S.svc || { installed:false, running:false, busy:false };
+  const b = $("svcStatusBadge");
+  if (b) {
+    if (sv.busy) {
+      b.textContent = S.lang==="ru" ? "⏳ Выполняется..." : "⏳ Working...";
+      b.style.color = "var(--warn)";
+    } else if (sv.installed && sv.running) {
+      b.textContent = S.lang==="ru" ? "✓ Работает в фоне (LocalSystem)" : "✓ Running in background (LocalSystem)";
+      b.style.color = "var(--ok)";
+    } else if (sv.installed) {
+      b.textContent = S.lang==="ru" ? "Установлена (остановлена)" : "Installed (stopped)";
+      b.style.color = "var(--warn)";
+    } else {
+      b.textContent = S.lang==="ru" ? "Не установлена" : "Not installed";
+      b.style.color = "var(--dim)";
+    }
+  }
+  const bi = $("svcInstallBtn"), bs = $("svcStartBtn"), bp = $("svcStopBtn"), br = $("svcRemoveBtn");
+  if (bi) { bi.style.display = sv.installed ? "none" : ""; bi.disabled = !!sv.busy; }
+  if (bs) { bs.style.display = (sv.installed && !sv.running) ? "" : "none"; bs.disabled = !!sv.busy; }
+  if (bp) { bp.style.display = (sv.installed && sv.running) ? "" : "none"; bp.disabled = !!sv.busy; }
+  if (br) { br.style.display = sv.installed ? "" : "none"; br.disabled = !!sv.busy; }
+}
+
+function renderUpdateUi(){
+  const u = S.upd || { available:false, current_version:"3.2.0", latest_version:"", busy:false, status:"" };
+  const topBtn = $("updateTopBtn");
+  const instBtn = $("updInstallBtn");
+  const chkBtn = $("updCheckBtn");
+  const st = $("updStatusTxt");
+  if (chkBtn) chkBtn.disabled = !!u.busy;
+  if (topBtn) {
+    topBtn.style.display = u.available ? "" : "none";
+    topBtn.disabled = !!u.busy;
+    topBtn.textContent = u.busy
+      ? (S.lang==="ru" ? "⏳ Обновляем..." : "⏳ Updating...")
+      : (S.lang==="ru" ? `⬆ Обновить до ${u.latest_version}` : `⬆ Update to ${u.latest_version}`);
+  }
+  if (instBtn) {
+    instBtn.style.display = u.available ? "" : "none";
+    instBtn.disabled = !!u.busy;
+    instBtn.textContent = u.busy
+      ? (S.lang==="ru" ? "⏳ Загрузка и проверка SHA-256..." : "⏳ Downloading & verifying SHA-256...")
+      : (S.lang==="ru" ? `⬆ Обновить до ${u.latest_version} (SHA-256)` : `⬆ Update to ${u.latest_version} (SHA-256)`);
+  }
+  if (st) {
+    if (u.status === "checking") {
+      st.textContent = S.lang==="ru" ? "Проверяем GitHub..." : "Checking GitHub...";
+      st.style.color = "var(--sky)";
+    } else if (u.status === "downloading") {
+      st.textContent = S.lang==="ru" ? "Скачивание + SHA-256..." : "Downloading + SHA-256...";
+      st.style.color = "var(--warn)";
+    } else if (u.status === "extracting" || u.status === "restarting") {
+      st.textContent = S.lang==="ru" ? "SHA-256 OK ✓ Перезапуск..." : "SHA-256 OK ✓ Restarting...";
+      st.style.color = "var(--ok)";
+    } else if (u.status === "sha_mismatch") {
+      st.textContent = S.lang==="ru" ? "✗ Ошибка SHA-256 (файл удалён)" : "✗ SHA-256 mismatch (deleted)";
+      st.style.color = "var(--err)";
+    } else if (u.available) {
+      st.textContent = (S.lang==="ru" ? "Доступна " : "Available: ") + u.latest_version;
+      st.style.color = "var(--ok)";
+    } else if (u.status === "up_to_date") {
+      st.textContent = (S.lang==="ru" ? "Актуальная: v" : "Up to date: v") + (u.current_version || "3.2.0");
+      st.style.color = "var(--ok)";
+    } else {
+      st.textContent = "v" + (u.current_version || "3.2.0");
+      st.style.color = "var(--muted)";
+    }
+  }
+}
+
+function renderDohUi(){
+  const d = S.doh || { active_id:"", last_id:"cloudflare", busy:false, has_backup:false, adapter_name:"", current_dns:"" };
+  const activeSpec = DOH_SERVERS.find(x => x[0] === d.active_id);
+  const lastSpec = DOH_SERVERS.find(x => x[0] === (d.last_id || "cloudflare")) || DOH_SERVERS[0];
+  const shortName = spec => spec ? spec[1].split(" ")[0] : "1.1.1.1";
+
+  const qb = $("quickDohBtn");
+  if (qb) {
+    qb.disabled = !!d.busy;
+    if (d.busy) {
+      qb.textContent = S.lang==="ru" ? "⏳ Применяем DoH..." : "⏳ Applying DoH...";
+      qb.className = "btn";
+    } else if (activeSpec) {
+      qb.textContent = `${tr("q_doh_on")}: ${shortName(activeSpec)} ✓`;
+      qb.className = "btn emerald";
+      qb.title = S.lang==="ru" ? "Нажми, чтобы вернуть исходный DNS" : "Click to restore original DNS";
+    } else {
+      qb.textContent = `${tr("q_doh_off")} (${shortName(lastSpec)})`;
+      qb.className = "btn";
+      qb.title = S.lang==="ru" ? "Включить системный зашифрованный DNS в 1 клик" : "Enable Windows encrypted DNS in 1 click";
+    }
+  }
+
+  const pb = $("proDohBtn"), pr = $("proDohRestoreBtn");
+  if (pb) {
+    pb.disabled = !!d.busy;
+    if (d.busy) {
+      pb.textContent = S.lang==="ru" ? "⏳ DoH..." : "⏳ DoH...";
+      pb.className = "btn sm";
+    } else if (activeSpec) {
+      pb.textContent = `🛡 DoH: ${activeSpec[1]} ✓`;
+      pb.className = "btn sm emerald";
+    } else {
+      pb.textContent = `${tr("q_doh_off")} (${shortName(lastSpec)})`;
+      pb.className = "btn sm";
+    }
+  }
+  if (pr) {
+    pr.style.display = (activeSpec || d.has_backup) ? "" : "none";
+    pr.disabled = !!d.busy;
+  }
+
+  const st = $("dohLiveStatus");
+  if (st) {
+    if (d.busy) {
+      st.textContent = S.lang==="ru" ? "Применяем настройки DNS..." : "Applying DNS settings...";
+      st.style.color = "var(--warn)";
+    } else if (activeSpec) {
+      st.textContent = (S.lang==="ru" ? "✓ Активен: " : "✓ Active: ") + activeSpec[1] +
+        (d.adapter_name ? ` (${d.adapter_name})` : "");
+      st.style.color = "var(--ok)";
+    } else {
+      const dnsTxt = d.current_dns || (S.lang==="ru" ? "авто" : "auto");
+      st.textContent = (d.adapter_name ? `${d.adapter_name} · ` : "") + `DNS: ${dnsTxt}`;
+      st.style.color = "var(--muted)";
+    }
+  }
+  const rb = $("dohRestoreBtn");
+  if (rb) {
+    rb.disabled = !!d.busy;
+    rb.style.opacity = (activeSpec || d.has_backup) ? "1" : "0.72";
+  }
+
+  document.querySelectorAll("[data-doh-apply]").forEach(btn => {
+    const pid = btn.dataset.dohApply;
+    const isAct = (pid === d.active_id);
+    btn.disabled = !!d.busy;
+    btn.textContent = isAct ? tr("doh_active") : tr("doh_enable");
+    btn.className = "btn sm " + (isAct ? "emerald" : "primary");
+  });
 }
 
 function switchPage(name){
@@ -1974,6 +2194,7 @@ function populateFromInit(d){
   S.cands = d.candidates || [];
   S.scripts = d.scripts || [];
   S.cfg = d.cfg || {};
+  if (d.doh) S.doh = Object.assign(S.doh || {}, d.doh);
 
   applyTheme(S.theme, false);
 
@@ -2030,7 +2251,7 @@ function populateFromInit(d){
   }
   if (d.lua_code) $("luaEditor").value = d.lua_code;
   else if (!$("luaEditor").value.trim()) {
-    $("luaEditor").value = "-- BypassDPI 3.1 Sandboxed Lua 5.4 Hook\n-- function on_tls_client_hello(ctx)\n--   if dpi.match_domain(ctx.sni, \"youtube.com\") then\n--     return dpi.run(\"hostfakesplit\", { fake_host=\"ya.ru\", fooling=\"badseq,badts\" })\n--   end\n--   return dpi.pass()\n-- end\n";
+    $("luaEditor").value = "-- BypassDPI 3.2 Sandboxed Lua 5.4 Hook\n-- function on_tls_client_hello(ctx)\n--   if dpi.match_domain(ctx.sni, \"youtube.com\") then\n--     return dpi.run(\"hostfakesplit\", { fake_host=\"ya.ru\", fooling=\"badseq,badts\" })\n--   end\n--   return dpi.pass()\n-- end\n";
   }
   $("luaStatus").textContent = S.luaActive
     ? (S.lang==="ru" ? "Lua 5.4 хук активен (sandboxed)" : "Lua 5.4 hook active (sandboxed)")
@@ -2115,23 +2336,27 @@ function copyText(txt, toastMsg){
 /* ---- Build DoH cards ---- */
 (function initDoh(){
   const box = $("dohList");
-  DOH_SERVERS.forEach(([name, url, tipKey]) => {
+  DOH_SERVERS.forEach(([id, name, url, tipKey]) => {
     const r = document.createElement("div");
     r.className = "mini-card row-between";
-    r.style.flexDirection = "row"; r.style.alignItems = "center";
+    r.style.flexDirection = "row"; r.style.alignItems = "center"; r.style.gap = "10px";
     const left = document.createElement("div");
-    left.className = "row"; left.style.minWidth = "230px"; left.style.gap = "8px";
+    left.className = "row"; left.style.minWidth = "220px"; left.style.gap = "8px";
     const nm = document.createElement("strong"); nm.style.fontSize = "12px"; nm.textContent = name;
     const q = document.createElement("span"); q.className = "help-q"; q.dataset.tip = tipKey; q.textContent = "?";
     left.appendChild(nm); left.appendChild(q);
     const sp = document.createElement("span"); sp.className = "mono-input"; sp.style.flex = "1"; sp.style.color = "var(--sky)"; sp.textContent = url;
+    const act = document.createElement("div"); act.className = "row"; act.style.gap = "6px";
+    const en = document.createElement("button"); en.className = "btn sm primary"; en.dataset.dohApply = id; en.textContent = "Enable";
+    en.onclick = () => post({ cmd: "doh_apply", provider: id });
     const b = document.createElement("button"); b.className = "btn sm"; b.textContent = "Copy";
     b.onclick = () => {
       copyText(url, tr("copied") + " " + url);
       b.textContent = "OK ✓";
       setTimeout(() => b.textContent = "Copy", 1400);
     };
-    r.appendChild(left); r.appendChild(sp); r.appendChild(b); box.appendChild(r);
+    act.appendChild(en); act.appendChild(b);
+    r.appendChild(left); r.appendChild(sp); r.appendChild(act); box.appendChild(r);
   });
 })();
 
@@ -2161,6 +2386,10 @@ document.querySelectorAll(".nav-item").forEach(n => n.onclick = () => switchPage
 
 $("heroOrb").onclick = $("proOrb").onclick = $("proToggleBtn").onclick = () => post({ cmd: "toggle_bypass" });
 $("quickTgBtn").onclick = () => switchPage("tg");
+$("quickDohBtn").onclick = () => post({ cmd: "doh_toggle_quick" });
+$("proDohBtn").onclick = () => post({ cmd: "doh_toggle_quick" });
+$("proDohRestoreBtn").onclick = () => post({ cmd: "doh_restore" });
+$("dohRestoreBtn").onclick = () => post({ cmd: "doh_restore" });
 $("quickAutoBtn").onclick = () => {
   switchPage("autotest");
   const hostsStr = $("autoHosts").value.trim() || SUITES[1];
@@ -2168,6 +2397,7 @@ $("quickAutoBtn").onclick = () => {
   $("autoLeader").textContent = "";
   $("autoStatus").textContent = "";
   $("autoVerdict").className = "auto-verdict";
+  $("autoComboBox").className = "auto-verdict";
   $("autoProg").style.width = "0%";
   rebuildAutoTestTable(hostsStr.split(/[,\s]+/).filter(Boolean));
   post({ cmd: "autotest_start", hosts: hostsStr, suite: parseInt($("autoSuite").value,10), quick: true, fast_stop: true });
@@ -2212,11 +2442,20 @@ $("autoRunBtn").onclick = () => {
   $("autoLeader").textContent = "";
   $("autoStatus").textContent = "";
   $("autoVerdict").className = "auto-verdict";
+  $("autoComboBox").className = "auto-verdict";
   rebuildAutoTestTable(hostsStr.split(/[,\s]+/).filter(Boolean));
   $("autoProg").style.width = "0%";
   post({ cmd: "autotest_start", hosts: hostsStr, suite: parseInt($("autoSuite").value,10), quick: false, fast_stop: $("autoFastStop").checked });
 };
 $("autoStopBtn").onclick = () => post({ cmd: "autotest_stop" });
+$("autoApplyComboBtn").onclick = () => post({ cmd: "autotest_apply_combo" });
+$("updateTopBtn").onclick = () => post({ cmd: "update_download" });
+$("updCheckBtn").onclick = () => post({ cmd: "update_check" });
+$("updInstallBtn").onclick = () => post({ cmd: "update_download" });
+$("svcInstallBtn").onclick = () => post({ cmd: "service_install" });
+$("svcStartBtn").onclick = () => post({ cmd: "service_start" });
+$("svcStopBtn").onclick = () => post({ cmd: "service_stop" });
+$("svcRemoveBtn").onclick = () => post({ cmd: "service_uninstall" });
 $("autoApplyBtn").onclick = () => {
   if (S.autoRun || S.bestRow < 0 || !S.cands[S.bestRow]) return;
   post({ cmd: "apply_cmdline", cmdline: S.cands[S.bestRow].cmdline, start: true, preserve_all_domains: true });
@@ -2268,6 +2507,7 @@ $("saveSetBtn").onclick = () => {
 $("resetSetBtn").onclick = () => post({ cmd: "reset_settings" });
 $("diagRunBtn").onclick = () => post({ cmd: "diag_run" });
 $("ghBtn").onclick = () => post({ cmd: "open_url", url: "https://github.com/Vova84848/BypassDPI" });
+$("tgChanBtn").onclick = () => post({ cmd: "open_url", url: "https://t.me/hex_0x00x" });
 
 /* ---- Receive messages from C++ host ---- */
 if (window.chrome && window.chrome.webview) {
@@ -2280,6 +2520,18 @@ if (window.chrome && window.chrome.webview) {
         S.tg = !!d.running;
         if (d.error) showToast(d.error, true);
         renderLiveVisuals();
+        break;
+      case "doh_state":
+        S.doh = d;
+        renderDohUi();
+        break;
+      case "service_state":
+        S.svc = d;
+        renderServiceUi();
+        break;
+      case "update_state":
+        S.upd = d;
+        renderUpdateUi();
         break;
       case "stats":
         S.eng = !!d.engine_running;
@@ -2444,7 +2696,7 @@ if (window.chrome && window.chrome.webview) {
         if (S.bestRow >= 0) {
           const br = document.querySelector(`#autoTable tbody tr[data-row="${S.bestRow}"]`);
           if (br) br.classList.add("best");
-          const aw = $("autoTable").closest(".auto-wrap");
+          const aw = $("autoTable").closest(".tbl-wrap");
           if (aw) aw.scrollTop = 0;
           const blkTxt = (d.blocked_total || 0) > 0 ? `+${d.best_unblocked}/${d.blocked_total} · ` : "";
           $("autoStatus").textContent = (S.lang==="ru"?"Готово за ":"Done in ") + `${d.elapsed_sec||0}s`;
@@ -2452,6 +2704,18 @@ if (window.chrome && window.chrome.webview) {
           if (d.quick && !d.cancelled) { switchPage("dash"); showToast((S.lang==="ru"?"Включён режим: ":"Enabled: ") + d.best_name); }
         } else {
           $("autoStatus").textContent = d.cancelled ? (S.lang==="ru"?"Остановлено":"Stopped") : (S.lang==="ru"?"Рабочая стратегия не найдена":"No working strategy found");
+        }
+        const cb = $("autoComboBox");
+        if (cb) {
+          if (d.combo_available && Array.isArray(d.combo_plan) && d.combo_plan.length > 0 && !d.cancelled) {
+            const parts = d.combo_plan.slice(0, 4).map(x => `${x.host} → ${x.name}`).join(" • ");
+            $("autoComboTxt").textContent = S.lang==="ru"
+              ? `✨ Комбо-профиль 4.0 пробивает больше сайтов: +${d.combo_unblocked}/${d.blocked_total} вместо +${d.best_unblocked}/${d.blocked_total}! (${parts})`
+              : `✨ Combo Profile 4.0 unblocks more sites: +${d.combo_unblocked}/${d.blocked_total} vs +${d.best_unblocked}/${d.blocked_total}! (${parts})`;
+            cb.className = "auto-verdict show";
+          } else {
+            cb.className = "auto-verdict";
+          }
         }
         renderLiveVisuals();
         break;
@@ -2480,7 +2744,26 @@ if (window.chrome && window.chrome.webview) {
         showToast(d.msg === "saved" ? (S.lang==="ru"?"Настройки сохранены и применены":"Settings saved") :
                   d.msg === "imported" ? (S.lang==="ru"?"Профиль импортирован":"Profile imported") :
                   d.msg === "exported" ? (S.lang==="ru"?"Профиль экспортирован":"Profile exported") :
-                  d.msg === "tg_not_found" ? (S.lang==="ru"?"Telegram не найден — ссылка прокси скопирована в буфер":"Telegram not found — proxy link copied to clipboard") : d.msg,
+                  d.msg === "tg_not_found" ? (S.lang==="ru"?"Telegram не найден — ссылка прокси скопирована в буфер":"Telegram not found — proxy link copied to clipboard") :
+                  d.msg === "doh_enabled" ? (S.lang==="ru"?"Системный DoH включён — кэш DNS очищен ✓":"System DoH enabled — DNS cache flushed ✓") :
+                  d.msg === "doh_restored" ? (S.lang==="ru"?"Исходные настройки DNS восстановлены ✓":"Original DNS settings restored ✓") :
+                  d.msg === "doh_no_adapter" ? (S.lang==="ru"?"Активный Wi-Fi/Ethernet адаптер не найден":"No active Wi-Fi/Ethernet adapter found") :
+                  d.msg === "doh_err" ? (S.lang==="ru"?"Не удалось применить DNS (нужны права администратора)":"Failed to apply DNS (Administrator rights required)") :
+                  d.msg === "combo_applied" ? (S.lang==="ru"?"✨ Комбо-профиль сохранён в scripts/auto_combo.lua и включён ✓":"✨ Combo Profile saved to scripts/auto_combo.lua & enabled ✓") :
+                  d.msg === "combo_empty" ? (S.lang==="ru"?"Нет данных комбо-профиля — запустите Автоподбор":"No combo data — run Auto-Test first") :
+                  d.msg === "combo_save_err" ? (S.lang==="ru"?"Не удалось сохранить scripts/auto_combo.lua":"Failed to save scripts/auto_combo.lua") :
+                  d.msg === "svc_installed" ? (S.lang==="ru"?"Служба Windows установлена и запущена ✓":"Windows Service installed & started ✓") :
+                  d.msg === "svc_started" ? (S.lang==="ru"?"Служба Windows запущена ✓":"Windows Service started ✓") :
+                  d.msg === "svc_stopped" ? (S.lang==="ru"?"Служба Windows остановлена":"Windows Service stopped") :
+                  d.msg === "svc_removed" ? (S.lang==="ru"?"Служба Windows удалена":"Windows Service uninstalled") :
+                  d.msg === "svc_err" ? (S.lang==="ru"?"Ошибка управления службой (нужны права администратора)":"Service operation failed (Administrator rights required)") :
+                  d.msg === "upd_available" ? (S.lang==="ru"?"Доступна новая версия BypassDPI!":"New BypassDPI version available!") :
+                  d.msg === "upd_latest" ? (S.lang==="ru"?"У вас установлена последняя версия ✓":"You are running the latest version ✓") :
+                  d.msg === "upd_check_err" ? (S.lang==="ru"?"Не удалось проверить обновления на GitHub":"Failed to check GitHub updates") :
+                  d.msg === "upd_sha_fail" ? (S.lang==="ru"?"ОШИБКА: контрольная сумма SHA-256 не совпала — файл удалён!":"ERROR: SHA-256 mismatch — downloaded file deleted!") :
+                  d.msg === "upd_open_page" ? (S.lang==="ru"?"Открыта страница релиза GitHub (SHA-256 не найден)":"Opened GitHub release page (no SHA-256 found)") :
+                  d.msg === "upd_verified_folder" ? (S.lang==="ru"?"Обновление скачано и проверено по SHA-256 ✓":"Update downloaded & SHA-256 verified ✓") :
+                  d.msg === "upd_err" ? (S.lang==="ru"?"Ошибка загрузки обновления":"Update download error") : d.msg,
                   d.level === "error");
         break;
     }

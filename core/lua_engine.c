@@ -735,6 +735,13 @@ lua_action_t lua_engine_on_tls(const char *sni, const char *dst_ip,
                         }
                         lua_pop(L, 1);
 
+                        rawget_field(L, opts_idx, "wssize_scale");
+                        if (lua_isinteger(L, -1)) {
+                            lua_Integer v = lua_tointeger(L, -1);
+                            if (v >= 0 && v <= 14) out_strat->wssize_scale = (uint8_t)v;
+                        }
+                        lua_pop(L, 1);
+
                         rawget_field(L, opts_idx, "fooling");
                         if (lua_type(L, -1) == LUA_TSTRING) {
                             out_strat->fooling = parse_lua_fooling(lua_tostring(L, -1));

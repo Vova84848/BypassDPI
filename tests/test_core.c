@@ -1765,6 +1765,35 @@ static void test_p3_audit_regressions(void) {
         TEST_ASSERT(packet_fits_ip_mtu(ip6_hdr, 65575u) == 1);
         TEST_ASSERT(packet_fits_ip_mtu(ip6_hdr, 65576u) == 0);
     }
+
+    /* 3. v3.2: engine_sha256_file (NIST "abc" vector) & Lua wssize_scale option */
+    {
+        wchar_t tmpDir[MAX_PATH] = {0};
+        DWORD n = GetTempPathW(MAX_PATH, tmpDir);
+        TEST_ASSERT(n > 0 && n < MAX_PATH);
+        wchar_t fpath[MAX_PATH] = {0};
+        _snwprintf_s(fpath, MAX_PATH, _TRUNCATE, L"%sBypassDPI_sha256_%lu.bin", tmpDir, (unsigned long)GetCurrentProcessId());
+        FILE *fp = NULL;
+        TEST_ASSERT(_wfopen_s(&fp, fpath, L"wb") == 0 && fp != NULL);
+        fwrite("abc", 1, 3, fp);
+        fclose(fp);
+
+        char hex[65] = {0};
+        TEST_ASSERT(engine_sha256_file(fpath, hex, sizeof(hex)) == 1);
+        TEST_ASSERT(strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == 0);
+        DeleteFileW(fpath);
+
+        char err[128] = {0};
+        const char *ws_lua =
+            "function on_tls_client_hello(ctx)\n"
+            "  return dpi.run('fake_multidisorder', { ttl=6, wssize=1, wssize_scale=6, fooling='badseq' })\n"
+            "end\n";
+        TEST_ASSERT(engine_lua_load_string(ws_lua, "ws_test.lua", err, sizeof(err)) == 1);
+        strategy_t base = strategy_preset_split(), out;
+        TEST_ASSERT(lua_engine_on_tls("youtube.com", "1.1.1.1", 12345, 443, 300, 0, &base, &out) == LUA_ACT_STRATEGY);
+        TEST_ASSERT(out.method == DESYNC_FAKE_MULTIDISORDER && out.wssize == 1 && out.wssize_scale == 6);
+        engine_lua_unload();
+    }
 }
 
 int main(void) {

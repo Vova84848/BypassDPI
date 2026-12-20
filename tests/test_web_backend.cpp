@@ -1,5 +1,7 @@
 #include "cmdline_parser.h"
 #include "app_backend.h"
+#include "service_win32.h"
+#include "lua_engine.h"
 #include "logger.h"
 #include "../third_party/json/json.hpp"
 #include <atomic>
@@ -282,6 +284,79 @@ static void test_web_backend_p3_config_and_sanitization() {
         WB_ASSERT(AppBackend::extractExePathFromShellCommand(L"").empty());
         WB_ASSERT(!AppBackend::openTelegramUri(nullptr, L"https://evil.com/"));
         WB_ASSERT(!AppBackend::openTelegramUri(nullptr, L"tg://socks?server=127.0.0.1\" --evil"));
+
+        /* System DoH provider allowlist, IPv4 validator, and physical adapter filter */
+        for (const char *pid : { "cloudflare", "google", "adguard", "dnssb", "comss", "xbox", "malw" }) {
+            WB_ASSERT(AppBackend::findDohProvider(pid) != nullptr);
+        }
+        WB_ASSERT(AppBackend::findDohProvider("") == nullptr);
+        WB_ASSERT(AppBackend::findDohProvider("cloudflare && calc") == nullptr);
+        WB_ASSERT(AppBackend::findDohProvider("evil") == nullptr);
+
+        WB_ASSERT(AppBackend::isValidIpv4Literal("1.1.1.1"));
+        WB_ASSERT(AppBackend::isValidIpv4Literal("8.8.8.8"));
+        WB_ASSERT(AppBackend::isValidIpv4Literal("94.140.14.14"));
+        WB_ASSERT(AppBackend::isValidIpv4Literal("91.107.124.176"));
+        WB_ASSERT(!AppBackend::isValidIpv4Literal("0.0.0.0"));
+        WB_ASSERT(!AppBackend::isValidIpv4Literal("127.0.0.1"));
+        WB_ASSERT(!AppBackend::isValidIpv4Literal("169.254.1.1"));
+        WB_ASSERT(!AppBackend::isValidIpv4Literal("224.0.0.1"));
+        WB_ASSERT(!AppBackend::isValidIpv4Literal("1.1.1.1 & calc"));
+        WB_ASSERT(!AppBackend::isValidIpv4Literal("999.1.1.1"));
+        WB_ASSERT(!AppBackend::isValidIpv4Literal(""));
+
+        WB_ASSERT(AppBackend::isPhysicalInternetAdapter(71 /* IF_TYPE_IEEE80211 */, L"Intel(R) Wi-Fi 6 AX201 160MHz", L"Беспроводная сеть"));
+        WB_ASSERT(AppBackend::isPhysicalInternetAdapter(6 /* IF_TYPE_ETHERNET_CSMACD */, L"Realtek PCIe GbE Family Controller", L"Ethernet"));
+        WB_ASSERT(!AppBackend::isPhysicalInternetAdapter(6, L"Xray Tunnel", L"wwan99"));
+        WB_ASSERT(!AppBackend::isPhysicalInternetAdapter(6, L"Wintun Userspace Tunnel", L"WireGuard"));
+        WB_ASSERT(!AppBackend::isPhysicalInternetAdapter(6, L"Hyper-V Virtual Ethernet Adapter", L"vEthernet (WSL)"));
+        WB_ASSERT(!AppBackend::isPhysicalInternetAdapter(24 /* LOOPBACK */, L"Software Loopback", L"Loopback"));
+
+        /* Auto-Update SemVer, SHA-256 extractor, and strict download URL allowlist */
+        WB_ASSERT(AppBackend::compareSemVer("v3.2", "3.1.0") > 0);
+        WB_ASSERT(AppBackend::compareSemVer("3.2.0", "v3.2") == 0);
+        WB_ASSERT(AppBackend::compareSemVer("v3.1", "3.2.0") < 0);
+        WB_ASSERT(AppBackend::compareSemVer("v3.10.0", "v3.2.0") > 0);
+
+        const std::string sampleHex = "d15efcdd54134a2d711980afb113db719985b36257754690b703f72fa9f56a6a";
+        WB_ASSERT(AppBackend::extractExpectedSha256("sha256:" + sampleHex, "", "BypassDPI-v3.2-win64.zip") == sampleHex);
+        WB_ASSERT(AppBackend::extractExpectedSha256("", "SHA-256:\n- BypassDPI-v3.2-win64.zip: `" + sampleHex + "`", "BypassDPI-v3.2-win64.zip") == sampleHex);
+        WB_ASSERT(AppBackend::extractExpectedSha256("", "no hash here", "BypassDPI-v3.2-win64.zip").empty());
+
+        WB_ASSERT(AppBackend::isAllowedReleaseDownloadUrl("https://github.com/Vova84848/BypassDPI/releases/download/v3.2/BypassDPI-v3.2-win64.zip"));
+        WB_ASSERT(!AppBackend::isAllowedReleaseDownloadUrl("https://evil.com/BypassDPI-v3.2-win64.zip"));
+        WB_ASSERT(!AppBackend::isAllowedReleaseDownloadUrl("https://github.com/Vova84848/BypassDPI/releases/download/v3.2/a b.zip"));
+
+        /* Smart Auto-Test 4.0 Combo Lua generator -> compile & execute inside real Lua 5.4.7 sandbox */
+        {
+            strategy_t baseStrat = CmdlineParser::presetStrategy(0);
+            ComboRule r1{};
+            r1.host = "www.youtube.com";
+            r1.domains = AppBackend::expandServiceDomains(r1.host);
+            r1.cand_row = 0;
+            r1.cand_name = "HostFakeSplit";
+            r1.cand_cmdline = "--dpi-desync=hostfakesplit --dpi-desync-hostfakesplit-mod=host=ya.ru --dpi-desync-fooling=badsum --dpi-desync-ttl=5";
+            r1.latency_ms = 180;
+
+            ComboRule r2{};
+            r2.host = "discord.com";
+            r2.domains = AppBackend::expandServiceDomains(r2.host);
+            r2.cand_row = 1;
+            r2.cand_name = "Fake+Multidisorder";
+            r2.cand_cmdline = "--dpi-desync=fake,multidisorder --dpi-desync-split-pos=1 --dpi-desync-repeats=3 --wssize=1:6 --dpi-desync-fooling=badseq";
+            r2.latency_ms = 150;
+
+            std::string luaCode = AppBackend::generateComboLuaScript("Base", baseStrat, { r1, r2 });
+            char errBuf[256] = {0};
+            WB_ASSERT(engine_lua_load_string(luaCode.c_str(), "auto_combo.lua", errBuf, sizeof(errBuf)) == 1);
+            strategy_t out1{}, out2{}, out3{};
+            WB_ASSERT(lua_engine_on_tls("r1---sn.googlevideo.com", "1.1.1.1", 50000, 443, 400, 0, &baseStrat, &out1) == LUA_ACT_STRATEGY);
+            WB_ASSERT(out1.method == DESYNC_HOSTFAKESPLIT && std::strcmp(out1.fake_host, "ya.ru") == 0);
+            WB_ASSERT(lua_engine_on_tls("gateway.discord.gg", "1.1.1.1", 50001, 443, 400, 0, &baseStrat, &out2) == LUA_ACT_STRATEGY);
+            WB_ASSERT(out2.method == DESYNC_FAKE_MULTIDISORDER && out2.wssize == 1 && out2.wssize_scale == 6);
+            WB_ASSERT(lua_engine_on_tls("example.org", "1.1.1.1", 50002, 443, 400, 0, &baseStrat, &out3) == LUA_ACT_FALLTHROUGH);
+            engine_lua_unload();
+        }
     }
 
     /* 2. BDPI-051: per-field type-safe loadConfig preserves valid fields when one field has wrong JSON type */
@@ -297,7 +372,10 @@ static void test_web_backend_p3_config_and_sanitization() {
             "pro_mode": 9999,
             "hostlist": "custom.example.org",
             "tg_lan_pass": "keep_this_secret",
-            "autotest_hosts": "www.youtube.com, googlevideo.com, ytimg.com, rbxcdn.com, discord.com"
+            "autotest_hosts": "www.youtube.com, googlevideo.com, ytimg.com, rbxcdn.com, discord.com",
+            "doh_active_id": "invalid_provider",
+            "doh_last_id": "comss",
+            "doh_backup": [{"if_index": 17, "guid": "{TEST}", "name": "Wi-Fi", "was_static": false, "prev_servers": ""}]
         })JSON";
         HANDLE h = CreateFileW(cfgPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         WB_ASSERT(h != INVALID_HANDLE_VALUE);
@@ -305,17 +383,38 @@ static void test_web_backend_p3_config_and_sanitization() {
         WriteFile(h, mixedJson.data(), static_cast<DWORD>(mixedJson.size()), &written, nullptr);
         CloseHandle(h);
 
-        json initMsg;
+        json initMsg, dohMsg;
         {
             AppBackend backend([&](std::string msg) {
                 json p = json::parse(msg);
                 if (p.value("type", "") == "init") initMsg = p;
+                if (p.value("type", "") == "doh_state") dohMsg = p;
             });
             backend.handleMessage(R"({"cmd":"ready"})");
             /* BDPI-057: pollTick must safely reap finished background tasks without blocking */
             backend.pollTick();
         }
         WB_ASSERT(initMsg.contains("cfg"));
+        WB_ASSERT(initMsg.contains("doh"));
+        WB_ASSERT(initMsg["doh"]["active_id"].get<std::string>().empty()); /* invalid_provider rejected */
+        WB_ASSERT(initMsg["doh"]["last_id"].get<std::string>() == "comss");
+        WB_ASSERT(initMsg["doh"]["has_backup"].get<bool>() == true);
+        WB_ASSERT(dohMsg.value("type", "") == "doh_state");
+        WB_ASSERT(dohMsg["last_id"].get<std::string>() == "comss");
+
+        /* Windows Service config sync into isolated BYPASSDPI_SERVICE_DIR */
+        {
+            wchar_t tmpDir[MAX_PATH] = {0};
+            GetTempPathW(MAX_PATH, tmpDir);
+            std::wstring svcIso = std::wstring(tmpDir) + L"BypassDPI_SvcTest_" + std::to_wstring(GetCurrentProcessId());
+            SetEnvironmentVariableW(L"BYPASSDPI_SERVICE_DIR", svcIso.c_str());
+            WB_ASSERT(BypassService::syncConfigFromUserDir(AppBackend::appDataDirW()));
+            WB_ASSERT(GetFileAttributesW((svcIso + L"\\config.json").c_str()) != INVALID_FILE_ATTRIBUTES);
+            DeleteFileW((svcIso + L"\\config.json").c_str());
+            RemoveDirectoryW((svcIso + L"\\lists").c_str());
+            RemoveDirectoryW(svcIso.c_str());
+            SetEnvironmentVariableW(L"BYPASSDPI_SERVICE_DIR", nullptr);
+        }
         WB_ASSERT(initMsg["lang"].get<std::string>() == "en");
         WB_ASSERT(initMsg["theme"].get<std::string>() == "ocean");
         WB_ASSERT(initMsg["pro_mode"].get<bool>() == false); /* fallback default for wrong type */

@@ -1,123 +1,115 @@
-# BypassDPI 3.1
+<div align="center">
 
-Сверхлёгкое автономное Windows-приложение для обхода DPI (Deep Packet Inspection) и блокировок без VPN:
-- **Ядро на чистом C11 + WinDivert** с техниками **zapret2** (`HostFakeSplit`, `FakedDisorder + SeqOvl`, `WSSize`, `BadTS`, `Circular Auto-Bypass`);
-- **Встроенная безопасная песочница Lua 5.4.7** для кастомных хуков;
-- **Rust-ускоритель и встроенный Telegram WS Proxy** (`bypassdpi_fast.dll`);
-- **Нативный Win32 + Microsoft Edge WebView2 интерфейс** — **ноль Qt DLL**, вся папка весит ~2.5 МБ (архив ~1.2 МБ), а в системном трее программа потребляет всего **~5 МБ RAM**!
+# BypassDPI 3.2
+
+**Сверхлёгкое Windows-приложение для обхода DPI и DNS-блокировок без VPN**
+
+[![CI (Windows x64)](https://github.com/Vova84848/BypassDPI/actions/workflows/ci.yml/badge.svg)](https://github.com/Vova84848/BypassDPI/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Vova84848/BypassDPI?color=10b981&label=Release)](https://github.com/Vova84848/BypassDPI/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Vova84848/BypassDPI/total?color=06b6d4&label=Downloads)](https://github.com/Vova84848/BypassDPI/releases)
+[![Windows x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6?logo=windows)](https://github.com/Vova84848/BypassDPI/releases/latest)
+[![Telegram](https://img.shields.io/badge/Telegram-@hex__0x00x-26A5E4?logo=telegram)](https://t.me/hex_0x00x)
+[![License](https://img.shields.io/github/license/Vova84848/BypassDPI?color=64748b)](LICENSE)
+
+[**Скачать последний релиз (.zip)**](https://github.com/Vova84848/BypassDPI/releases/latest) · [**Сообщить о баге**](https://github.com/Vova84848/BypassDPI/issues/new/choose) · [**Telegram-канал автора**](https://t.me/hex_0x00x)
 
 [Русский](#русский) | [English](#english)
+
+</div>
+
+---
+
+## Почему BypassDPI?
+
+| Возможность | Как реализовано в BypassDPI 3.2 |
+|---|---|
+| **Вес и память** | Архив **~1.5 МБ** (ноль Qt DLL), нативный **Win32 + WebView2**, в системном трее **~5 МБ RAM** |
+| **Сетевое ядро** | Чистый **C11 + WinDivert** + **Rust-ускоритель** (`bypassdpi_fast.dll`), техники **zapret2** (`HostFakeSplit`, `FakedDisorder + SeqOvl`, `WSSize`, `BadTS`, `Circular Auto-Bypass`), полная поддержка **IPv4 + IPv6** |
+| **Системный DoH в 1 клик** | Включение шифрованного DNS (Cloudflare `1.1.1.1`, Google `8.8.8.8`, AdGuard, Comss, Xbox-DNS, Malw) для всей Windows + кнопка **«Вернуть как было»** с бэкапом исходного DNS |
+| **Умный Автоподбор 4.0** | 22 стратегии, Baseline-сравнение, детектор 16 КБ троттлинга и **Комбо-профиль** (разные стратегии для YouTube / Discord / Roblox → автогенерация `scripts/auto_combo.lua`) |
+| **Служба Windows (без UAC)** | Нативная служба `BypassDPI.exe --service` — тихий старт ядра до входа в систему без всплывающих окон UAC |
+| **Telegram без VPN** | Встроенный Rust **SOCKS5 → WebSocket + UDP** прокси (стикеры, звонки, QR-код на телефон, автопоиск `Telegram` / `AyuGram` / `64Gram`) |
+| **Безопасность и доверие** | Открытый код, **автосборка релизов в GitHub Actions**, проверка **SHA-256** при автообновлении, **Control Flow Guard (`/guard:cf`)**, песочница **Lua 5.4.7** без `os`/`io`/`debug` |
+| **Дизайн** | **6 авторских тем** (Тёмный Изумруд, Светлый Фарфор, Космос, Аниме Сакура 🌸, Киберпанк ⚡, Океан) + подсказки `?` для каждой настройки |
 
 ---
 
 <a name="русский"></a>
-## Быстрый старт (всё в сборе — скачал и запустил)
+## Быстрый старт за 15 секунд (скачал и запустил)
 
-> **Ничего сложного устанавливать не нужно!**
-> В архиве со страницы [Releases](https://github.com/Vova84848/BypassDPI/releases) уже собрано всё необходимое: `BypassDPI.exe`, драйвер `WinDivert`, Rust-модуль `bypassdpi_fast.dll`, библиотеки Microsoft Visual C++ (`vcruntime140`/`msvcp140`), готовые Lua 5.4 скрипты (`scripts/`) и профиль.
+> **Ничего устанавливать не нужно!**
+> Релизные архивы собираются автоматически на серверах **GitHub Actions** прямо из открытого исходного кода и уже содержат всё необходимое: `BypassDPI.exe`, `WinDivert`, `bypassdpi_fast.dll`, библиотеки Visual C++, профили и Lua-скрипты.
 
-1. Скачай **`BypassDPI-v3.1-win64.zip`** со страницы [Releases](https://github.com/Vova84848/BypassDPI/releases).
-2. Распакуй архив целиком в любую папку (например, `C:\BypassDPI` — все `.dll`, `.sys` и папки `scripts/` рядом с `BypassDPI.exe` должны оставаться вместе).
-3. Запусти **`BypassDPI.exe`** и подтверди запрос прав администратора (UAC нужен для драйвера WinDivert).
-4. Нажми большую круглую кнопку включения по центру или **«Подобрать лучший режим»** — умный Автоподбор 3.0 сам найдёт идеальную стратегию для твоего провайдера.
-5. Для **Telegram без VPN** открой вкладку **Telegram**, включи прокси и нажми **«Подключить в Telegram (1 клик)»**.
+1. Скачай **`BypassDPI-v3.2-win64.zip`** со страницы [**Releases**](https://github.com/Vova84848/BypassDPI/releases/latest).
+2. Распакуй архив целиком в любую папку (например, `C:\BypassDPI` — все `.dll`, `.sys`, `profiles/` и `scripts/` должны лежать рядом с `BypassDPI.exe`).
+3. Запусти **`BypassDPI.exe`** от имени администратора (UAC нужен для драйвера WinDivert).
+4. Нажми **«Подобрать лучший режим»** (Автоподбор 4.0) — и если сайты ругаются на `DNS`, нажми **«🛡 Включить системный DoH»** прямо на Главной!
+5. Для **Telegram без VPN** открой вкладку **Telegram**, включи прокси и нажми **«Подключить в Telegram (1 клик)»** (работает с Telegram Desktop, AyuGram, 64Gram, Kotatogram и др.).
+6. Чтобы не видеть окно UAC после перезагрузки ПК — открой **«Диагностика» → «Установить и запустить службу»**.
 
 ### Системные требования
-- **Windows 10 / 11 (64-bit / x64)**
-- **Права администратора** (запрашиваются автоматически при запуске)
-- **Microsoft Edge WebView2 Runtime** — уже предустановлен в Windows 11 и обновлённой Windows 10. Если на старой сборке Windows 10 появится сообщение о его отсутствии, скачай официальный [WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
-- *Примечание про антивирус:* некоторые антивирусы и Windows Defender могут реагировать на драйвер `WinDivert64.sys` (используется во всех DPI-утилитах вроде zapret / GoodbyeDPI). При необходимости добавь папку с программой в исключения.
+- **Windows 10 / 11 (x64)** + права администратора
+- **Microsoft Edge WebView2 Runtime** (предустановлен в Windows 11 и современной Windows 10; если отсутствует на старой Windows 10 — [скачать с сайта Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/))
+- *Про антивирус:* некоторые антивирусы могут реагировать на драйвер перехвата пакетов `WinDivert64.sys` (используется во всех DPI-утилитах вроде zapret / GoodbyeDPI). При необходимости добавь папку с программой в исключения.
 
 ---
 
-## Что нового в v3.1
+## Что нового в v3.2
 
-Крупное обновление безопасности, стабильности и сетевого ядра по итогам полного технического аудита (64 исправления):
+- **🛡 Системный DNS-over-HTTPS (DoH) в 1 клик:**
+  - Кнопка прямо на Главной (в Простом и Pro режимах) и во вкладке «Диагностика» — настраивает шифрованный DoH (`Cloudflare 1.1.1.1`, `Google 8.8.8.8`, `AdGuard`, `DNS.SB`, `Comss`, `Xbox-DNS`, `Malw`) через нативный `netsh` по числовому индексу адаптера (пропускает VPN/TUN-адаптеры).
+  - Сохраняет бэкап исходного DHCP/статического DNS — кнопка **«Вернуть как было»** полностью откатывает настройки назад.
+- **✨ Умный Автоподбор 4.0 (Комбо-профиль):**
+  - Если для YouTube лучше работает одна стратегия, а для Discord или Roblox — другая, Автоподбор автоматически собирает **Комбо-профиль** и по кнопке **«Применить комбо-профиль (Lua)»** генерирует и подключает готовый скрипт `scripts/auto_combo.lua`.
+- **⚙ Режим службы Windows (`BypassDPI.exe --service`):**
+  - Нативная служба Windows (`LocalSystem`), управляемая в 1 клик из вкладки «Диагностика» — тихий запуск обхода и Telegram-прокси до входа в систему без окон UAC (~4 МБ RAM, без WebView2).
+- **⬆ Автообновление из GitHub Releases + проверка SHA-256:**
+  - Тихая проверка новых релизов на GitHub, кнопка обновления в шапке и во вкладке «О программе», потоковая загрузка с нативной проверкой **SHA-256** (`BCrypt`) перед распаковкой и перезапуском.
+- **🤖 GitHub Actions CI/CD:**
+  - Автоматическая воспроизводимая сборка релизов, прогон всех тестов (`CTest` + Rust `--locked`) и генерация `SHA256SUMS.txt` прямо на серверах GitHub.
 
-- **Исправлены ключевые стратегии обхода (`SYNDATA` / `HOSTFAKESPLIT` / `WSSize`):**
-  - `SYNDATA` и `HOSTFAKESPLIT` на Windows 10/11 больше не портят TCP-рукопожатие ложным `BADSEQ` при холодном кеше хопов и отсутствии TCP Timestamps; генерация фейкового SNI теперь строго соответствует RFC 1035 (поддержка `fake_host` до 63 байт);
-  - Добавлена полная поддержка **IPv6** в AutoTTL, `AutoCircular`, проверке DNS-заглушек и расчёте MTU (`MAX_PACKET = 65575`);
-  - Реализовано реальное применение `--wssize=W:S` на TCP SYN-пакетах, добавлен фильтр `!loopback`, а парсер TLS SNI поддерживает multi-entry `ServerNameList` (RFC 6066) и строгие границы TLS-записи в C11 и Rust;
-- **Усиление безопасности (UAC / Lua / Telegram Proxy / UI):**
-  - **Песочница Lua 5.4.7:** таймаут инструкций больше невозможно перехватить через `pcall`/`xpcall`, закрыты ReDoS-паттерны, из сборки полностью исключены `os`/`io`/`package`/`debug`, заблокированы path traversal, симлинки и DOS-имена (`CON.lua`, `NUL.lua` и т.д.);
-  - **Telegram SOCKS5/WS Proxy (Rust):** защита от SSRF (блокировка loopback, LAN, IPv4-mapped IPv6 и поддельных WS URL), лимиты буферов против OOM DoS, constant-time проверка пароля и per-IP rate-limiting;
-  - **Win32 + WebView2:** ссылки и папки открываются без прав администратора (unelevated) и по белому списку, `schtasks`/`netsh` вызываются строго из `System32`, включены строгий `Content-Security-Policy` и **Control Flow Guard (`/guard:cf`)** во всех бинарниках (C/C++/Rust);
-- **Производительность и надёжность:**
-  - C11-поиск по списку доменов ускорен в **~93×** (хеш-индекс O(labels)), IP-диапазоны — бинарный поиск по объединённым интервалам;
-  - Отказоустойчивое пополевое чтение `config.json`, мгновенная отмена загрузок при закрытии, кешированный подсчёт больших списков (0 фризов UI), сохранение результатов фоновых задач при сворачивании в трей;
-  - Весь код проходит **0 предупреждений `/W4`**, **0 ошибок AddressSanitizer** и **0 предупреждений MSVC PREfast (`/analyze`)**, плюс автосборка портативного ZIP через `CMake install` / `CPack`.
-
----
-
-## Что нового в v3.0
-
-- **Ультралёгкая архитектура без Qt 6 (в 12× легче v2.2!):**
-  - Интерфейс переписан на чистый **Win32 + WebView2** с вшитым фронтендом (`BypassDPI.exe` весит всего **~860 КБ**);
-  - **Режим экономии памяти в трее (~5 МБ RAM):** через 3 секунды после сворачивания в трей WebView2 полностью выгружается, а обход и Telegram-прокси продолжают работать в фоне. При автозапуске `--minimized` браузерный движок вообще не стартует до открытия окна.
-- **6 авторских профилей стиля (стеклянный дизайн + живые сцены):**
-  - **Тёмный · Изумруд**, **Светлый · Фарфор** (с автопереключением DWM-рамки Windows), **Фиолетовый · Космос**, **Аниме · Сакура 🌸** (ветки цветущей сакуры на панелях, Фудзи, тории и падающие лепестки), **Киберпанк · Неон ⚡** и **Океан · Волны**;
-  - Встроенные интерактивные подсказки **`?`** простым языком для каждого параметра, DoH-сервера и базы блокировок.
-- **Техники нового поколения (`zapret2`):**
-  - `HostFakeSplit` (прикрытие `ya.ru` / `vk.com` / `ozon.ru`), `FakedSplit`, `FakedDisorder + SeqOvl` (против 16 КБ троттлинга), `WSSize`, `UDPLen`, `WG Obfs` (маскировка WireGuard / игровых UDP), `BadTS (PAWS)`;
-  - Динамические TLS-фейки (`rnd` + `dupsid` + `rndsni`) на каждое соединение;
-  - **Circular Auto-Bypass** — самообучающийся автоперебор 6 стратегий по каждому домену при `TCP RST` или ретрансмите.
-- **Встроенная песочница Lua 5.4.7:**
-  - 4 готовых скрипта в папке `scripts/` + редактор с применением на лету;
-  - Строгая песочница: жёсткий лимит 4 МБ RAM, лимит инструкций от зависаний, полностью удалены `os`, `io`, `package`, `debug` и загрузка байткода.
-- **Умный Автоподбор 3.0:**
-  - 22 современные стратегии (`zapret2` проверяются первыми);
-  - Закреплённая строка **Baseline (Без обхода)** + красные маркеры заблокированных сайтов + чтение до **48 КБ** реального трафика (включая YouTube 100KB CDN);
-  - Точные коды ошибок в ячейках (`DNS`, `16KB`, `RST`, `TIME`, `RDIR`, `TLS`), 2-этапное ускорение в **2–3×**, честный рейтинг по реально разблокированным сайтам, **быстрый стоп при 100%** и автосортировка победителей вверх.
-- **Telegram без VPN + базы блокировок в 1 клик:**
-  - Rust SOCKS5 → WebSocket прокси + SOCKS5 UDP (стикеры, эмодзи, голосовые звонки), тест DC1–DC5, свой Cloudflare Worker и Wi-Fi раздача на iPhone/Android с QR-кодом;
-  - 268 встроенных доменов + загрузка в 1 клик **AntiFilter Community**, **Full RKN Registry**, **AntiFilter IP Subnets** и **Wildtuna Gist IP** + 6 DoH-серверов (включая Comss / Xbox-DNS / Malw для AI без VPN).
+### Нашёл баг или не работает у твоего провайдера?
+- Открывай [**GitHub Issue (Баг-репорт)**](https://github.com/Vova84848/BypassDPI/issues/new?template=bug_report.yml) — приложи скриншот вкладок **«Диагностика»** и **«Автоподбор»** (или текст из **«Логи»**), и разберёмся.
+- Новости релизов и обратная связь в Telegram: [**@hex_0x00x**](https://t.me/hex_0x00x).
 
 ---
 
-## Сборка из исходников (только для разработчиков)
+## Сборка из исходников (для разработчиков)
 
-Qt 6 больше **не требуется**! Нужны только: Visual Studio 2022 Build Tools (MSVC x64), CMake, Ninja и Rust/Cargo (для `bypassdpi_fast.dll`). WebView2 SDK, Lua 5.4.7 и `nlohmann/json` уже находятся в `third_party/`.
+Qt 6 **не требуется**! Нужны: Visual Studio 2022 Build Tools (MSVC x64), CMake, Ninja и Rust/Cargo. WebView2 SDK, Lua 5.4.7 и `nlohmann/json` уже находятся в `third_party/`.
 
 ```powershell
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ctest --test-dir build --output-on-failure
+cpack --config build/CPackConfig.cmake -B dist
 ```
 
 ---
 
 <a name="english"></a>
-## Quick Start (All-in-One Portable — Download & Run)
+## Quick Start (15 Seconds, Portable)
 
-> **Self-contained portable bundle (~1.2 MB zip, zero Qt DLLs)!**
-> Everything is included in the [Releases](https://github.com/Vova84848/BypassDPI/releases) archive: `BypassDPI.exe`, `WinDivert`, Rust `bypassdpi_fast.dll`, Visual C++ runtime DLLs (`vcruntime140`/`msvcp140`), Lua 5.4.7 scripts, and default profiles.
+> **Self-contained portable bundle (~1.5 MB zip, zero Qt DLLs), automatically built & tested on GitHub Actions!**
 
-1. Download **`BypassDPI-v3.1-win64.zip`** from [Releases](https://github.com/Vova84848/BypassDPI/releases).
-2. Extract all files into any folder (keep `.dll`, `.sys`, and `scripts/` next to `BypassDPI.exe`).
-3. Run **`BypassDPI.exe`** and accept the Administrator UAC prompt.
-4. Click the Power Orb — or run **Smart Auto-Test 3.0** to find the best strategy for your ISP.
-5. Open the **Telegram** tab for 1-click Telegram WS Proxy + Wi-Fi QR sharing.
+1. Download **`BypassDPI-v3.2-win64.zip`** from [**Releases**](https://github.com/Vova84848/BypassDPI/releases/latest).
+2. Extract all files into any folder (keep `.dll`, `.sys`, `profiles/`, and `scripts/` next to `BypassDPI.exe`).
+3. Run **`BypassDPI.exe`** as Administrator.
+4. Click **Find best strategy** (Smart Auto-Test 4.0) — and click **Enable System DoH** if your ISP blocks/spoofs DNS.
+5. Open the **Telegram** tab for 1-click Telegram WS Proxy (auto-detects Telegram Desktop, AyuGram, 64Gram, Kotatogram) + Wi-Fi QR sharing.
+6. Optional: open **Diagnostics → Install & Start Service** to run silently at boot without UAC prompts.
 
-### Requirements
-- **Windows 10 / 11 (x64)** + **Administrator privileges** (UAC)
-- **Microsoft Edge WebView2 Runtime** (pre-installed on Windows 11 and modern Windows 10; if missing on older Windows 10, install the official [WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)).
+## What's New in v3.2
 
-## What's New in v3.1
+- **1-Click System DoH + Restore:** configures Windows encrypted DNS-over-HTTPS (Cloudflare `1.1.1.1`, Google `8.8.8.8`, AdGuard, DNS.SB, Comss, Xbox-DNS, Malw) on physical Ethernet/Wi-Fi adapters with full backup & 1-click restore.
+- **Smart Auto-Test 4.0 (Combo Profile):** finds per-service winning strategies and auto-generates `scripts/auto_combo.lua` when combining strategies unblocks more sites than any single strategy.
+- **Native Windows Service (`--service`):** silent Session 0 background service without UAC prompts (~4 MB RAM, zero WebView2) managed directly from the Diagnostics tab.
+- **GitHub Auto-Update with SHA-256 Verification:** silent version check, 1-click download & strict `BCrypt` SHA-256 verification before applying updates.
+- **GitHub Actions CI/CD:** reproducible `windows-latest` builds, full `CTest` + Rust verification, and automated `SHA256SUMS.txt` publishing.
 
-Major security, reliability, and network-core hardening release (64 audit fixes across P0–P3):
-
-- **Network Core & DPI Evasion Fixes:** fixed `SYNDATA` and `HOSTFAKESPLIT` fooling on Windows 10/11 (RFC 1035 fake SNI up to 63 bytes, safe `BADSUM`/TCP TS handling), full **IPv6** support for AutoTTL / AutoCircular / MTU (`65575`), working `--wssize=W:S` SYN Window Scale patching, `!loopback` filter, and RFC 6066 multi-entry SNI + TLS record boundary enforcement in both C11 and Rust.
-- **Security Hardening:** un-catchable Lua 5.4.7 timeout hook (immune to `pcall`/`xpcall`), ReDoS guards, stripped `os`/`io`/`package`/`debug` at compile time, strict script path & DOS-name sanitization, Rust Telegram proxy SSRF + OOM + constant-time/rate-limited auth protections, unelevated URL/folder launch with allowlist, full `System32` tool paths, WebView2 CSP, and **Control Flow Guard (`/guard:cf`)** across all C/C++/Rust binaries.
-- **Performance & Reliability:** ~93× faster C11 hostlist hash index, merged-interval IP range lookup, per-field type-safe `config.json` loading, cancellable HTTP downloads, cached extra-list counts, background thread reaping, CMake `install()` / CPack ZIP packaging, verified with 0 `/W4` warnings, 0 MSVC ASan errors, and 0 PREfast warnings.
-
-## What's New in v3.0
-
-- **Zero-Qt Native Win32 + WebView2 UI (~12× smaller than v2.2):** `BypassDPI.exe` is ~860 KB and automatically unloads WebView2 3 seconds after minimizing to tray (**~5 MB RAM in tray**).
-- **6 Bespoke Glassmorphism Themes:** Obsidian Emerald, Porcelain Light, Amethyst Nebula, Sakura Anime (with cherry blossom branches & depth-blurred petals), Cyberpunk Neon, and Nordic Ocean + interactive **`?`** tooltips for every setting & DoH server.
-- **`zapret2` Evasion Engine:** `HostFakeSplit`, `FakedSplit`, `FakedDisorder + SeqOvl`, `WSSize`, `UDPLen`, `WG Obfs`, `BadTS (PAWS)`, dynamic TLS fakes (`rnd`/`dupsid`/`rndsni`), and per-domain **Circular Auto-Bypass**.
-- **Sandboxed Lua 5.4.7 Engine:** 4 ready scripts in `scripts/`, 4 MB hard RAM cap, instruction-limit guard, and stripped `os`/`io`/`package`/`debug`.
-- **Smart Auto-Test 3.0:** 22 strategies (`zapret2` first), pinned Baseline row, 48 KB real payload probing (16 KB throttle detection), exact failure codes (`DNS`, `16KB`, `RST`, `TIME`, `RDIR`, `TLS`), 2-stage 2–3× speedup, blocked-first ranking, fast-stop at 100%, and auto-sorting.
-- **Telegram WS Proxy + 1-Click Blocklists:** Rust async SOCKS5/WS + UDP calls, DC1–DC5 probe, Wi-Fi QR code, 268 built-in domains + AntiFilter / RKN / Wildtuna Gist loaders.
+### Found a Bug?
+- File a report via [**GitHub Issues**](https://github.com/Vova84848/BypassDPI/issues/new/choose) (attach Diagnostics / Auto-Test screenshot or Logs).
+- Author's Telegram channel: [**@hex_0x00x**](https://t.me/hex_0x00x).
 
 ## Building from Source
 
@@ -125,4 +117,5 @@ Major security, reliability, and network-core hardening release (64 audit fixes 
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ctest --test-dir build --output-on-failure
+cpack --config build/CPackConfig.cmake -B dist
 ```

@@ -1,4 +1,4 @@
-//! Native Rust Telegram WebSocket Proxy (`tg-ws-proxy` compatible) for BypassDPI 3.1.
+//! Native Rust Telegram WebSocket Proxy (`tg-ws-proxy` compatible) for BypassDPI 3.2.
 //!
 //! Features:
 //! - Local SOCKS5 proxy (RFC 1928 + optional RFC 1929 username/password for LAN Wi-Fi sharing)

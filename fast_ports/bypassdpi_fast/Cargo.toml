@@ -1,8 +1,8 @@
 [package]
 name = "bypassdpi_fast"
-version = "3.1.0"
+version = "3.2.0"
 edition = "2021"
-description = "fast-anything Rust hot-path ports and Telegram WS proxy for BypassDPI 3.1"
+description = "fast-anything Rust hot-path ports and Telegram WS proxy for BypassDPI 3.2"
 
 [lib]
 name = "bypassdpi_fast"

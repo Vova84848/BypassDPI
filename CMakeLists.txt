@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(BypassDPI VERSION 3.1.0 LANGUAGES C CXX)
+project(BypassDPI VERSION 3.2.0 LANGUAGES C CXX)
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "BypassDPI requires a 64-bit (x64) Windows toolchain.")
@@ -60,6 +60,7 @@ target_link_libraries(core PRIVATE
     advapi32
     wininet
     iphlpapi
+    bcrypt
 )
 
 set(FAST_ANYTHING_DLL "")
@@ -111,6 +112,8 @@ if(BUILD_UI)
         ui_web/app_backend.cpp
         ui_web/app_backend.h
         ui_web/app_messages.h
+        ui_web/service_win32.cpp
+        ui_web/service_win32.h
         ui_web/cmdline_parser.cpp
         ui_web/cmdline_parser.h
         ui_web/BypassDPI_Web.rc
@@ -136,6 +139,8 @@ if(BUILD_UI)
         core
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/webview2/lib/x64/WebView2LoaderStatic.lib"
         dwmapi
+        iphlpapi
+        ws2_32
         ole32
         oleaut32
         shell32
@@ -190,6 +195,7 @@ if(BUILD_TESTS)
         advapi32
         wininet
         iphlpapi
+        bcrypt
     )
     add_custom_command(TARGET test_core POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WINDIVERT_DLL}" "$<TARGET_FILE_DIR:test_core>"
@@ -227,6 +233,7 @@ if(BUILD_TESTS)
             advapi32
             wininet
             iphlpapi
+            bcrypt
         )
         add_dependencies(bench_fast_anything bypassdpi_fast_cargo)
         add_custom_command(TARGET bench_fast_anything POST_BUILD
@@ -241,6 +248,7 @@ if(BUILD_TESTS)
     add_executable(test_web_backend
         tests/test_web_backend.cpp
         ui_web/app_backend.cpp
+        ui_web/service_win32.cpp
         ui_web/cmdline_parser.cpp
     )
     target_include_directories(test_web_backend PRIVATE
@@ -250,7 +258,7 @@ if(BUILD_TESTS)
     )
     target_compile_options(test_web_backend PRIVATE /EHsc)
     target_link_options(test_web_backend PRIVATE /GUARD:CF)
-    target_link_libraries(test_web_backend PRIVATE project_options core ole32 oleaut32 shell32 comdlg32)
+    target_link_libraries(test_web_backend PRIVATE project_options core iphlpapi ws2_32 ole32 oleaut32 shell32 comdlg32)
     add_custom_command(TARGET test_web_backend POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WINDIVERT_DLL}" "$<TARGET_FILE_DIR:test_web_backend>"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WINDIVERT_SYS}" "$<TARGET_FILE_DIR:test_web_backend>"

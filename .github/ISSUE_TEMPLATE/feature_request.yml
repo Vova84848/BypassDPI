@@ -1,0 +1,17 @@
+name: "✨ Идея / Новая функция"
+description: "Предложить новую стратегию, улучшение интерфейса или интеграцию"
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Что хочешь добавить или улучшить?
+      placeholder: "Опиши идею и какую задачу она решает..."
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Дополнительные детали (опционально)
+      placeholder: "Примеры из zapret2 / других утилит, скриншоты, пожелания по UI..."

@@ -1,5 +1,8 @@
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include "app_backend.h"
 #include "app_messages.h"
+#include "service_win32.h"
 #include "logger.h"
 #include "../third_party/json/json.hpp"
 
@@ -9,6 +12,7 @@
 #include <shellapi.h>
 #include <commdlg.h>
 #include <tlhelp32.h>
+#include <iphlpapi.h>
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -340,20 +344,21 @@ std::wstring AppBackend::system32ToolPath(const wchar_t *toolName) {
     return full;
 }
 
-void AppBackend::runHiddenProcess(const std::wstring &exe, const std::wstring &args,
-                                  DWORD timeoutMs, const std::atomic<bool> *cancelFlag) {
-    if (exe.empty() || (cancelFlag && cancelFlag->load())) return;
+DWORD AppBackend::runHiddenProcess(const std::wstring &exe, const std::wstring &args,
+                                   DWORD timeoutMs, const std::atomic<bool> *cancelFlag) {
+    if (exe.empty() || (cancelFlag && cancelFlag->load())) return UINT32_MAX;
     std::wstring appPath = exe;
     if (appPath.find_first_of(L"\\/") == std::wstring::npos) {
         appPath = system32ToolPath(appPath.c_str());
     }
     if (appPath.size() < 3 || appPath[1] != L':' || appPath[2] != L'\\') {
-        return; /* Never invoke unqualified or relative binaries from an elevated process */
+        return UINT32_MAX; /* Never invoke unqualified or relative binaries from an elevated process */
     }
     std::wstring cmdLine = L"\"" + appPath + L"\" " + args;
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
+    DWORD exitCode = UINT32_MAX;
     if (CreateProcessW(appPath.c_str(), cmdLine.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
                        nullptr, nullptr, &si, &pi)) {
         ULONGLONG start = GetTickCount64();
@@ -365,13 +370,17 @@ void AppBackend::runHiddenProcess(const std::wstring &exe, const std::wstring &a
                 break;
             }
         }
-        if (!exited) {
+        if (exited) {
+            DWORD code = UINT32_MAX;
+            if (GetExitCodeProcess(pi.hProcess, &code)) exitCode = code;
+        } else {
             TerminateProcess(pi.hProcess, 1);
             WaitForSingleObject(pi.hProcess, 500);
         }
         CloseHandle(pi.hProcess);
         CloseHandle(pi.hThread);
     }
+    return exitCode;
 }
 
 bool AppBackend::setWindowsAutostartTask(bool enable) {
@@ -689,6 +698,36 @@ void AppBackend::loadConfig() {
             readInt("autotest_suite", m_cfg.autotest_suite, 0, 10);
             readStr("autotest_hosts", m_cfg.autotest_hosts, true);
             m_cfg.autotest_hosts = migrateLegacyAutoTestHosts(m_cfg.autotest_hosts);
+
+            {
+                std::string aid;
+                readStr("doh_active_id", aid);
+                if (aid.empty() || findDohProvider(aid) != nullptr) m_cfg.doh_active_id = aid;
+                std::string lid;
+                readStr("doh_last_id", lid, true);
+                if (findDohProvider(lid) != nullptr) m_cfg.doh_last_id = lid;
+                auto bit = j.find("doh_backup");
+                if (bit != j.end() && bit->is_array()) {
+                    m_cfg.doh_backup.clear();
+                    for (const auto &item : *bit) {
+                        if (!item.is_object()) continue;
+                        DohAdapterBackup b{};
+                        if (item.contains("if_index") && item["if_index"].is_number_unsigned()) {
+                            b.if_index = item["if_index"].get<uint32_t>();
+                        } else if (item.contains("if_index") && item["if_index"].is_number_integer()) {
+                            int v = item["if_index"].get<int>();
+                            if (v > 0) b.if_index = static_cast<uint32_t>(v);
+                        }
+                        if (item.contains("guid") && item["guid"].is_string()) b.guid = item["guid"].get<std::string>();
+                        if (item.contains("name") && item["name"].is_string()) b.name = item["name"].get<std::string>();
+                        if (item.contains("was_static") && item["was_static"].is_boolean()) b.was_static = item["was_static"].get<bool>();
+                        if (item.contains("prev_servers") && item["prev_servers"].is_string()) b.prev_servers = item["prev_servers"].get<std::string>();
+                        if (b.if_index > 0 && m_cfg.doh_backup.size() < 16) {
+                            m_cfg.doh_backup.push_back(std::move(b));
+                        }
+                    }
+                }
+            }
         }
     }
     syncStrategyFromConfigLocked();
@@ -730,8 +769,28 @@ void AppBackend::saveConfigLocked() {
         {"tg_custom_domain", m_cfg.tg_custom_domain},
         {"autotest_suite", m_cfg.autotest_suite},
         {"autotest_hosts", m_cfg.autotest_hosts},
+        {"doh_active_id", m_cfg.doh_active_id},
+        {"doh_last_id", m_cfg.doh_last_id},
     };
+    json bakArr = json::array();
+    for (const auto &b : m_cfg.doh_backup) {
+        bakArr.push_back({
+            {"if_index", b.if_index},
+            {"guid", b.guid},
+            {"name", b.name},
+            {"was_static", b.was_static},
+            {"prev_servers", b.prev_servers}
+        });
+    }
+    j["doh_backup"] = std::move(bakArr);
     atomicWriteFileUtf8(appDataDirW() + L"\\config.json", j.dump(2));
+
+    /* Если установлена служба Windows — держим её %ProgramData%\BypassDPI\config.json в актуальном состоянии */
+    bool svcInst = false, svcRun = false;
+    BypassService::queryStatus(svcInst, svcRun);
+    if (svcInst) {
+        BypassService::syncConfigFromUserDir(appDataDirW());
+    }
 }
 
 void AppBackend::syncConfigFieldsFromStrategyLocked(const strategy_t &s) {
@@ -1005,11 +1064,25 @@ void AppBackend::pushFullState() {
                 {"ext_domains", extDom},
                 {"user_ips", userIp},
                 {"ext_ips", extIp}
+            }},
+            {"doh", {
+                {"active_id", m_cfg.doh_active_id},
+                {"last_id", m_cfg.doh_last_id},
+                {"busy", m_dohBusy.load()},
+                {"has_backup", !m_cfg.doh_backup.empty()}
             }}
         };
     }
 
     emitJson(st.dump());
+    emitDohState();
+    emitServiceState();
+    emitUpdateState();
+
+    /* Тихая проверка обновлений 1 раз после первого открытия UI (не блокирует старт) */
+    if (!m_updateCheckedOnce.exchange(true)) {
+        checkUpdateAsync(true);
+    }
 
     /* Проигрываем накопленную историю логов при возврате из трея */
     json hist = json::array();
@@ -1089,6 +1162,14 @@ void AppBackend::startBypass() {
     if (m_autoTestRunning.load() || m_engineOpInFlight.exchange(true)) return;
     m_desiredBypassRunning.store(true);
     enqueueEngineTask([this]() {
+        /* Если работает фоновая служба Windows — останавливаем её, чтобы не конфликтовать за WinDivert */
+        bool svcInst = false, svcRun = false;
+        BypassService::queryStatus(svcInst, svcRun);
+        if (svcRun) {
+            std::string serr;
+            BypassService::stopService(serr);
+            emitServiceState();
+        }
         strategy_t strat;
         std::string userHosts, userIps;
         {
@@ -1702,6 +1783,1041 @@ void AppBackend::runDiagnosticsAsync() {
     });
 }
 
+/* =========================================================================
+ * System DNS-over-HTTPS (DoH) 1-Click Manager (Windows 10/11 netsh + backup)
+ * ========================================================================= */
+
+const DohProviderSpec *AppBackend::findDohProvider(const std::string &id) {
+    static const DohProviderSpec kProviders[] = {
+        { "cloudflare", "Cloudflare (1.1.1.1)",       "https://cloudflare-dns.com/dns-query", "cloudflare-dns.com", "1.1.1.1",        "1.0.0.1",        false },
+        { "google",     "Google DNS (8.8.8.8)",       "https://dns.google/dns-query",         "dns.google",         "8.8.8.8",        "8.8.4.4",        false },
+        { "adguard",    "AdGuard DNS",                "https://dns.adguard-dns.com/dns-query","dns.adguard-dns.com","94.140.14.14",   "94.140.15.15",   false },
+        { "dnssb",      "DNS.SB",                     "https://doh.dns.sb/dns-query",         "doh.dns.sb",         "185.222.222.222","45.11.45.11",    true  },
+        { "comss",      "Comss (AI Geo-Unblock)",     "https://dns.comss.one/dns-query",      "dns.comss.one",      "91.107.124.176", "45.8.146.108",   true  },
+        { "xbox",       "Xbox-DNS (AI Geo-Unblock)",  "https://xbox-dns.ru/dns-query",        "xbox-dns.ru",        "111.88.96.56",   "111.88.96.57",   true  },
+        { "malw",       "Malw DNS (AI Geo-Unblock)",  "https://dns.malw.link/dns-query",      "dns.malw.link",      "164.5.224.81",   "179.254.166.171",true  }
+    };
+    for (const auto &p : kProviders) {
+        if (id == p.id) return &p;
+    }
+    return nullptr;
+}
+
+bool AppBackend::isValidIpv4Literal(const std::string &ip) {
+    if (ip.empty() || ip.size() > 15) return false;
+    for (char c : ip) {
+        if (!((c >= '0' && c <= '9') || c == '.')) return false;
+    }
+    struct in_addr addr{};
+    if (inet_pton(AF_INET, ip.c_str(), &addr) != 1) return false;
+    uint32_t h = ntohl(addr.s_addr);
+    /* Отклоняем 0.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16 и multicast/broadcast */
+    uint8_t first = static_cast<uint8_t>((h >> 24) & 0xFFu);
+    if (first == 0 || first == 127 || first >= 224) return false;
+    if (first == 169 && static_cast<uint8_t>((h >> 16) & 0xFFu) == 254) return false;
+    return true;
+}
+
+bool AppBackend::isPhysicalInternetAdapter(uint32_t ifType, const std::wstring &desc, const std::wstring &friendly) {
+    if (ifType != IF_TYPE_ETHERNET_CSMACD && ifType != IF_TYPE_IEEE80211) return false;
+    auto hasSub = [](const std::wstring &hay, const wchar_t *needle) {
+        std::wstring lo = hay;
+        for (auto &c : lo) c = static_cast<wchar_t>(towlower(c));
+        return lo.find(needle) != std::wstring::npos;
+    };
+    static const wchar_t *kVirtualMarkers[] = {
+        L"xray", L"sing-box", L"wintun", L"wireguard", L"tap-windows", L"openvpn",
+        L"vpn", L"vethernet", L"hyper-v", L"vmware", L"virtualbox", L"vbox",
+        L"radmin", L"zerotier", L"tailscale", L"hamachi", L"loopback", L"tun", L"wwan"
+    };
+    for (const wchar_t *m : kVirtualMarkers) {
+        if (hasSub(desc, m) || hasSub(friendly, m)) return false;
+    }
+    return true;
+}
+
+struct LiveAdapterInfo {
+    uint32_t if_index = 0;
+    std::string guid;
+    std::string name;
+    std::string current_dns;
+    bool has_static_reg = false;
+    std::string static_reg_servers;
+};
+
+static std::vector<LiveAdapterInfo> enumerateActivePhysicalAdapters() {
+    std::vector<LiveAdapterInfo> out;
+    ULONG bufLen = 32768;
+    std::vector<uint8_t> buf(bufLen);
+    ULONG flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST;
+    ULONG rc = GetAdaptersAddresses(AF_INET, flags, nullptr,
+                                    reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buf.data()), &bufLen);
+    if (rc == ERROR_BUFFER_OVERFLOW && bufLen <= 1024 * 1024) {
+        buf.resize(bufLen);
+        rc = GetAdaptersAddresses(AF_INET, flags, nullptr,
+                                  reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buf.data()), &bufLen);
+    }
+    if (rc != NO_ERROR) return out;
+
+    for (PIP_ADAPTER_ADDRESSES a = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buf.data()); a != nullptr; a = a->Next) {
+        if (a->OperStatus != IfOperStatusUp) continue;
+        if (a->IfIndex == 0 || a->FirstGatewayAddress == nullptr) continue;
+        std::wstring desc = a->Description ? std::wstring(a->Description) : L"";
+        std::wstring friendly = a->FriendlyName ? std::wstring(a->FriendlyName) : L"";
+        if (!AppBackend::isPhysicalInternetAdapter(a->IfType, desc, friendly)) continue;
+
+        LiveAdapterInfo info{};
+        info.if_index = a->IfIndex;
+        info.guid = a->AdapterName ? std::string(a->AdapterName) : "";
+        info.name = AppBackend::wideToUtf8(friendly);
+
+        /* Читаем текущие IPv4 DNS-серверы адаптера */
+        for (PIP_ADAPTER_DNS_SERVER_ADDRESS d = a->FirstDnsServerAddress; d != nullptr; d = d->Next) {
+            if (!d->Address.lpSockaddr || d->Address.lpSockaddr->sa_family != AF_INET) continue;
+            char ipBuf[64] = {0};
+            auto *sin = reinterpret_cast<struct sockaddr_in *>(d->Address.lpSockaddr);
+            if (InetNtopA(AF_INET, &sin->sin_addr, ipBuf, sizeof(ipBuf))) {
+                if (!info.current_dns.empty()) info.current_dns += ", ";
+                info.current_dns += ipBuf;
+            }
+        }
+
+        /* Проверяем реестр Tcpip\Parameters\Interfaces\<GUID>\NameServer для точного определения DHCP vs Static */
+        if (!info.guid.empty()) {
+            std::wstring subkey = L"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces\\" +
+                                  AppBackend::utf8ToWide(info.guid);
+            std::wstring ns = readRegDefaultString(HKEY_LOCAL_MACHINE, subkey, L"NameServer");
+            std::string nsUtf8 = trimStr(AppBackend::wideToUtf8(ns));
+            if (!nsUtf8.empty()) {
+                info.has_static_reg = true;
+                info.static_reg_servers = nsUtf8;
+            }
+        }
+
+        out.push_back(std::move(info));
+    }
+    return out;
+}
+
+static std::vector<std::string> resolveProviderIps(const DohProviderSpec *spec) {
+    std::vector<std::string> ips;
+    auto pushUnique = [&](const std::string &ip) {
+        if (!AppBackend::isValidIpv4Literal(ip)) return;
+        for (const auto &ex : ips) if (ex == ip) return;
+        if (ips.size() < 2) ips.push_back(ip);
+    };
+
+    if (spec->resolve_live && spec->doh_host && spec->doh_host[0]) {
+        WSADATA wsa{};
+        if (WSAStartup(MAKEWORD(2, 2), &wsa) == 0) {
+            struct addrinfo hints{};
+            hints.ai_family = AF_INET;
+            hints.ai_socktype = SOCK_STREAM;
+            struct addrinfo *res = nullptr;
+            if (getaddrinfo(spec->doh_host, "443", &hints, &res) == 0 && res) {
+                for (struct addrinfo *cur = res; cur != nullptr && ips.size() < 2; cur = cur->ai_next) {
+                    if (cur->ai_family != AF_INET) continue;
+                    char ipBuf[64] = {0};
+                    auto *sin = reinterpret_cast<struct sockaddr_in *>(cur->ai_addr);
+                    if (InetNtopA(AF_INET, &sin->sin_addr, ipBuf, sizeof(ipBuf))) {
+                        std::string s(ipBuf);
+                        /* Не принимаем локальные/RFC1918 sinkhole-ответы провайдера */
+                        if (s.rfind("10.", 0) != 0 && s.rfind("192.168.", 0) != 0) {
+                            pushUnique(s);
+                        }
+                    }
+                }
+                freeaddrinfo(res);
+            }
+            WSACleanup();
+        }
+    }
+    if (spec->primary_ip && spec->primary_ip[0]) pushUnique(spec->primary_ip);
+    if (spec->secondary_ip && spec->secondary_ip[0]) pushUnique(spec->secondary_ip);
+    return ips;
+}
+
+void AppBackend::emitDohState(const std::string &errorMsg, const std::string &toastKey) {
+    std::string activeId, lastId;
+    bool hasBackup = false;
+    {
+        std::lock_guard<std::mutex> lk(m_cfgMutex);
+        activeId = m_cfg.doh_active_id;
+        lastId = m_cfg.doh_last_id;
+        hasBackup = !m_cfg.doh_backup.empty();
+    }
+    auto adapters = enumerateActivePhysicalAdapters();
+    std::string adapterName, currentDns;
+    if (!adapters.empty()) {
+        adapterName = adapters[0].name;
+        currentDns = adapters[0].current_dns;
+        if (adapters.size() > 1) {
+            adapterName += " (+" + std::to_string(adapters.size() - 1) + ")";
+        }
+    }
+    const DohProviderSpec *spec = findDohProvider(activeId);
+    emitJson(json({
+        {"type", "doh_state"},
+        {"active_id", activeId},
+        {"active_name", spec ? std::string(spec->name) : std::string()},
+        {"last_id", lastId},
+        {"busy", m_dohBusy.load()},
+        {"has_backup", hasBackup},
+        {"adapter_name", adapterName},
+        {"current_dns", currentDns},
+        {"error", errorMsg}
+    }).dump());
+    if (!toastKey.empty()) {
+        emitJson(json({ {"type", "toast"}, {"level", errorMsg.empty() ? "ok" : "err"}, {"msg", toastKey} }).dump());
+    }
+}
+
+void AppBackend::applySystemDohAsync(const std::string &providerId) {
+    const DohProviderSpec *spec = findDohProvider(providerId);
+    if (!spec) {
+        emitDohState("Unknown DoH provider", "doh_err");
+        return;
+    }
+    if (m_dohBusy.exchange(true)) return;
+    emitDohState();
+
+    spawnBg([this, providerId, spec]() {
+        std::lock_guard<std::mutex> opLk(m_dohMutex);
+        auto finish = [&](const std::string &err, const std::string &toast) {
+            m_dohBusy.store(false);
+            emitDohState(err, toast);
+        };
+
+        const std::wstring netsh = system32ToolPath(L"netsh.exe");
+        const std::wstring ipcfg = system32ToolPath(L"ipconfig.exe");
+        if (netsh.empty()) { finish("netsh.exe not found", "doh_err"); return; }
+
+        auto adapters = enumerateActivePhysicalAdapters();
+        if (adapters.empty()) {
+            LOG_W("System DoH: no active physical Ethernet/Wi-Fi adapters found");
+            finish("no_adapter", "doh_no_adapter");
+            return;
+        }
+
+        auto ips = resolveProviderIps(spec);
+        if (ips.empty()) {
+            LOG_E("System DoH: failed to resolve IPv4 for %s", spec->name);
+            finish("resolve_failed", "doh_err");
+            return;
+        }
+
+        /* Сохраняем исходный DNS пользователя только один раз (до первого включения DoH) */
+        {
+            std::lock_guard<std::mutex> lk(m_cfgMutex);
+            if (m_cfg.doh_backup.empty()) {
+                for (const auto &a : adapters) {
+                    DohAdapterBackup b{};
+                    b.if_index = a.if_index;
+                    b.guid = a.guid;
+                    b.name = a.name;
+                    b.was_static = a.has_static_reg;
+                    b.prev_servers = a.static_reg_servers;
+                    m_cfg.doh_backup.push_back(std::move(b));
+                }
+                saveConfigLocked();
+            }
+        }
+
+        /* 1. Регистрируем шифрованный DoH-шаблон в Windows (auto-upgrade=yes, udpfallback=no) */
+        std::wstring wTemplate = utf8ToWide(spec->doh_url);
+        int encOk = 0;
+        for (const auto &ip : ips) {
+            std::wstring wIp = utf8ToWide(ip);
+            std::wstring args = L"dns add encryption server=" + wIp +
+                                L" dohtemplate=" + wTemplate +
+                                L" autoupgrade=yes udpfallback=no";
+            DWORD rc = runHiddenProcess(netsh, args, 6000, &m_shuttingDown);
+            if (rc == 0) ++encOk;
+        }
+
+        /* 2. Назначаем DNS-серверы на все активные физические адаптеры по числовому IfIndex */
+        int appliedAdapters = 0;
+        for (const auto &a : adapters) {
+            if (m_shuttingDown.load()) break;
+            std::wstring wIdx = std::to_wstring(a.if_index);
+            std::wstring setArgs = L"interface ipv4 set dnsservers name=" + wIdx +
+                                   L" source=static address=" + utf8ToWide(ips[0]) + L" validate=no";
+            DWORD rc = runHiddenProcess(netsh, setArgs, 6000, &m_shuttingDown);
+            if (rc == 0) {
+                ++appliedAdapters;
+                if (ips.size() > 1) {
+                    std::wstring addArgs = L"interface ipv4 add dnsservers name=" + wIdx +
+                                           L" address=" + utf8ToWide(ips[1]) + L" index=2 validate=no";
+                    runHiddenProcess(netsh, addArgs, 6000, &m_shuttingDown);
+                }
+            }
+        }
+
+        if (!ipcfg.empty() && !m_shuttingDown.load()) {
+            runHiddenProcess(ipcfg, L"/flushdns", 4000, &m_shuttingDown);
+        }
+
+        if (appliedAdapters == 0) {
+            LOG_E("System DoH: netsh failed to apply DNS (requires Administrator privileges)");
+            finish("netsh_failed", "doh_err");
+            return;
+        }
+
+        {
+            std::lock_guard<std::mutex> lk(m_cfgMutex);
+            m_cfg.doh_active_id = providerId;
+            m_cfg.doh_last_id = providerId;
+            saveConfigLocked();
+        }
+        LOG_S("System DoH enabled: %s (%s%s%s) on %d adapter(s), DoH encryption=%s",
+              spec->name, ips[0].c_str(), ips.size() > 1 ? ", " : "", ips.size() > 1 ? ips[1].c_str() : "",
+              appliedAdapters, encOk > 0 ? "ON" : "plain-DNS-fallback");
+        finish("", "doh_enabled");
+        runDiagnosticsAsync();
+    });
+}
+
+void AppBackend::restoreSystemDohAsync() {
+    if (m_dohBusy.exchange(true)) return;
+    emitDohState();
+
+    spawnBg([this]() {
+        std::lock_guard<std::mutex> opLk(m_dohMutex);
+        auto finish = [&](const std::string &err, const std::string &toast) {
+            m_dohBusy.store(false);
+            emitDohState(err, toast);
+        };
+
+        const std::wstring netsh = system32ToolPath(L"netsh.exe");
+        const std::wstring ipcfg = system32ToolPath(L"ipconfig.exe");
+        if (netsh.empty()) { finish("netsh.exe not found", "doh_err"); return; }
+
+        std::vector<DohAdapterBackup> targets;
+        {
+            std::lock_guard<std::mutex> lk(m_cfgMutex);
+            targets = m_cfg.doh_backup;
+        }
+        if (targets.empty()) {
+            for (const auto &a : enumerateActivePhysicalAdapters()) {
+                DohAdapterBackup b{};
+                b.if_index = a.if_index;
+                b.guid = a.guid;
+                b.name = a.name;
+                b.was_static = false;
+                targets.push_back(std::move(b));
+            }
+        }
+        if (targets.empty()) {
+            finish("no_adapter", "doh_no_adapter");
+            return;
+        }
+
+        int restored = 0;
+        for (const auto &t : targets) {
+            if (m_shuttingDown.load()) break;
+            std::wstring wIdx = std::to_wstring(t.if_index);
+            if (!t.was_static || t.prev_servers.empty()) {
+                if (runHiddenProcess(netsh, L"interface ipv4 set dnsservers name=" + wIdx + L" source=dhcp", 6000, &m_shuttingDown) == 0) {
+                    ++restored;
+                }
+            } else {
+                std::vector<std::string> prevIps;
+                std::string tok;
+                for (size_t i = 0; i <= t.prev_servers.size(); ++i) {
+                    char c = (i < t.prev_servers.size()) ? t.prev_servers[i] : ',';
+                    if (c == ',' || c == ';' || std::isspace(static_cast<unsigned char>(c))) {
+                        if (!tok.empty() && isValidIpv4Literal(tok)) prevIps.push_back(tok);
+                        tok.clear();
+                    } else {
+                        tok.push_back(c);
+                    }
+                }
+                if (prevIps.empty()) {
+                    if (runHiddenProcess(netsh, L"interface ipv4 set dnsservers name=" + wIdx + L" source=dhcp", 6000, &m_shuttingDown) == 0) {
+                        ++restored;
+                    }
+                } else {
+                    if (runHiddenProcess(netsh, L"interface ipv4 set dnsservers name=" + wIdx +
+                                         L" source=static address=" + utf8ToWide(prevIps[0]) + L" validate=no",
+                                         6000, &m_shuttingDown) == 0) {
+                        ++restored;
+                        for (size_t idx = 1; idx < prevIps.size() && idx < 4; ++idx) {
+                            runHiddenProcess(netsh, L"interface ipv4 add dnsservers name=" + wIdx +
+                                             L" address=" + utf8ToWide(prevIps[idx]) +
+                                             L" index=" + std::to_wstring(idx + 1) + L" validate=no",
+                                             6000, &m_shuttingDown);
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!ipcfg.empty() && !m_shuttingDown.load()) {
+            runHiddenProcess(ipcfg, L"/flushdns", 4000, &m_shuttingDown);
+        }
+
+        if (restored == 0) {
+            LOG_E("System DoH: failed to restore DNS settings");
+            finish("restore_failed", "doh_err");
+            return;
+        }
+
+        {
+            std::lock_guard<std::mutex> lk(m_cfgMutex);
+            m_cfg.doh_active_id.clear();
+            m_cfg.doh_backup.clear();
+            saveConfigLocked();
+        }
+        LOG_I("System DoH disabled — original DNS settings restored on %d adapter(s)", restored);
+        finish("", "doh_restored");
+        runDiagnosticsAsync();
+    });
+}
+
+/* =========================================================================
+ * Auto-Update from GitHub Releases (silent check + SHA-256 verification)
+ * ========================================================================= */
+
+const char *AppBackend::appVersionString() {
+    return "3.2.0";
+}
+
+static bool parseSemVerTriplet(const std::string &s, int out[3]) {
+    out[0] = out[1] = out[2] = 0;
+    size_t i = 0;
+    while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+    if (i < s.size() && (s[i] == 'v' || s[i] == 'V')) ++i;
+    if (i >= s.size() || !std::isdigit(static_cast<unsigned char>(s[i]))) return false;
+    int part = 0;
+    while (i < s.size() && part < 3) {
+        if (!std::isdigit(static_cast<unsigned char>(s[i]))) break;
+        int val = 0;
+        while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) {
+            val = (std::min)(999999, val * 10 + (s[i] - '0'));
+            ++i;
+        }
+        out[part++] = val;
+        if (i < s.size() && s[i] == '.') ++i;
+        else break;
+    }
+    return part > 0;
+}
+
+int AppBackend::compareSemVer(const std::string &a, const std::string &b) {
+    int va[3]{}, vb[3]{};
+    if (!parseSemVerTriplet(a, va) || !parseSemVerTriplet(b, vb)) return 0;
+    for (int i = 0; i < 3; ++i) {
+        if (va[i] < vb[i]) return -1;
+        if (va[i] > vb[i]) return 1;
+    }
+    return 0;
+}
+
+static bool isHex64(const std::string &s) {
+    if (s.size() != 64) return false;
+    for (char c : s) {
+        if (!std::isxdigit(static_cast<unsigned char>(c))) return false;
+    }
+    return true;
+}
+
+std::string AppBackend::extractExpectedSha256(const std::string &digestField, const std::string &releaseBody,
+                                              const std::string &assetName) {
+    /* 1. Официальное поле GitHub API asset.digest ("sha256:<64hex>") */
+    std::string d = lowerStr(trimStr(digestField));
+    if (d.rfind("sha256:", 0) == 0) {
+        std::string h = d.substr(7);
+        if (isHex64(h)) return h;
+    } else if (isHex64(d)) {
+        return d;
+    }
+
+    /* 2. Поиск 64-значного SHA-256 в описании релиза (предпочтительно рядом с именем архива) */
+    auto findHexIn = [](const std::string &txt, size_t startPos) -> std::string {
+        for (size_t i = startPos; i + 64 <= txt.size(); ++i) {
+            if (i > 0 && std::isalnum(static_cast<unsigned char>(txt[i - 1]))) continue;
+            bool ok = true;
+            for (size_t k = 0; k < 64; ++k) {
+                if (!std::isxdigit(static_cast<unsigned char>(txt[i + k]))) { ok = false; break; }
+            }
+            if (!ok) continue;
+            if (i + 64 < txt.size() && std::isalnum(static_cast<unsigned char>(txt[i + 64]))) continue;
+            return lowerStr(txt.substr(i, 64));
+        }
+        return {};
+    };
+
+    if (!assetName.empty()) {
+        size_t pos = releaseBody.find(assetName);
+        if (pos != std::string::npos) {
+            std::string nearHex = findHexIn(releaseBody, pos);
+            if (!nearHex.empty()) return nearHex;
+        }
+    }
+    return findHexIn(releaseBody, 0);
+}
+
+bool AppBackend::isAllowedReleaseDownloadUrl(const std::string &url) {
+    static const char *kPrefix = "https://github.com/Vova84848/BypassDPI/releases/download/";
+    if (url.rfind(kPrefix, 0) != 0) return false;
+    if (url.size() <= std::strlen(kPrefix) || url.size() > 512) return false;
+    for (char c : url) {
+        if (static_cast<unsigned char>(c) <= 0x20 || c == '"' || c == '\'' || c == '<' || c == '>' || c == '@') {
+            return false;
+        }
+    }
+    return true;
+}
+
+void AppBackend::emitUpdateState(const std::string &status, const std::string &errorMsg) {
+    bool avail = false;
+    std::string tag, relUrl, sha;
+    {
+        std::lock_guard<std::mutex> lk(m_updateMutex);
+        avail = m_updateAvailable;
+        tag = m_updateLatestTag;
+        relUrl = m_updateReleaseUrl;
+        sha = m_updateExpectedSha256;
+    }
+    emitJson(json({
+        {"type", "update_state"},
+        {"available", avail},
+        {"current_version", appVersionString()},
+        {"latest_version", tag},
+        {"release_url", relUrl},
+        {"has_sha256", !sha.empty()},
+        {"busy", m_updateBusy.load()},
+        {"status", status},
+        {"error", errorMsg}
+    }).dump());
+}
+
+void AppBackend::checkUpdateAsync(bool silent) {
+    if (m_updateBusy.exchange(true)) return;
+    if (!silent) emitUpdateState("checking");
+
+    spawnBg([this, silent]() {
+        auto done = [&](const std::string &st, const std::string &err, const std::string &toastKey) {
+            m_updateBusy.store(false);
+            emitUpdateState(st, err);
+            if (!toastKey.empty()) {
+                emitJson(json({ {"type", "toast"}, {"level", err.empty() ? "ok" : "err"}, {"msg", toastKey} }).dump());
+            }
+        };
+
+        if (silent) {
+            /* Даём окну и сети 2.5с на старт, не дёргаем сеть во время запуска */
+            for (int i = 0; i < 25 && !m_shuttingDown.load(); ++i) Sleep(100);
+        }
+        if (m_shuttingDown.load()) { m_updateBusy.store(false); return; }
+
+        if (!m_shuttingDown.load()) engine_reset_http_cancel();
+        char *buf = nullptr;
+        size_t len = 0;
+        int ok = engine_http_get_text("https://api.github.com/repos/Vova84848/BypassDPI/releases/latest",
+                                      10000, &buf, &len);
+        if (!ok || !buf || len == 0) {
+            if (buf) engine_free_buf(buf);
+            if (!silent) done("error", "network_failed", "upd_check_err");
+            else m_updateBusy.store(false);
+            return;
+        }
+        std::string raw(buf, len);
+        engine_free_buf(buf);
+
+        try {
+            json j = json::parse(raw);
+            if (!j.is_object()) {
+                if (!silent) done("error", "invalid_json", "upd_check_err");
+                else m_updateBusy.store(false);
+                return;
+            }
+            std::string tag = j.value("tag_name", "");
+            std::string htmlUrl = j.value("html_url", "https://github.com/Vova84848/BypassDPI/releases");
+            std::string body = j.value("body", "");
+            std::string dlUrl, assetName, digest;
+
+            if (j.contains("assets") && j["assets"].is_array()) {
+                for (const auto &a : j["assets"]) {
+                    if (!a.is_object()) continue;
+                    std::string nm = a.value("name", "");
+                    std::string lo = lowerStr(nm);
+                    if (lo.rfind("bypassdpi", 0) == 0 && lo.size() > 4 &&
+                        lo.substr(lo.size() - 4) == ".zip") {
+                        assetName = nm;
+                        dlUrl = a.value("browser_download_url", "");
+                        if (a.contains("digest") && a["digest"].is_string()) {
+                            digest = a["digest"].get<std::string>();
+                        }
+                        break;
+                    }
+                }
+            }
+
+            std::string expSha = extractExpectedSha256(digest, body, assetName);
+            bool newer = (!tag.empty() && compareSemVer(tag, appVersionString()) > 0);
+            if (!isAllowedReleaseDownloadUrl(dlUrl)) dlUrl.clear();
+            if (!isAllowedExternalUrl(htmlUrl)) htmlUrl = "https://github.com/Vova84848/BypassDPI/releases";
+
+            {
+                std::lock_guard<std::mutex> lk(m_updateMutex);
+                m_updateAvailable = newer;
+                m_updateLatestTag = tag;
+                m_updateReleaseUrl = htmlUrl;
+                m_updateDownloadUrl = dlUrl;
+                m_updateAssetName = assetName;
+                m_updateExpectedSha256 = expSha;
+            }
+
+            if (newer) {
+                LOG_I("Update available: %s (current: v%s, sha256=%s)",
+                      tag.c_str(), appVersionString(), expSha.empty() ? "none" : "present");
+                done("available", "", silent ? "" : "upd_available");
+            } else {
+                done("up_to_date", "", silent ? "" : "upd_latest");
+            }
+        } catch (...) {
+            if (!silent) done("error", "parse_failed", "upd_check_err");
+            else m_updateBusy.store(false);
+        }
+    });
+}
+
+void AppBackend::downloadAndApplyUpdateAsync() {
+    if (m_updateBusy.exchange(true)) return;
+    emitUpdateState("downloading");
+
+    spawnBg([this]() {
+        auto fail = [&](const std::string &st, const std::string &err, const std::string &toastKey) {
+            m_updateBusy.store(false);
+            emitUpdateState(st, err);
+            emitJson(json({ {"type", "toast"}, {"level", "err"}, {"msg", toastKey} }).dump());
+        };
+
+        std::string dlUrl, relUrl, assetName, expectedSha, tag;
+        {
+            std::lock_guard<std::mutex> lk(m_updateMutex);
+            dlUrl = m_updateDownloadUrl;
+            relUrl = m_updateReleaseUrl;
+            assetName = m_updateAssetName;
+            expectedSha = m_updateExpectedSha256;
+            tag = m_updateLatestTag;
+        }
+
+        if (!isAllowedReleaseDownloadUrl(dlUrl) || expectedSha.size() != 64) {
+            /* Без верифицированного SHA-256 не применяем автообновление — открываем официальную страницу релиза */
+            if (isAllowedExternalUrl(relUrl)) openUnelevated(m_hwnd, utf8ToWide(relUrl));
+            fail("manual_only", "missing_sha256", "upd_open_page");
+            return;
+        }
+
+        std::wstring updDir = appDataDirW() + L"\\updates";
+        CreateDirectoryW(updDir.c_str(), nullptr);
+        if (isReparsePointPath(updDir)) {
+            fail("error", "reparse_point", "upd_err");
+            return;
+        }
+
+        std::string safeName = "BypassDPI_update.zip";
+        std::wstring zipPath = updDir + L"\\" + utf8ToWide(safeName);
+        if (isReparsePointPath(zipPath)) {
+            fail("error", "reparse_point", "upd_err");
+            return;
+        }
+
+        engine_reset_http_cancel();
+        char actualSha[80] = {0};
+        LOG_I("Downloading update %s from GitHub Releases...", tag.c_str());
+        int ok = engine_http_download_file(dlUrl.c_str(), zipPath.c_str(), 30000,
+                                           64u * 1024u * 1024u, actualSha, sizeof(actualSha));
+        if (!ok || actualSha[0] == '\0') {
+            DeleteFileW(zipPath.c_str());
+            LOG_E("Update download failed");
+            fail("error", "download_failed", "upd_err");
+            return;
+        }
+
+        if (lowerStr(std::string(actualSha)) != lowerStr(expectedSha)) {
+            DeleteFileW(zipPath.c_str());
+            LOG_E("SECURITY: Update SHA-256 mismatch! expected=%s actual=%s — deleted!",
+                  expectedSha.c_str(), actualSha);
+            fail("sha_mismatch", "sha256_mismatch", "upd_sha_fail");
+            return;
+        }
+
+        LOG_S("Update %s verified! SHA-256 matches (%s)", tag.c_str(), actualSha);
+        emitUpdateState("extracting");
+
+        /* Распаковываем проверенный ZIP через встроенный System32\tar.exe */
+        std::wstring stageDir = updDir + L"\\staged";
+        const std::wstring cmdExe = system32ToolPath(L"cmd.exe");
+        const std::wstring tarExe = system32ToolPath(L"tar.exe");
+        if (cmdExe.empty() || tarExe.empty()) {
+            openUnelevated(m_hwnd, updDir);
+            m_updateBusy.store(false);
+            emitUpdateState("downloaded");
+            emitJson(json({ {"type", "toast"}, {"level", "ok"}, {"msg", "upd_verified_folder"} }).dump());
+            return;
+        }
+
+        runHiddenProcess(cmdExe, L"/c rmdir /s /q \"" + stageDir + L"\"", 5000, &m_shuttingDown);
+        CreateDirectoryW(stageDir.c_str(), nullptr);
+        DWORD tarRc = runHiddenProcess(tarExe, L"-xf \"" + zipPath + L"\" -C \"" + stageDir + L"\"", 15000, &m_shuttingDown);
+        if (tarRc != 0) {
+            LOG_W("tar.exe extraction failed (rc=%lu), opening updates folder", (unsigned long)tarRc);
+            openUnelevated(m_hwnd, updDir);
+            m_updateBusy.store(false);
+            emitUpdateState("downloaded");
+            emitJson(json({ {"type", "toast"}, {"level", "ok"}, {"msg", "upd_verified_folder"} }).dump());
+            return;
+        }
+
+        /* Ищем папку с BypassDPI.exe внутри распакованного архива (корень или 1 уровень вложенности) */
+        std::wstring payloadDir = stageDir;
+        if (GetFileAttributesW((payloadDir + L"\\BypassDPI.exe").c_str()) == INVALID_FILE_ATTRIBUTES) {
+            WIN32_FIND_DATAW fd{};
+            HANDLE hf = FindFirstFileW((stageDir + L"\\*").c_str(), &fd);
+            if (hf != INVALID_HANDLE_VALUE) {
+                do {
+                    if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                        wcscmp(fd.cFileName, L".") != 0 && wcscmp(fd.cFileName, L"..") != 0) {
+                        std::wstring cand = stageDir + L"\\" + fd.cFileName;
+                        if (GetFileAttributesW((cand + L"\\BypassDPI.exe").c_str()) != INVALID_FILE_ATTRIBUTES) {
+                            payloadDir = cand;
+                            break;
+                        }
+                    }
+                } while (FindNextFileW(hf, &fd));
+                FindClose(hf);
+            }
+        }
+
+        if (GetFileAttributesW((payloadDir + L"\\BypassDPI.exe").c_str()) == INVALID_FILE_ATTRIBUTES) {
+            LOG_E("Verified archive does not contain BypassDPI.exe");
+            fail("error", "invalid_archive", "upd_err");
+            return;
+        }
+
+        wchar_t exeBuf[MAX_PATH] = {0};
+        DWORD elen = GetModuleFileNameW(nullptr, exeBuf, MAX_PATH);
+        std::wstring exeFull(exeBuf, elen);
+        size_t sl = exeFull.find_last_of(L"\\/");
+        std::wstring exeDir = (sl != std::wstring::npos) ? exeFull.substr(0, sl) : L".";
+
+        bool svcInst = false, svcRun = false;
+        BypassService::queryStatus(svcInst, svcRun);
+
+        /* Останавливаем движки перед заменой файлов */
+        engine_stop();
+        if (engine_tg_proxy_is_running()) engine_tg_proxy_stop();
+        if (svcRun) {
+            std::string serr;
+            BypassService::stopService(serr);
+        }
+
+        /* Пишем аккуратный self-updater скрипт и перезапускаем приложение */
+        std::wstring batPath = updDir + L"\\apply_update.cmd";
+        std::string bat =
+            "@echo off\r\n"
+            "chcp 65001 >nul\r\n"
+            "timeout /t 2 /nobreak >nul\r\n"
+            "xcopy /E /Y /I \"" + wideToUtf8(payloadDir) + "\\*\" \"" + wideToUtf8(exeDir) + "\\\" >nul\r\n" +
+            (svcRun ? "sc start BypassDPIService >nul 2>&1\r\n" : "") +
+            "start \"\" \"" + wideToUtf8(exeFull) + "\"\r\n"
+            "rmdir /s /q \"" + wideToUtf8(stageDir) + "\" >nul 2>&1\r\n"
+            "del /f /q \"" + wideToUtf8(zipPath) + "\" >nul 2>&1\r\n"
+            "del /f /q \"%~f0\" >nul 2>&1\r\n";
+
+        if (!atomicWriteFileUtf8(batPath, bat)) {
+            openUnelevated(m_hwnd, payloadDir);
+            m_updateBusy.store(false);
+            emitUpdateState("downloaded");
+            return;
+        }
+
+        std::wstring cmdLine = L"\"" + cmdExe + L"\" /c \"" + batPath + L"\"";
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        if (CreateProcessW(cmdExe.c_str(), cmdLine.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                           nullptr, nullptr, &si, &pi)) {
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+            emitUpdateState("restarting");
+            if (m_hwnd) PostMessageW(m_hwnd, WM_APP_QUIT, 0, 0);
+        } else {
+            openUnelevated(m_hwnd, payloadDir);
+            m_updateBusy.store(false);
+            emitUpdateState("downloaded");
+        }
+    });
+}
+
+/* =========================================================================
+ * Smart Auto-Test 4.0: Per-Service Combo Profile Generator (auto_combo.lua)
+ * ========================================================================= */
+
+std::vector<std::string> AppBackend::expandServiceDomains(const std::string &host) {
+    std::string h = lowerStr(probeTargetHostOnly(host));
+    if (h.rfind("www.", 0) == 0 && h.size() > 4) h = h.substr(4);
+    if (h.empty()) return {};
+
+    auto endsWith = [](const std::string &s, const std::string &suf) {
+        if (s == suf) return true;
+        return s.size() > suf.size() && s[s.size() - suf.size() - 1] == '.' &&
+               s.compare(s.size() - suf.size(), suf.size(), suf) == 0;
+    };
+
+    if (endsWith(h, "youtube.com") || endsWith(h, "ytimg.com") || endsWith(h, "googlevideo.com") || endsWith(h, "youtu.be")) {
+        return { "youtube.com", "googlevideo.com", "ytimg.com", "youtu.be", "ggpht.com" };
+    }
+    if (endsWith(h, "discord.com") || endsWith(h, "discord.gg") || endsWith(h, "discordapp.com")) {
+        return { "discord.com", "discord.gg", "discordapp.com", "discord.media", "discordcdn.com" };
+    }
+    if (endsWith(h, "roblox.com") || endsWith(h, "rbxcdn.com")) {
+        return { "roblox.com", "rbxcdn.com" };
+    }
+    if (endsWith(h, "instagram.com")) {
+        return { "instagram.com", "cdninstagram.com" };
+    }
+    if (endsWith(h, "facebook.com") || endsWith(h, "fb.com")) {
+        return { "facebook.com", "fbcdn.net", "fb.com" };
+    }
+    if (endsWith(h, "x.com") || endsWith(h, "twitter.com")) {
+        return { "x.com", "twitter.com", "twimg.com" };
+    }
+    if (endsWith(h, "spotify.com")) {
+        return { "spotify.com", "scdn.co" };
+    }
+    if (endsWith(h, "twitch.tv")) {
+        return { "twitch.tv", "ttvnw.net", "jtvnw.net" };
+    }
+    if (endsWith(h, "steampowered.com") || endsWith(h, "steamcommunity.com")) {
+        return { "steampowered.com", "steamcommunity.com", "steamstatic.com" };
+    }
+    return { h };
+}
+
+static const char *luaMethodName(desync_method_t m) {
+    switch (m) {
+        case DESYNC_NONE:               return "none";
+        case DESYNC_SPLIT:              return "split";
+        case DESYNC_DISORDER:           return "disorder";
+        case DESYNC_MULTISPLIT:         return "multisplit";
+        case DESYNC_MULTIDISORDER:      return "multidisorder";
+        case DESYNC_FAKE:               return "fake";
+        case DESYNC_FAKE_SPLIT:         return "fake_split";
+        case DESYNC_FAKE_DISORDER:      return "fake_disorder";
+        case DESYNC_FAKE_MULTISPLIT:    return "fake_multisplit";
+        case DESYNC_FAKE_MULTIDISORDER: return "fake_multidisorder";
+        case DESYNC_HOSTFAKESPLIT:      return "hostfakesplit";
+        case DESYNC_FAKEDSPLIT:         return "fakedsplit";
+        case DESYNC_FAKEDDISORDER:      return "fakeddisorder";
+        case DESYNC_SYNDATA:            return "syndata";
+        default:                        return "hostfakesplit";
+    }
+}
+
+static std::string luaFoolingCsv(fooling_flags_t f) {
+    std::string out;
+    auto add = [&](const char *tok) { if (!out.empty()) out += ","; out += tok; };
+    if (f & FOOL_BADSEQ)    add("badseq");
+    if (f & FOOL_BADSUM)    add("badsum");
+    if (f & FOOL_DATANOACK) add("datanoack");
+    if (f & FOOL_BADTS)     add("badts");
+    return out.empty() ? "none" : out;
+}
+
+static std::string luaTlsModCsv(uint8_t m) {
+    std::string out;
+    auto add = [&](const char *tok) { if (!out.empty()) out += ","; out += tok; };
+    if (m & TLS_MOD_RND)    add("rnd");
+    if (m & TLS_MOD_DUPSID) add("dupsid");
+    if (m & TLS_MOD_RNDSNI) add("rndsni");
+    return out;
+}
+
+std::string AppBackend::generateComboLuaScript(const std::string &baseName, const strategy_t &baseStrat,
+                                               const std::vector<ComboRule> &rules) {
+    (void)baseStrat;
+    std::ostringstream os;
+    os << "-- Auto-generated by BypassDPI Smart Auto-Test 4.0 (Combo Profile)\n";
+    os << "-- Base fallback strategy: " << baseName << "\n\n";
+    os << "local function match_any(sni, list)\n";
+    os << "  for i = 1, #list do\n";
+    os << "    if dpi.match_domain(sni, list[i]) then return true end\n";
+    os << "  end\n";
+    os << "  return false\n";
+    os << "end\n\n";
+    os << "function on_tls_client_hello(ctx)\n";
+    os << "  local sni = ctx.sni or \"\"\n";
+    os << "  if sni == \"\" then return nil end\n\n";
+
+    std::unordered_set<std::string> emittedDomains;
+    for (const auto &r : rules) {
+        strategy_t st{};
+        if (!CmdlineParser::parse(r.cand_cmdline, &st, nullptr)) continue;
+        std::vector<std::string> uniqDoms;
+        for (const auto &d : r.domains) {
+            if (emittedDomains.insert(d).second) uniqDoms.push_back(d);
+        }
+        if (uniqDoms.empty()) continue;
+
+        os << "  -- " << r.host << " -> " << r.cand_name << " (" << r.latency_ms << "ms)\n";
+        os << "  if match_any(sni, { ";
+        for (size_t i = 0; i < uniqDoms.size(); ++i) {
+            if (i) os << ", ";
+            os << "\"" << uniqDoms[i] << "\"";
+        }
+        os << " }) then\n";
+        os << "    return dpi.run(\"" << luaMethodName(st.method) << "\", {"
+           << " ttl=" << static_cast<int>(st.fake_ttl)
+           << ", autottl=" << static_cast<int>(st.autottl_delta)
+           << ", split_pos=" << static_cast<int>(st.split_pos)
+           << ", repeats=" << static_cast<int>(st.repeats)
+           << ", frags=" << static_cast<int>(st.fragment_count)
+           << ", seqovl=" << static_cast<int>(st.seqovl)
+           << ", wssize=" << static_cast<int>(st.wssize)
+           << ", wssize_scale=" << static_cast<int>(st.wssize_scale)
+           << ", fooling=\"" << luaFoolingCsv(st.fooling) << "\"";
+        std::string tmod = luaTlsModCsv(st.tls_mod);
+        if (!tmod.empty()) os << ", tls_mod=\"" << tmod << "\"";
+        if (st.fake_host[0] != '\0') os << ", fake_host=\"" << st.fake_host << "\"";
+        os << " })\n";
+        os << "  end\n\n";
+    }
+
+    os << "  return nil -- fallback to base strategy\n";
+    os << "end\n";
+    return os.str();
+}
+
+void AppBackend::applyAutoCombo() {
+    if (m_autoTestRunning.load()) return;
+    int baseRow = -1;
+    std::vector<ComboRule> rules;
+    {
+        std::lock_guard<std::mutex> lk(m_comboMutex);
+        baseRow = m_lastComboBaseRow;
+        rules = m_lastComboRules;
+    }
+    const auto &cands = CmdlineParser::autoTestCandidates();
+    if (baseRow < 0 || baseRow >= static_cast<int>(cands.size()) || rules.empty()) {
+        emitJson(json({ {"type", "toast"}, {"level", "err"}, {"msg", "combo_empty"} }).dump());
+        return;
+    }
+
+    strategy_t baseStrat{};
+    if (!CmdlineParser::parse(cands[static_cast<size_t>(baseRow)].cmdline, &baseStrat, nullptr)) {
+        emitJson(json({ {"type", "toast"}, {"level", "err"}, {"msg", "combo_empty"} }).dump());
+        return;
+    }
+
+    std::string luaCode = generateComboLuaScript(cands[static_cast<size_t>(baseRow)].name, baseStrat, rules);
+    std::wstring scriptPath = scriptsDirW() + L"\\auto_combo.lua";
+    if (!atomicWriteFileUtf8(scriptPath, luaCode)) {
+        emitJson(json({ {"type", "toast"}, {"level", "err"}, {"msg", "combo_save_err"} }).dump());
+        return;
+    }
+
+    char errBuf[256] = {0};
+    int luaOk = engine_lua_load_file(wideToUtf8(scriptPath).c_str(), errBuf, sizeof(errBuf));
+    if (!luaOk) {
+        LOG_E("Combo Lua script load failed: %s", errBuf);
+        emitJson(json({ {"type", "toast"}, {"level", "err"}, {"msg", std::string(errBuf)} }).dump());
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(m_cfgMutex);
+        baseStrat.all_domains = m_cfg.all_domains ? 1 : 0;
+        m_cfg.active_preset = static_cast<int>(CmdlineParser::presets().size());
+        m_cfg.custom_cmdline = CmdlineParser::format(baseStrat);
+        m_strategy = baseStrat;
+        syncConfigFieldsFromStrategyLocked(baseStrat);
+        m_cfg.active_lua_script = "auto_combo.lua";
+        saveConfigLocked();
+    }
+
+    pushFullState();
+    if (engine_is_running()) {
+        enqueueEngineRestart(true);
+    } else {
+        startBypass();
+    }
+    LOG_S("Auto-Test 4.0 Combo Profile applied (%zu per-service rules -> scripts/auto_combo.lua)", rules.size());
+    emitJson(json({ {"type", "toast"}, {"level", "ok"}, {"msg", "combo_applied"} }).dump());
+}
+
+/* =========================================================================
+ * Windows Service Management (BypassDPIService)
+ * ========================================================================= */
+
+void AppBackend::emitServiceState(const std::string &errorMsg, const std::string &toastKey) {
+    bool installed = false, running = false;
+    BypassService::queryStatus(installed, running);
+    emitJson(json({
+        {"type", "service_state"},
+        {"installed", installed},
+        {"running", running},
+        {"busy", m_svcBusy.load()},
+        {"error", errorMsg}
+    }).dump());
+    if (!toastKey.empty()) {
+        emitJson(json({ {"type", "toast"}, {"level", errorMsg.empty() ? "ok" : "err"}, {"msg", toastKey} }).dump());
+    }
+}
+
+void AppBackend::serviceActionAsync(const std::string &action) {
+    if (m_svcBusy.exchange(true)) return;
+    emitServiceState();
+
+    spawnBg([this, action]() {
+        std::lock_guard<std::mutex> lk(m_svcMutex);
+        std::string err;
+        bool ok = false;
+        std::string toastKey;
+
+        if (action == "install") {
+            /* Останавливаем локальный движок и Telegram proxy перед запуском службы */
+            engine_stop();
+            if (engine_tg_proxy_is_running()) {
+                engine_tg_proxy_stop();
+                m_tgRunning.store(false);
+            }
+            {
+                std::lock_guard<std::mutex> clk(m_cfgMutex);
+                saveConfigLocked();
+            }
+            ok = BypassService::installAndStart(appDataDirW(), err);
+            toastKey = ok ? "svc_installed" : "svc_err";
+        } else if (action == "start") {
+            engine_stop();
+            if (engine_tg_proxy_is_running()) {
+                engine_tg_proxy_stop();
+                m_tgRunning.store(false);
+            }
+            BypassService::syncConfigFromUserDir(appDataDirW());
+            ok = BypassService::startService(err);
+            toastKey = ok ? "svc_started" : "svc_err";
+        } else if (action == "stop") {
+            ok = BypassService::stopService(err);
+            toastKey = ok ? "svc_stopped" : "svc_err";
+        } else if (action == "uninstall") {
+            ok = BypassService::uninstallService(err);
+            toastKey = ok ? "svc_removed" : "svc_err";
+        }
+
+        if (!ok && !err.empty()) {
+            LOG_E("Windows Service (%s) failed: %s", action.c_str(), err.c_str());
+        } else if (ok) {
+            LOG_S("Windows Service action '%s' completed", action.c_str());
+        }
+        m_svcBusy.store(false);
+        emitServiceState(ok ? "" : err, toastKey);
+    });
+}
+
 void AppBackend::startOnlineListDownload(const std::string &sourceName, const std::string &url, bool isIpList) {
     if (m_downloadingList.exchange(true)) return;
     if (m_autoTestRunning.load()) { m_downloadingList.store(false); return; }
@@ -1952,6 +3068,11 @@ void AppBackend::runAutoTest(std::vector<std::string> hosts, bool quickSetup, bo
         int bestPassed = -1;
         double bestAvg = 999999.0;
 
+        /* Smart Auto-Test 4.0: отслеживаем победителя отдельно по каждому заблокированному сайту */
+        std::vector<int> hostBestRow(hosts.size(), -1);
+        std::vector<int> hostBestMs(hosts.size(), 999999);
+        std::vector<std::vector<int>> matrixMs(cands.size(), std::vector<int>(hosts.size(), -1));
+
         for (size_t p = 0; p < cands.size(); ++p) {
             if (m_autoTestCancel.load() || m_shuttingDown.load()) { cancelled = true; break; }
             emitJson(json({
@@ -2015,7 +3136,15 @@ void AppBackend::runAutoTest(std::vector<std::string> hosts, bool quickSetup, bo
                 if (!tested[i]) {
                     hostCells.push_back({ {"host", hosts[i]}, {"ok", false}, {"ms", 0}, {"code", "SKIP"}, {"skipped", true} });
                 } else {
-                    if (results[i].ok) { passed++; totalMs += results[i].latency_ms; }
+                    if (results[i].ok) {
+                        passed++;
+                        totalMs += results[i].latency_ms;
+                        matrixMs[p][i] = results[i].latency_ms;
+                        if (hostBestRow[i] < 0 || results[i].latency_ms < hostBestMs[i]) {
+                            hostBestRow[i] = static_cast<int>(p);
+                            hostBestMs[i] = results[i].latency_ms;
+                        }
+                    }
                     hostCells.push_back({
                         {"host", hosts[i]},
                         {"ok", results[i].ok != 0},
@@ -2100,6 +3229,44 @@ void AppBackend::runAutoTest(std::vector<std::string> hosts, bool quickSetup, bo
             }
         }
 
+        /* Smart Auto-Test 4.0: собираем комбо-профиль (если комбинация стратегий пробивает БОЛЬШЕ сайтов, чем одна) */
+        int comboUnblocked = 0;
+        std::vector<ComboRule> comboRules;
+        json comboPlanJson = json::array();
+        if (!cancelled && bestRow >= 0 && !blockedIdx.empty()) {
+            for (size_t idx : blockedIdx) {
+                /* Если сам глобальный победитель bestRow пробивает этот сайт — отдельное правило не нужно */
+                if (matrixMs[static_cast<size_t>(bestRow)][idx] >= 0) {
+                    comboUnblocked++;
+                    continue;
+                }
+                int hr = hostBestRow[idx];
+                if (hr >= 0 && hr < static_cast<int>(cands.size())) {
+                    comboUnblocked++;
+                    ComboRule cr{};
+                    cr.host = hosts[idx];
+                    cr.domains = expandServiceDomains(hosts[idx]);
+                    cr.cand_row = hr;
+                    cr.cand_name = cands[static_cast<size_t>(hr)].name;
+                    cr.cand_cmdline = cands[static_cast<size_t>(hr)].cmdline;
+                    cr.latency_ms = hostBestMs[idx];
+                    comboPlanJson.push_back({
+                        {"host", probeTargetHostOnly(cr.host)},
+                        {"row", cr.cand_row},
+                        {"name", cr.cand_name},
+                        {"ms", cr.latency_ms}
+                    });
+                    comboRules.push_back(std::move(cr));
+                }
+            }
+        }
+        bool comboAvailable = (comboUnblocked > bestUnblocked && !comboRules.empty());
+        {
+            std::lock_guard<std::mutex> lk(m_comboMutex);
+            m_lastComboBaseRow = comboAvailable ? bestRow : -1;
+            m_lastComboRules = comboAvailable ? comboRules : std::vector<ComboRule>{};
+        }
+
         rememberEvent(m_lastAutoTestEvent, json({
             {"type", "autotest_done"},
             {"cancelled", cancelled},
@@ -2111,6 +3278,9 @@ void AppBackend::runAutoTest(std::vector<std::string> hosts, bool quickSetup, bo
             {"best_passed", bestPassed},
             {"best_total", static_cast<int>(hosts.size())},
             {"best_name", bestRow >= 0 ? cands[static_cast<size_t>(bestRow)].name : ""},
+            {"combo_available", comboAvailable},
+            {"combo_unblocked", comboUnblocked},
+            {"combo_plan", comboPlanJson},
             {"dns_warning", baseDnsErrs >= 2},
             {"stall16k_detected", baseStall16k >= 1},
             {"all_open_baseline", blockedIdx.empty()},
@@ -2582,8 +3752,40 @@ void AppBackend::handleMessage(const std::string &jsonText) {
             runAutoTest(std::move(hosts), quick, fastStop);
         } else if (cmd == "autotest_stop") {
             m_autoTestCancel.store(true);
+        } else if (cmd == "autotest_apply_combo") {
+            applyAutoCombo();
+        } else if (cmd == "update_check") {
+            checkUpdateAsync(false);
+        } else if (cmd == "update_download") {
+            downloadAndApplyUpdateAsync();
+        } else if (cmd == "service_install") {
+            serviceActionAsync("install");
+        } else if (cmd == "service_start") {
+            serviceActionAsync("start");
+        } else if (cmd == "service_stop") {
+            serviceActionAsync("stop");
+        } else if (cmd == "service_uninstall") {
+            serviceActionAsync("uninstall");
         } else if (cmd == "diag_run") {
             runDiagnosticsAsync();
+            emitDohState();
+        } else if (cmd == "doh_apply") {
+            std::string pid = j.value("provider", "cloudflare");
+            applySystemDohAsync(pid);
+        } else if (cmd == "doh_restore") {
+            restoreSystemDohAsync();
+        } else if (cmd == "doh_toggle_quick") {
+            std::string activeId, lastId;
+            {
+                std::lock_guard<std::mutex> lk(m_cfgMutex);
+                activeId = m_cfg.doh_active_id;
+                lastId = m_cfg.doh_last_id.empty() ? "cloudflare" : m_cfg.doh_last_id;
+            }
+            if (!activeId.empty()) {
+                restoreSystemDohAsync();
+            } else {
+                applySystemDohAsync(lastId);
+            }
         } else if (cmd == "open_url") {
             std::string u = j.value("url", "");
             if (isAllowedExternalUrl(u)) {
@@ -2679,7 +3881,7 @@ void AppBackend::handleMessage(const std::string &jsonText) {
                         outData = cmdStr;
                     } else {
                         outData = json({
-                            {"name", "BypassDPI 3.1 Profile"},
+                            {"name", "BypassDPI 3.2 Profile"},
                             {"cmdline", cmdStr},
                             {"hostlist", m_cfg.hostlist},
                             {"ip_ranges", m_cfg.ip_ranges}

@@ -3,6 +3,7 @@
 
 #include "strategy.h"
 #include <stddef.h>
+#include <wchar.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -83,6 +84,9 @@ extern "C" {
     int engine_test_host_https_ex(const char *host_or_path, int timeout_ms, host_probe_result_t *out_res);
     int engine_resolve_host_ipv4(const char *host, char *out_ip, int out_ip_len);
     int engine_http_get_text(const char *url, int timeout_ms, char **out_buf, size_t *out_len);
+    int engine_http_download_file(const char *url, const wchar_t *dest_path, int timeout_ms,
+                                  size_t max_bytes, char *out_sha256_hex, size_t out_sha256_cap);
+    int engine_sha256_file(const wchar_t *path, char *out_sha256_hex, size_t out_sha256_cap);
     void engine_cancel_http(void);
     void engine_reset_http_cancel(void);
     void engine_free_buf(char *buf);

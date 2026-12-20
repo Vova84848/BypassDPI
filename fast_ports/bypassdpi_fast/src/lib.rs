@@ -1,4 +1,4 @@
-//! `fast-anything` Rust hot-path implementations for BypassDPI 3.1.
+//! `fast-anything` Rust hot-path implementations for BypassDPI 3.2.
 //!
 //! Exports a minimal C11-compatible ABI (`#[no_mangle] pub unsafe extern "C"`)
 //! compiled as `bypassdpi_fast.dll` and dynamically loaded via `core/fast_bridge.h`.

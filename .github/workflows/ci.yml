@@ -1,0 +1,61 @@
+name: CI (Windows x64)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: MSVC x64 Release + CTest + Rust
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC x64 developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Verify toolchain
+        run: |
+          cmake --version
+          ninja --version
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo registry & target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            build/cargo-target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('fast_ports/bypassdpi_fast/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Configure CMake (Ninja + MSVC Release)
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build all targets (C11, C++17, Rust CFG)
+        run: cmake --build build
+
+      - name: Run full test suite (CTest + Rust locked tests)
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Package portable ZIP (CPack smoke test)
+        run: |
+          cpack --config build/CPackConfig.cmake -B dist
+          Get-ChildItem dist\*.zip | Select-Object Name, Length

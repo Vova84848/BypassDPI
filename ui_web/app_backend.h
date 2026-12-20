@@ -14,6 +14,33 @@
 #include <vector>
 #include <windows.h>
 
+struct DohAdapterBackup {
+    uint32_t if_index = 0;
+    std::string guid;
+    std::string name;
+    bool was_static = false;
+    std::string prev_servers; /* comma-separated IPv4s if was_static */
+};
+
+struct DohProviderSpec {
+    const char *id;
+    const char *name;
+    const char *doh_url;
+    const char *doh_host;
+    const char *primary_ip;   /* static anycast IP or fallback IP */
+    const char *secondary_ip; /* optional static secondary or fallback */
+    bool resolve_live;        /* true for dynamic hosts like comss/xbox/malw */
+};
+
+struct ComboRule {
+    std::string host;
+    std::vector<std::string> domains;
+    int cand_row = -1;
+    std::string cand_name;
+    std::string cand_cmdline;
+    int latency_ms = 0;
+};
+
 struct AppConfig {
     std::string lang = "ru";
     std::string theme = "obsidian";
@@ -57,6 +84,11 @@ struct AppConfig {
     /* AutoTest */
     int autotest_suite = 1;
     std::string autotest_hosts;
+
+    /* System DNS-over-HTTPS (1-click) */
+    std::string doh_active_id;
+    std::string doh_last_id = "cloudflare";
+    std::vector<DohAdapterBackup> doh_backup;
 };
 
 class AppBackend {
@@ -108,6 +140,17 @@ public:
     static std::wstring extractExePathFromShellCommand(const std::wstring &cmd);
     static std::wstring findTelegramClientExe();
     static bool openTelegramUri(HWND hwnd, const std::wstring &uri);
+    static const DohProviderSpec *findDohProvider(const std::string &id);
+    static bool isValidIpv4Literal(const std::string &ip);
+    static bool isPhysicalInternetAdapter(uint32_t ifType, const std::wstring &desc, const std::wstring &friendly);
+    static int compareSemVer(const std::string &a, const std::string &b);
+    static std::string extractExpectedSha256(const std::string &digestField, const std::string &releaseBody,
+                                             const std::string &assetName);
+    static bool isAllowedReleaseDownloadUrl(const std::string &url);
+    static std::vector<std::string> expandServiceDomains(const std::string &host);
+    static std::string generateComboLuaScript(const std::string &baseName, const strategy_t &baseStrat,
+                                              const std::vector<ComboRule> &rules);
+    static const char *appVersionString();
     static std::string wideToUtf8(const std::wstring &w);
     static std::wstring utf8ToWide(const std::string &s);
 
@@ -129,6 +172,15 @@ private:
     void runAutoTest(std::vector<std::string> hosts, bool quickSetup, bool fastStop = false);
     void startOnlineListDownload(const std::string &sourceName, const std::string &url, bool isIpList);
     void runDiagnosticsAsync();
+    void applySystemDohAsync(const std::string &providerId);
+    void restoreSystemDohAsync();
+    void emitDohState(const std::string &errorMsg = "", const std::string &toastKey = "");
+    void checkUpdateAsync(bool silent);
+    void downloadAndApplyUpdateAsync();
+    void emitUpdateState(const std::string &status = "", const std::string &errorMsg = "");
+    void applyAutoCombo();
+    void emitServiceState(const std::string &errorMsg = "", const std::string &toastKey = "");
+    void serviceActionAsync(const std::string &action);
     void runTelegramDcProbeAsync(const std::string &customDomain);
     void startTelegramAsync(bool silent, bool configureFw = true);
     void stopTelegramAsync(bool clearAutoStart);
@@ -140,8 +192,8 @@ private:
     static int countNonEmptyLines(const std::wstring &path);
     static std::string generateRandomPassword();
     static bool setWindowsAutostartTask(bool enable);
-    static void runHiddenProcess(const std::wstring &exe, const std::wstring &args,
-                                 DWORD timeoutMs = 5000, const std::atomic<bool> *cancelFlag = nullptr);
+    static DWORD runHiddenProcess(const std::wstring &exe, const std::wstring &args,
+                                  DWORD timeoutMs = 5000, const std::atomic<bool> *cancelFlag = nullptr);
 
     EmitFn m_emitFn;
     HWND m_hwnd = nullptr;
@@ -183,9 +235,28 @@ private:
     std::mutex m_tgOpMutex;
     std::mutex m_fwMutex;
 
-    /* Downloads & Diagnostics */
+    /* Downloads, Diagnostics, System DoH, Auto-Update, AutoTest Combo & Windows Service */
     std::atomic<bool> m_downloadingList{false};
     std::atomic<bool> m_diagRunning{false};
+    std::atomic<bool> m_dohBusy{false};
+    std::mutex m_dohMutex;
+
+    std::atomic<bool> m_updateBusy{false};
+    std::atomic<bool> m_updateCheckedOnce{false};
+    std::mutex m_updateMutex;
+    bool m_updateAvailable = false;
+    std::string m_updateLatestTag;
+    std::string m_updateReleaseUrl;
+    std::string m_updateDownloadUrl;
+    std::string m_updateAssetName;
+    std::string m_updateExpectedSha256;
+
+    std::mutex m_comboMutex;
+    int m_lastComboBaseRow = -1;
+    std::vector<ComboRule> m_lastComboRules;
+
+    std::atomic<bool> m_svcBusy{false};
+    std::mutex m_svcMutex;
 
     /* Bounded Log ring buffer + history for tray restore */
     struct LogEntry {
