@@ -1597,13 +1597,31 @@ void AppBackend::configureFirewallAsync(bool enable, int port) {
         runHiddenProcess(netshPath, L"advfirewall firewall delete rule name=\"BypassDPI Telegram Proxy (UDP)\"", 5000, &m_shuttingDown);
         if (enable && !m_shuttingDown.load()) {
             const std::wstring portStr = std::to_wstring(port);
+            /* Разрешаем входящие подключения из домашней подсети (remoteip=LocalSubnet) на ВСЕХ профилях
+             * (profile=any: Private, Domain и Public — Windows 10/11 по умолчанию часто ставит домашний Wi-Fi в Public!). */
             std::wstring addTcp = L"advfirewall firewall add rule name=\"BypassDPI Telegram Proxy\" dir=in action=allow protocol=TCP localport=" +
-                                  portStr + L" profile=private,domain";
-            runHiddenProcess(netshPath, addTcp, 5000, &m_shuttingDown);
-            /* BDPI-048: разрешаем входящий UDP для SOCKS5 UDP ASSOCIATE (голосовые звонки Telegram по LAN) */
-            std::wstring addUdp = L"advfirewall firewall add rule name=\"BypassDPI Telegram Proxy (UDP)\" dir=in action=allow protocol=UDP localport=" +
-                                  portStr + L" profile=private,domain";
-            runHiddenProcess(netshPath, addUdp, 5000, &m_shuttingDown);
+                                  portStr + L" remoteip=LocalSubnet profile=any";
+            DWORD tcpRc = runHiddenProcess(netshPath, addTcp, 5000, &m_shuttingDown);
+
+            /* BDPI-048: входящий UDP для SOCKS5 UDP ASSOCIATE (звонки Telegram по Wi-Fi биндятся на эфемерный UDP-порт,
+             * поэтому открываем UDP из LocalSubnet для самого BypassDPI.exe, а не только localport=1080). */
+            wchar_t exeBuf[MAX_PATH] = {0};
+            DWORD exeLen = GetModuleFileNameW(nullptr, exeBuf, MAX_PATH);
+            std::wstring addUdp;
+            if (exeLen > 0 && exeLen < MAX_PATH && !isReparsePointPath(std::wstring(exeBuf, exeLen))) {
+                addUdp = L"advfirewall firewall add rule name=\"BypassDPI Telegram Proxy (UDP)\" dir=in action=allow protocol=UDP program=\"" +
+                         std::wstring(exeBuf, exeLen) + L"\" remoteip=LocalSubnet profile=any";
+            } else {
+                addUdp = L"advfirewall firewall add rule name=\"BypassDPI Telegram Proxy (UDP)\" dir=in action=allow protocol=UDP localport=" +
+                         portStr + L" remoteip=LocalSubnet profile=any";
+            }
+            DWORD udpRc = runHiddenProcess(netshPath, addUdp, 5000, &m_shuttingDown);
+            if (tcpRc == 0 && udpRc == 0) {
+                LOG_I("Windows Firewall: Telegram LAN proxy allowed on TCP:%d + UDP (LocalSubnet, all profiles)", port);
+            } else {
+                LOG_W("Windows Firewall: failed to update Telegram LAN rules (tcp=%lu, udp=%lu)",
+                      static_cast<unsigned long>(tcpRc), static_cast<unsigned long>(udpRc));
+            }
         }
     });
 }

@@ -1140,7 +1140,8 @@ th.th-blocked::after{content:"";display:inline-block;width:6px;height:6px;border
           <div id="tgLanBody" style="display:none;margin-top:8px" class="row">
             <div class="qr-box" id="tgQrBox"></div>
             <div class="col" style="flex:1">
-              <div id="tgLanInfo" class="mono-input" style="color:var(--text2);line-height:1.65"></div>
+              <div id="tgLanInfo" class="mono-input" style="color:var(--text2);line-height:1.65;white-space:pre-line"></div>
+              <div class="hint" data-i="tg_lan_hint" style="max-width:none;text-align:left"></div>
               <button class="btn sm sky" id="tgCopyLanBtn" style="align-self:flex-start" data-i="copy"></button>
             </div>
           </div>
@@ -1478,6 +1479,7 @@ const I18N = {
     tg_hint:"Маскирует MTProto под браузерный WebSocket (kws*.web.telegram.org/apiws) + поддерживает стикеры, смайлики и звонки.",
     tg_lan_title:"РАЗДАЧА НА ТЕЛЕФОН ПО WI-FI (IPHONE / ANDROID)",
     tg_lan_chk:"Разрешить подключение по домашнему Wi-Fi (с логином/паролем и QR-кодом)",
+    tg_lan_hint:"Телефон должен быть подключён к тому же Wi-Fi роутеру, что и ПК (локальный IP 192.168.x.x не работает через мобильный интернет).",
     tg_port:"Локальный порт SOCKS5", tg_worker:"Свой Cloudflare Worker (опционально)", tg_test_dcs:"Проверить DC1–DC5",
     auto_title:"АВТОПОДБОР СТРАТЕГИЙ",
     auto_faststop:"Быстрый стоп при 100%",
@@ -1538,6 +1540,7 @@ const I18N = {
     tg_hint:"Masks MTProto as browser WebSocket (kws*.web.telegram.org/apiws) with stickers, emoji & UDP calls.",
     tg_lan_title:"SHARE TO PHONE OVER WI-FI (IPHONE / ANDROID)",
     tg_lan_chk:"Allow connections over local Wi-Fi (with username/password & QR code)",
+    tg_lan_hint:"Phone must be connected to the same Wi-Fi router as your PC (local 192.168.x.x does not work over mobile cellular data).",
     tg_port:"Local SOCKS5 port", tg_worker:"Custom Cloudflare Worker (optional)", tg_test_dcs:"Test DC1–DC5",
     auto_title:"STRATEGY AUTO-TEST",
     auto_faststop:"Fast stop at 100%",
