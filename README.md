@@ -2,7 +2,7 @@
 
 # BypassDPI 3.2
 
-**Сверхлёгкое Windows-приложение для обхода DPI и DNS-блокировок без VPN**
+**Сверхлёгкое Windows-приложение для обхода DPI, QUIC/HTTP3, DNS-блокировок и Telegram без VPN**
 
 [![CI (Windows x64)](https://github.com/Vova84848/BypassDPI/actions/workflows/ci.yml/badge.svg)](https://github.com/Vova84848/BypassDPI/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Vova84848/BypassDPI?color=10b981&label=Release)](https://github.com/Vova84848/BypassDPI/releases/latest)
@@ -11,7 +11,7 @@
 [![Telegram](https://img.shields.io/badge/Telegram-@hex__0x00x-26A5E4?logo=telegram)](https://t.me/hex_0x00x)
 [![License](https://img.shields.io/github/license/Vova84848/BypassDPI?color=64748b)](LICENSE)
 
-[**Скачать последний релиз (.zip)**](https://github.com/Vova84848/BypassDPI/releases/latest) · [**Сообщить о баге**](https://github.com/Vova84848/BypassDPI/issues/new/choose) · [**Telegram-канал автора**](https://t.me/hex_0x00x)
+[**⬇ Скачать последний релиз (.zip)**](https://github.com/Vova84848/BypassDPI/releases/latest) · [**🐞 Сообщить о баге**](https://github.com/Vova84848/BypassDPI/issues/new/choose) · [**✈ Telegram-канал автора**](https://t.me/hex_0x00x)
 
 [Русский](#русский) | [English](#english)
 
@@ -19,18 +19,53 @@
 
 ---
 
-## Почему BypassDPI?
+## Интерфейс
 
-| Возможность | Как реализовано в BypassDPI 3.2 |
-|---|---|
-| **Вес и память** | Архив **~1.5 МБ** (ноль Qt DLL), нативный **Win32 + WebView2**, в системном трее **~5 МБ RAM** |
-| **Сетевое ядро** | Чистый **C11 + WinDivert** + **Rust-ускоритель** (`bypassdpi_fast.dll`), техники **zapret2** (`HostFakeSplit`, `FakedDisorder + SeqOvl`, `WSSize`, `BadTS`, `Circular Auto-Bypass`), полная поддержка **IPv4 + IPv6** |
-| **Системный DoH в 1 клик** | Включение шифрованного DNS (Cloudflare `1.1.1.1`, Google `8.8.8.8`, AdGuard, Comss, Xbox-DNS, Malw) для всей Windows + кнопка **«Вернуть как было»** с бэкапом исходного DNS |
-| **Умный Автоподбор 4.0** | 22 стратегии, Baseline-сравнение, детектор 16 КБ троттлинга и **Комбо-профиль** (разные стратегии для YouTube / Discord / Roblox → автогенерация `scripts/auto_combo.lua`) |
-| **Служба Windows (без UAC)** | Нативная служба `BypassDPI.exe --service` — тихий старт ядра до входа в систему без всплывающих окон UAC |
-| **Telegram без VPN** | Встроенный Rust **SOCKS5 → WebSocket + UDP** прокси (стикеры, звонки, QR-код на телефон, автопоиск `Telegram` / `AyuGram` / `64Gram`) |
-| **Безопасность и доверие** | Открытый код, **автосборка релизов в GitHub Actions**, проверка **SHA-256** при автообновлении, **Control Flow Guard (`/guard:cf`)**, песочница **Lua 5.4.7** без `os`/`io`/`debug` |
-| **Дизайн** | **6 авторских тем** (Тёмный Изумруд, Светлый Фарфор, Космос, Аниме Сакура 🌸, Киберпанк ⚡, Океан) + подсказки `?` для каждой настройки |
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/dashboard-sakura.png" alt="Главная — тема Аниме Сакура" />
+      <p align="center"><sub><b>Главная (тема Аниме Сакура)</b> — 1 клик включения, QUIC/HTTP3, DoH и Telegram</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/autotest.png" alt="Автоподбор стратегий 4.0" />
+      <p align="center"><sub><b>Автоподбор 4.0</b> — 29 стратегий, Baseline, детект 16 КБ и Комбо-профиль</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/telegram.png" alt="Обход Telegram без VPN и Wi-Fi QR" />
+      <p align="center"><sub><b>Telegram без VPN</b> — WebSocket-прокси + раздача на iPhone/Android по Wi-Fi QR</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/stats-logs.png" alt="Статистика и живой журнал" />
+      <p align="center"><sub><b>Статистика и логи</b> — компактная KPI-полоса + живой журнал с фильтрами</sub></p>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Чем BypassDPI лучше `.bat`-сборок
+
+| Критерий | Обычные `.bat`-сборки | **BypassDPI 3.2** |
+|---|---|---|
+| **Запуск и интерфейс** | 15–20 консольных `.bat` файлов, перебор руками | **1 кнопка** в современном GUI с **6 темами**, вес архива **~1.5 МБ** (без Qt DLL) |
+| **Подбор стратегии** | Вручную перезапускать и проверять сайты | **Автоподбор 4.0 (29 стратегий)** с Baseline, детектом **16 КБ** и **Комбо-профилем (Lua)** |
+| **Потребление RAM в фоне** | Постоянная консоль или тяжёлый Electron/Qt | **~5 МБ RAM в трее** (WebView2 автоматически выгружается через 3 сек) |
+| **QUIC / HTTP3** | Обычно просто глушат UDP/443 | **Нативный обход QUIC/HTTP3 (`--quic=fake`, RFC 9001)** + Block / Fragment / Pass |
+| **Обход DNS-блокировок** | Нужно настраивать DoH руками в Windows/браузере | **Системный DoH в 1 клик** (Cloudflare, Google, AdGuard, Comss, GeoHide и др.) + **откат 1 кнопкой** |
+| **Telegram без VPN** | Отдельные сторонние утилиты | **Встроенный Rust WS-прокси** (стикеры, звонки UDP, **раздача на телефон по Wi-Fi QR**) |
+| **Автозапуск без UAC** | Всплывающее окно UAC после каждой перезагрузки | **Нативная служба Windows (`--service`)** — тихий старт до входа в систему |
+| **Обновления и доверие** | Ручная перекачка, непонятные бинарники | **Автообновление + SHA-256**, 100% сборка на **GitHub Actions** из открытого кода |
+
+---
+
+## Безопасность, антивирусы и VirusTotal
+
+- **100% прозрачная сборка:** каждый релизный `.zip` собирается **автоматически на серверах GitHub Actions** (`windows-latest`, MSVC x64 + Control Flow Guard `/guard:cf` + Rust) напрямую из этого открытого репозитория, без ручных правок на личном ПК.
+- **Проверка целостности:** к каждому релизу прилагаются `SHA256SUMS.txt` и прямые ссылки на **VirusTotal** для архива и `BypassDPI.exe`. Встроенное автообновление проверяет `SHA-256` перед распаковкой и удаляет файл при любом расхождении.
+- **Почему 2–4 антивируса могут срабатывать на архив?** Внутри лежит официальный подписанный драйвер перехвата пакетов **`WinDivert64.sys`** (его используют все DPI-утилиты — `zapret`, `GoodbyeDPI` и др.). Некоторые антивирусы помечают любой инструмент с WinDivert как `HackTool` / `PUA` — это ложное срабатывание. Вы всегда можете сверить хеш в `SHA256SUMS.txt` или собрать проект самостоятельно за 1 минуту (инструкция ниже).
 
 ---
 
@@ -38,21 +73,29 @@
 ## Быстрый старт за 15 секунд (скачал и запустил)
 
 > **Ничего устанавливать не нужно!**
-> Релизные архивы собираются автоматически на серверах **GitHub Actions** прямо из открытого исходного кода и уже содержат всё необходимое: `BypassDPI.exe`, `WinDivert`, `bypassdpi_fast.dll`, библиотеки Visual C++, профили и Lua-скрипты.
+> Просто скачай портативный архив со страницы релизов — внутри уже есть всё необходимое: `BypassDPI.exe`, `WinDivert`, `bypassdpi_fast.dll`, профили и Lua-скрипты.
 
-1. Скачай **`BypassDPI-v3.2-win64.zip`** со страницы [**Releases**](https://github.com/Vova84848/BypassDPI/releases/latest).
+1. Скачай **`BypassDPI-v3.2.2-win64.zip`** со страницы [**Releases**](https://github.com/Vova84848/BypassDPI/releases/latest).
 2. Распакуй архив целиком в любую папку (например, `C:\BypassDPI` — все `.dll`, `.sys`, `profiles/` и `scripts/` должны лежать рядом с `BypassDPI.exe`).
 3. Запусти **`BypassDPI.exe`** от имени администратора (UAC нужен для драйвера WinDivert).
-4. Нажми **«Подобрать лучший режим»** (Автоподбор 4.0) — и если сайты ругаются на `DNS`, нажми **«🛡 Включить системный DoH»** прямо на Главной!
-5. Для **Telegram без VPN** открой вкладку **Telegram**, включи прокси и нажми **«Подключить в Telegram (1 клик)»** (работает с Telegram Desktop, AyuGram, 64Gram, Kotatogram и др.).
-6. Чтобы не видеть окно UAC после перезагрузки ПК — открой **«Диагностика» → «Установить и запустить службу»**.
+4. Нажми **«Автоподбор»** (Автоподбор 4.0) — и если провайдер подменяет DNS, включи **«🛡 Системный DoH»** в 1 клик прямо на Главной!
+5. Для **Telegram без VPN** открой вкладку **Telegram**, включи прокси и нажми **«Подключить в Telegram (1 клик)»** (работает с Telegram Desktop, AyuGram, 64Gram, Kotatogram и др.) — или поставь галочку **Wi-Fi** и отсканируй QR-код с телефона в той же домашней сети.
+6. Чтобы не видеть окно UAC после перезагрузки ПК — открой **«Диагностика» → «Служба Windows» → «Установить и запустить службу»**.
 
 ### Системные требования
 - **Windows 10 / 11 (x64)** + права администратора
 - **Microsoft Edge WebView2 Runtime** (предустановлен в Windows 11 и современной Windows 10; если отсутствует на старой Windows 10 — [скачать с сайта Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/))
-- *Про антивирус:* некоторые антивирусы могут реагировать на драйвер перехвата пакетов `WinDivert64.sys` (используется во всех DPI-утилитах вроде zapret / GoodbyeDPI). При необходимости добавь папку с программой в исключения.
 
 ---
+
+## Что нового в v3.2.2
+
+- **📱 Починена раздача Telegram-прокси на телефон по Wi-Fi (iPhone / Android):**
+  - Исправлена блокировка Windows Firewall на домашних Wi-Fi сетях с профилем **`Public` (Общественная сеть)** — правила теперь создаются с `profile=any remoteip=LocalSubnet` (телефон подключается сразу из домашней подсети, порт не открывается в интернет).
+  - Исправлено UDP-правило брандмауэра для голосовых звонков Telegram (`SOCKS5 UDP ASSOCIATE` на динамическом порту).
+  - Исправлено отображение `Server / Port / User / Pass` в 4 аккуратные строки + добавлена подсказка про единый Wi-Fi роутер.
+- **📦 Прозрачные релизы с VirusTotal:**
+  - GitHub Actions теперь автоматически вычисляет `SHA-256` и для архива, и для `BypassDPI.exe`, и добавляет прямые ссылки на **VirusTotal** в описание каждого релиза.
 
 ## Что нового в v3.2.1
 
@@ -61,31 +104,25 @@
   - Исправлен полный пакет P0/P1 багов TCP/QUIC/UDP (IPv6 hop cache, `FOOL_MD5SIG`, TCP segmentation, `wssize_scale`, `pad=0` для Discord Voice/STUN/SRTP).
 - **🎨 Обновлённый интерфейс и иконки:**
   - Новая фирменная иконка приложения и 3 чётких состояния иконки в трее (обход ВКЛ / Telegram / ВЫКЛ).
-  - Кнопка проверки и установки обновлений прямо в заголовке окна вместо запутывающей иконки трея.
+  - Кнопка проверки и установки обновлений прямо в заголовке окна.
   - Объединённый экран **«Статистика и логи»** с компактной KPI-полосой и живым журналом с фильтрами (`Все` / `OK` / `WARN` / `ERR`), поиском и копированием.
   - Компактные читаемые названия всех 17 пресетов и 29 стратегий Автоподбора.
-- **🛠 Исправления стабильности:**
+- **🛠 Исправления стабильности (BUG-01..BUG-09):**
   - `reset_settings` больше не удаляет бэкап системного DNS (`doh_backup`), тему и системные флаги.
-  - Надёжный self-updater (ждёт реального завершения PID перед заменой файлов и проверяет `errorlevel`).
+  - Надёжный self-updater (ждёт фактического выхода PID перед заменой файлов и проверяет `errorlevel`).
   - Мгновенное обновление UI после быстрого Автоподбора и загрузки списков, корректные красные тосты ошибок, сохранение несохранённого ввода при клике по трею.
 
 ## Что нового в v3.2
 
-- **🛡 Системный DNS-over-HTTPS (DoH) в 1 клик:**
-  - Кнопка прямо на Главной (в Простом и Pro режимах) и во вкладке «Диагностика» — настраивает шифрованный DoH (`Cloudflare 1.1.1.1`, `Google 8.8.8.8`, `AdGuard`, `DNS.SB`, `Comss`, `Xbox-DNS`, `Malw`) через нативный `netsh` по числовому индексу адаптера (пропускает VPN/TUN-адаптеры).
-  - Сохраняет бэкап исходного DHCP/статического DNS — кнопка **«Вернуть как было»** полностью откатывает настройки назад.
-- **✨ Умный Автоподбор 4.0 (Комбо-профиль):**
-  - Если для YouTube лучше работает одна стратегия, а для Discord или Roblox — другая, Автоподбор автоматически собирает **Комбо-профиль** и по кнопке **«Применить комбо-профиль (Lua)»** генерирует и подключает готовый скрипт `scripts/auto_combo.lua`.
-- **⚙ Режим службы Windows (`BypassDPI.exe --service`):**
-  - Нативная служба Windows (`LocalSystem`), управляемая в 1 клик из вкладки «Диагностика» — тихий запуск обхода и Telegram-прокси до входа в систему без окон UAC (~4 МБ RAM, без WebView2).
-- **⬆ Автообновление из GitHub Releases + проверка SHA-256:**
-  - Тихая проверка новых релизов на GitHub, кнопка обновления в шапке и во вкладке «О программе», потоковая загрузка с нативной проверкой **SHA-256** (`BCrypt`) перед распаковкой и перезапуском.
-- **🤖 GitHub Actions CI/CD:**
-  - Автоматическая воспроизводимая сборка релизов, прогон всех тестов (`CTest` + Rust `--locked`) и генерация `SHA256SUMS.txt` прямо на серверах GitHub.
+- **🛡 Системный DNS-over-HTTPS (DoH) в 1 клик** + бэкап и откат исходного DNS.
+- **✨ Умный Автоподбор 4.0 (Комбо-профиль):** автогенерация `scripts/auto_combo.lua` под разные сервисы.
+- **⚙ Режим службы Windows (`BypassDPI.exe --service`)** — тихий старт без UAC (~4 МБ RAM).
+- **⬆ Автообновление из GitHub Releases + проверка SHA-256 (`BCrypt`)**.
+- **🤖 GitHub Actions CI/CD:** воспроизводимая сборка релизов, CTest и Rust `--locked` тесты.
 
-### Нашёл баг или не работает у твоего провайдера?
-- Открывай [**GitHub Issue (Баг-репорт)**](https://github.com/Vova84848/BypassDPI/issues/new?template=bug_report.yml) — приложи скриншот вкладок **«Диагностика»** и **«Автоподбор»** (или текст из **«Логи»**), и разберёмся.
-- Новости релизов и обратная связь в Telegram: [**@hex_0x00x**](https://t.me/hex_0x00x).
+### Нашёл баг или хочешь помочь с тестом на своём провайдере?
+- Открывай [**GitHub Issue**](https://github.com/Vova84848/BypassDPI/issues/new?template=bug_report.yml) — укажи своего провайдера и приложи скриншот **«Автоподбора»** или текст из **«Статистика и логи»**.
+- Новости релизов, бета-тесты и обратная связь в Telegram: [**@hex_0x00x**](https://t.me/hex_0x00x).
 
 ---
 
@@ -107,24 +144,17 @@ cpack --config build/CPackConfig.cmake -B dist
 
 > **Self-contained portable bundle (~1.5 MB zip, zero Qt DLLs), automatically built & tested on GitHub Actions!**
 
-1. Download **`BypassDPI-v3.2-win64.zip`** from [**Releases**](https://github.com/Vova84848/BypassDPI/releases/latest).
+1. Download **`BypassDPI-v3.2.2-win64.zip`** from [**Releases**](https://github.com/Vova84848/BypassDPI/releases/latest).
 2. Extract all files into any folder (keep `.dll`, `.sys`, `profiles/`, and `scripts/` next to `BypassDPI.exe`).
 3. Run **`BypassDPI.exe`** as Administrator.
-4. Click **Find best strategy** (Smart Auto-Test 4.0) — and click **Enable System DoH** if your ISP blocks/spoofs DNS.
-5. Open the **Telegram** tab for 1-click Telegram WS Proxy (auto-detects Telegram Desktop, AyuGram, 64Gram, Kotatogram) + Wi-Fi QR sharing.
-6. Optional: open **Diagnostics → Install & Start Service** to run silently at boot without UAC prompts.
+4. Click **Auto-Test** (Smart Auto-Test 4.0) — and click **System DoH** if your ISP blocks/spoofs DNS.
+5. Open the **Telegram** tab for 1-click Telegram WS Proxy (auto-detects Telegram Desktop, AyuGram, 64Gram, Kotatogram) + Wi-Fi QR sharing to iPhone/Android (works on both Private & Public Windows Wi-Fi profiles via `LocalSubnet` firewall rules).
+6. Optional: open **Diagnostics → Windows Service → Install & Start Service** to run silently at boot without UAC prompts.
 
-## What's New in v3.2
-
-- **1-Click System DoH + Restore:** configures Windows encrypted DNS-over-HTTPS (Cloudflare `1.1.1.1`, Google `8.8.8.8`, AdGuard, DNS.SB, Comss, Xbox-DNS, Malw) on physical Ethernet/Wi-Fi adapters with full backup & 1-click restore.
-- **Smart Auto-Test 4.0 (Combo Profile):** finds per-service winning strategies and auto-generates `scripts/auto_combo.lua` when combining strategies unblocks more sites than any single strategy.
-- **Native Windows Service (`--service`):** silent Session 0 background service without UAC prompts (~4 MB RAM, zero WebView2) managed directly from the Diagnostics tab.
-- **GitHub Auto-Update with SHA-256 Verification:** silent version check, 1-click download & strict `BCrypt` SHA-256 verification before applying updates.
-- **GitHub Actions CI/CD:** reproducible `windows-latest` builds, full `CTest` + Rust verification, and automated `SHA256SUMS.txt` publishing.
-
-### Found a Bug?
-- File a report via [**GitHub Issues**](https://github.com/Vova84848/BypassDPI/issues/new/choose) (attach Diagnostics / Auto-Test screenshot or Logs).
-- Author's Telegram channel: [**@hex_0x00x**](https://t.me/hex_0x00x).
+## Security & VirusTotal Transparency
+- Every release archive is built **reproducibly on GitHub Actions** directly from this open-source repository with `/guard:cf` (Control Flow Guard) and verified via `ctest` + Rust unit tests.
+- Release notes include `SHA256SUMS.txt` and direct **VirusTotal** links for both the `.zip` archive and `BypassDPI.exe`.
+- Note: 2–4 antivirus engines may flag `WinDivert64.sys` (the signed packet-filtering driver used by zapret / GoodbyeDPI) as `PUA/HackTool` — this is a standard false positive for DPI bypass tools.
 
 ## Building from Source
 

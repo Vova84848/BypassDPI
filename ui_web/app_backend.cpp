@@ -2204,7 +2204,7 @@ void AppBackend::restoreSystemDohAsync() {
  * ========================================================================= */
 
 const char *AppBackend::appVersionString() {
-    return "3.2.1";
+    return "3.2.2";
 }
 
 static bool parseSemVerTriplet(const std::string &s, int out[3]) {

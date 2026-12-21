@@ -547,7 +547,7 @@ static void test_web_backend_p3_config_and_sanitization() {
 
                 /* 3. Valid ping + get_status + set_preset + get_logs */
                 json ping = pipeRpc(json({{"token", token}, {"cmd", "ping"}}).dump());
-                WB_ASSERT(ping["ok"].get<bool>() == true && ping["version"] == "3.2.1");
+                WB_ASSERT(ping["ok"].get<bool>() == true && ping["version"] == "3.2.2");
 
                 json st = pipeRpc(json({{"token", token}, {"cmd", "get_status"}}).dump());
                 WB_ASSERT(st["ok"].get<bool>() == true && st.contains("stats") && st.contains("doh"));

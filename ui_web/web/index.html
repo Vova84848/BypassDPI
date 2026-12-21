@@ -747,7 +747,7 @@ th.th-blocked::after{content:"";display:inline-block;width:6px;height:6px;border
       </svg>
       <div class="dot" id="topDot"></div>
       <span class="brand">BypassDPI</span>
-      <span class="badge">v3.2.1</span>
+      <span class="badge">v3.2.2</span>
     </div>
     <button class="tb-pill" id="updateTopBtn" style="display:none;border-color:var(--accent-bd);color:var(--accent)"></button>
     <button class="tb-pill" id="themeBtn" title="Style / Theme">
@@ -1421,7 +1421,7 @@ th.th-blocked::after{content:"";display:inline-block;width:6px;height:6px;border
           <div class="mini-card col" style="gap:8px">
             <div class="row-between" style="flex-wrap:wrap;gap:8px">
               <strong style="font-size:12px" data-i="upd_title"></strong>
-              <span class="badge" id="updStatusTxt">v3.2.1</span>
+              <span class="badge" id="updStatusTxt">v3.2.2</span>
             </div>
             <div class="row" style="flex-wrap:wrap;gap:8px">
               <button class="btn sm" id="updCheckBtn" data-i="upd_check"></button>
@@ -2115,7 +2115,7 @@ function renderServiceUi(){
 }
 
 function renderUpdateUi(){
-  const u = S.upd || { available:false, current_version:"3.2.1", latest_version:"", busy:false, status:"" };
+  const u = S.upd || { available:false, current_version:"3.2.2", latest_version:"", busy:false, status:"" };
   const topBtn = $("updateTopBtn");
   const updIconBtn = $("btnUpdate");
   const instBtn = $("updInstallBtn");
@@ -2163,10 +2163,10 @@ function renderUpdateUi(){
       st.textContent = (S.lang==="ru" ? "Доступна " : "Available: ") + u.latest_version;
       st.style.color = "var(--ok)";
     } else if (u.status === "up_to_date") {
-      st.textContent = (S.lang==="ru" ? "Актуальная: v" : "Up to date: v") + (u.current_version || "3.2.1");
+      st.textContent = (S.lang==="ru" ? "Актуальная: v" : "Up to date: v") + (u.current_version || "3.2.2");
       st.style.color = "var(--ok)";
     } else {
-      st.textContent = "v" + (u.current_version || "3.2.1");
+      st.textContent = "v" + (u.current_version || "3.2.2");
       st.style.color = "var(--muted)";
     }
   }

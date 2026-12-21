@@ -67,32 +67,48 @@ jobs:
           }
 
           $sha = (Get-FileHash -Path $zip.FullName -Algorithm SHA256).Hash.ToUpperInvariant()
-          "$sha  $($zip.Name)" | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding ASCII
+          $exePath = "build\BypassDPI.exe"
+          $exeSha = if (Test-Path $exePath) { (Get-FileHash -Path $exePath -Algorithm SHA256).Hash.ToUpperInvariant() } else { "" }
+
+          $sumLines = @("$sha  $($zip.Name)")
+          if ($exeSha -ne "") { $sumLines += "$exeSha  BypassDPI.exe" }
+          ($sumLines -join "`n") | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding ASCII
 
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "zip_name=$($zip.Name)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "zip_path=$($zip.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "sha256=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "exe_sha256=$exeSha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-          Write-Host "Built $($zip.Name) ($($zip.Length) bytes), SHA-256: $sha"
+          Write-Host "Built $($zip.Name) ($($zip.Length) bytes), ZIP SHA-256: $sha, EXE SHA-256: $exeSha"
 
       - name: Generate Release Notes
         run: |
           $tag = "${{ steps.pkg.outputs.tag }}"
           $zipName = "${{ steps.pkg.outputs.zip_name }}"
           $sha = "${{ steps.pkg.outputs.sha256 }}"
+          $exeSha = "${{ steps.pkg.outputs.exe_sha256 }}"
+          $vtZip = "https://www.virustotal.com/gui/file/$($sha.ToLowerInvariant())"
+          $vtExe = if ($exeSha -ne "") { "https://www.virustotal.com/gui/file/$($exeSha.ToLowerInvariant())" } else { "" }
           $lines = @(
             "## BypassDPI $tag (Windows x64 Portable)",
             "",
-            "> Собрано автоматически на серверах **GitHub Actions** (``windows-latest``, MSVC x64 + Rust CFG, 100% CTest PASS).",
+            "> Собрано автоматически на серверах **GitHub Actions** (``windows-latest``, MSVC x64 + Control Flow Guard + Rust, 100% CTest PASS).",
             "",
             "### Установка / Quick Start",
             "1. Скачай **$zipName** ниже и распакуй целиком в любую папку (все ``.dll``, ``.sys``, ``profiles/`` и ``scripts/`` должны лежать рядом с ``BypassDPI.exe``).",
             "2. Запусти **BypassDPI.exe** от имени администратора.",
-            "3. Нажми большую кнопку включения, **«Подобрать лучший режим»** (Автоподбор 4.0) или **«Включить системный DoH»** в 1 клик.",
+            "3. Нажми кнопку включения, **«Автоподбор»** (29 стратегий + Комбо-профиль) или **«🛡 Системный DoH»** в 1 клик.",
             "",
-            "### Контрольная сумма / Checksum (SHA-256)",
-            "- ``$zipName``: ``$sha``",
+            "### Контрольные суммы и VirusTotal (SHA-256)",
+            "- ``$zipName``: ``$sha`` — [Проверить на VirusTotal]($vtZip)"
+          )
+          if ($exeSha -ne "") {
+            $lines += "- ``BypassDPI.exe``: ``$exeSha`` — [Проверить на VirusTotal]($vtExe)"
+          }
+          $lines += @(
+            "",
+            "> **Про антивирусы:** внутри лежит официальный драйвер перехвата пакетов ``WinDivert64.sys`` (как в zapret / GoodbyeDPI). 2–4 антивируса могут помечать его как PUA/HackTool — это стандартное ложное срабатывание. Бинарник собран напрямую из открытого кода на GitHub Actions.",
             "",
             "### Обратная связь / Баги",
             "- Сообщить о проблеме: [GitHub Issues](https://github.com/Vova84848/BypassDPI/issues/new/choose)",
