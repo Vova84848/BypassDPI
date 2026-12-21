@@ -99,6 +99,10 @@ extern "C" {
     int engine_lua_has_tls_hook(void);
     int engine_lua_has_udp_hook(void);
     void engine_lua_set_suspended(int suspended);
+    int engine_lua_dry_run_tls(const char *code, const char *sni,
+                               const strategy_t *base_strat,
+                               strategy_t *out_strat, int *out_action,
+                               char *err_buf, size_t err_buf_len);
 
     /* Самообучающийся Circular Auto-Failover (zapret2-style per-domain) */
     void engine_circular_reset(void);

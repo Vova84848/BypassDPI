@@ -1520,17 +1520,105 @@ static void test_p1_audit_regressions(void) {
 
         engine_build_windivert_filter(&st, 0, 0, flt, sizeof(flt));
         TEST_ASSERT(strncmp(flt, "!loopback and ", 14) == 0);
-        TEST_ASSERT(strstr(flt, "inbound and tcp.SrcPort == 443") == NULL);
+        TEST_ASSERT(strstr(flt, "inbound and ") == NULL);
         TEST_ASSERT(strstr(flt, "udp.PayloadLength == 148") == NULL);
+        TEST_ASSERT(strstr(flt, "tcp.DstPort == 2053") != NULL);
+        TEST_ASSERT(strstr(flt, "tcp.DstPort == 8443") != NULL);
+        {
+            const char *err_str = NULL;
+            UINT err_pos = 0;
+            char obj[1024];
+            TEST_ASSERT(WinDivertHelperCompileFilter(flt, WINDIVERT_LAYER_NETWORK, obj, sizeof(obj), &err_str, &err_pos));
+        }
 
-        /* Active Lua TLS hook MUST turn on inbound SYN-ACK capture for AutoTTL */
+        /* Active Lua TLS hook MUST turn on inbound SYN-ACK capture for AutoTTL (443 + alt TLS ports) */
         engine_build_windivert_filter(&st, 1, 0, flt, sizeof(flt));
         TEST_ASSERT(strncmp(flt, "!loopback and ", 14) == 0);
-        TEST_ASSERT(strstr(flt, "inbound and tcp.SrcPort == 443 and tcp.Syn and tcp.Ack") != NULL);
+        TEST_ASSERT(strstr(flt, "inbound and (tcp.SrcPort == 443") != NULL);
+        TEST_ASSERT(strstr(flt, "tcp.SrcPort == 8443) and tcp.Syn and tcp.Ack") != NULL);
+        {
+            const char *err_str = NULL;
+            UINT err_pos = 0;
+            char obj[1024];
+            TEST_ASSERT(WinDivertHelperCompileFilter(flt, WINDIVERT_LAYER_NETWORK, obj, sizeof(obj), &err_str, &err_pos));
+        }
 
         /* Active Lua UDP hook MUST turn on WG/UDP capture */
         engine_build_windivert_filter(&st, 0, 1, flt, sizeof(flt));
         TEST_ASSERT(strstr(flt, "udp.PayloadLength == 148") != NULL);
+    }
+
+    /* 3b. FOOL_MD5SIG (RFC 2385 TCP Option 19) on IPv4, IPv4+TS, IPv6, and hostfakesplit NAT-safety */
+    {
+        uint8_t orig4[128], out4[512];
+        uint8_t payload[24];
+        memset(payload, 0x5A, sizeof(payload));
+        build_ipv4_tcp_template(orig4, 20);
+        WINDIVERT_ADDRESS addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.Outbound = 1;
+
+        /* IPv4 no-options + FOOL_MD5SIG -> +20B TCP options, HdrLength=10, valid parse & untouched payload */
+        UINT out_len = 0;
+        TEST_ASSERT(build_fake_tcp_packet(orig4, 40, 100000, payload, sizeof(payload),
+                                          8, FOOL_MD5SIG, 0, out4, &out_len, &addr) == 1);
+        TEST_ASSERT(out_len == 40u + 20u + sizeof(payload));
+        PWINDIVERT_IPHDR p_ip = NULL;
+        PWINDIVERT_TCPHDR p_tcp = NULL;
+        PVOID p_pl = NULL;
+        UINT p_pl_len = 0;
+        TEST_ASSERT(WinDivertHelperParsePacket(out4, out_len, &p_ip, NULL, NULL, NULL, NULL,
+                                               &p_tcp, NULL, &p_pl, &p_pl_len, NULL, NULL));
+        TEST_ASSERT(p_ip != NULL && p_tcp != NULL && p_tcp->HdrLength == 10);
+        TEST_ASSERT(ntohl(p_tcp->SeqNum) == 100000u);
+        TEST_ASSERT(out4[40] == 1u && out4[41] == 1u && out4[42] == 19u && out4[43] == 18u);
+        TEST_ASSERT(p_pl_len == sizeof(payload) && memcmp(p_pl, payload, sizeof(payload)) == 0);
+
+        /* IPv4 WITH TCP Timestamp (52B header) + FOOL_MD5SIG|FOOL_BADTS -> 72B header (HdrLength=13), both applied */
+        uint8_t orig_ts[128];
+        memset(orig_ts, 0, sizeof(orig_ts));
+        memcpy(orig_ts, orig4, 40);
+        WINDIVERT_IPHDR *ip_ts = (WINDIVERT_IPHDR *)orig_ts;
+        WINDIVERT_TCPHDR *tcp_ts = (WINDIVERT_TCPHDR *)(orig_ts + 20);
+        tcp_ts->HdrLength = 8; /* 32B TCP header (12B opts) */
+        ip_ts->Length = htons(52 + 20);
+        orig_ts[40] = 1; orig_ts[41] = 1; orig_ts[42] = 8; orig_ts[43] = 10;
+        orig_ts[44] = 0x00; orig_ts[45] = 0x10; orig_ts[46] = 0x00; orig_ts[47] = 0x00; /* TSval = 1048576 */
+        out_len = 0;
+        TEST_ASSERT(build_fake_tcp_packet(orig_ts, 52, 100000, payload, sizeof(payload),
+                                          8, (fooling_flags_t)(FOOL_MD5SIG | FOOL_BADTS), 0, out4, &out_len, &addr) == 1);
+        TEST_ASSERT(out_len == 52u + 20u + sizeof(payload));
+        p_tcp = (PWINDIVERT_TCPHDR)(out4 + 20);
+        TEST_ASSERT(p_tcp->HdrLength == 13);
+        TEST_ASSERT(ntohl(p_tcp->SeqNum) == 100000u);
+        uint32_t patched_ts = ((uint32_t)out4[44] << 24) | ((uint32_t)out4[45] << 16) |
+                              ((uint32_t)out4[46] << 8)  | (uint32_t)out4[47];
+        TEST_ASSERT(patched_ts == (1048576u - 600000u));
+        TEST_ASSERT(out4[52] == 1u && out4[53] == 1u && out4[54] == 19u && out4[55] == 18u);
+
+        /* IPv6 + FOOL_MD5SIG -> +20B TCP options, ip6->Length updated */
+        uint8_t orig6[128], out6[512];
+        build_ipv6_tcp_template(orig6, 20);
+        out_len = 0;
+        TEST_ASSERT(build_fake_tcp_packet(orig6, 60, 500000, payload, sizeof(payload),
+                                          8, FOOL_MD5SIG, 0, out6, &out_len, &addr) == 1);
+        TEST_ASSERT(out_len == 60u + 20u + sizeof(payload));
+        PWINDIVERT_IPV6HDR p_ip6 = NULL;
+        TEST_ASSERT(WinDivertHelperParsePacket(out6, out_len, NULL, &p_ip6, NULL, NULL, NULL,
+                                               &p_tcp, NULL, &p_pl, &p_pl_len, NULL, NULL));
+        TEST_ASSERT(p_ip6 != NULL && p_tcp != NULL && p_tcp->HdrLength == 10);
+        TEST_ASSERT(ntohs(p_ip6->Length) == (uint16_t)(40u + sizeof(payload)));
+        TEST_ASSERT(out6[60] == 1u && out6[61] == 1u && out6[62] == 19u && out6[63] == 18u);
+
+        /* HostFakeSplit with FOOL_MD5SIG on Win10/11 without TCP TS MUST keep MD5SIG and NOT force BADSUM */
+        strategy_t hfs = strategy_preset_hostfakesplit();
+        hfs.fooling = (fooling_flags_t)(FOOL_MD5SIG | FOOL_BADTS);
+        uint8_t hfs_ttl = 0;
+        fooling_flags_t hfs_fool = FOOL_NONE;
+        resolve_hostfakesplit_params(&hfs, (PWINDIVERT_IPHDR)orig4, orig4, 40, (PWINDIVERT_TCPHDR)(orig4 + 20), 8, &hfs_ttl, &hfs_fool);
+        TEST_ASSERT((hfs_fool & FOOL_MD5SIG) != 0);
+        TEST_ASSERT((hfs_fool & FOOL_BADTS) == 0);
+        TEST_ASSERT((hfs_fool & FOOL_BADSUM) == 0);
     }
 
     /* 4. BDPI-028 & BDPI-030: DESYNC_FAKE on 2nd PQ segment (allow_fake=0, wssize=0, seqovl=0) returns 0 */
@@ -1792,7 +1880,382 @@ static void test_p3_audit_regressions(void) {
         strategy_t base = strategy_preset_split(), out;
         TEST_ASSERT(lua_engine_on_tls("youtube.com", "1.1.1.1", 12345, 443, 300, 0, &base, &out) == LUA_ACT_STRATEGY);
         TEST_ASSERT(out.method == DESYNC_FAKE_MULTIDISORDER && out.wssize == 1 && out.wssize_scale == 6);
+
+        /* 4. v3.2 MCP v2.0: isolated engine_lua_dry_run_tls must NOT disturb active g_L */
+        {
+            const char *dry_ok =
+                "function on_tls_client_hello(ctx)\n"
+                "  if dpi.match_domain(ctx.sni, 'googlevideo.com') then\n"
+                "    return dpi.run('hostfakesplit', { fake_host='ya.ru', fooling='md5sig,badts', wssize=1, wssize_scale=6 })\n"
+                "  end\n"
+                "  return nil\n"
+                "end\n";
+            strategy_t dry_out;
+            int dry_act = -1;
+            char dry_err[256] = {0};
+            TEST_ASSERT(engine_lua_dry_run_tls(dry_ok, "rr1---sn.googlevideo.com", &base, &dry_out, &dry_act, dry_err, sizeof(dry_err)) == 1);
+            TEST_ASSERT(dry_act == LUA_ACT_STRATEGY);
+            TEST_ASSERT(dry_out.method == DESYNC_HOSTFAKESPLIT);
+            TEST_ASSERT(dry_out.fooling == (fooling_flags_t)(FOOL_MD5SIG | FOOL_BADTS));
+            TEST_ASSERT(dry_out.wssize == 1 && dry_out.wssize_scale == 6);
+            TEST_ASSERT(strcmp(dry_out.fake_host, "ya.ru") == 0);
+
+            /* Syntax error fails cleanly with message */
+            dry_err[0] = '\0';
+            TEST_ASSERT(engine_lua_dry_run_tls("function broken(", "youtube.com", &base, &dry_out, &dry_act, dry_err, sizeof(dry_err)) == 0);
+            TEST_ASSERT(dry_err[0] != '\0');
+
+            /* Infinite loop trips sandbox instruction limit cleanly */
+            dry_err[0] = '\0';
+            TEST_ASSERT(engine_lua_dry_run_tls("function on_tls_client_hello() while true do end end", "youtube.com", &base, &dry_out, &dry_act, dry_err, sizeof(dry_err)) == 0);
+            TEST_ASSERT(dry_err[0] != '\0');
+
+            /* Active g_L must remain intact and unaffected */
+            TEST_ASSERT(engine_lua_is_active() == 1);
+            TEST_ASSERT(lua_engine_on_tls("youtube.com", "1.1.1.1", 12345, 443, 300, 0, &base, &out) == LUA_ACT_STRATEGY);
+            TEST_ASSERT(out.method == DESYNC_FAKE_MULTIDISORDER && out.wssize == 1 && out.wssize_scale == 6);
+        }
+
+        /* 5. v3.2 QUIC/HTTP3 RFC 9001 Fake Initial detection & packet build */
+        {
+            uint8_t qv1_init[32] = { 0xC3, 0x00, 0x00, 0x00, 0x01 };
+            uint8_t qv2_init[32] = { 0xD1, 0x6B, 0x33, 0x43, 0xCF };
+            uint8_t qv1_hs[32]   = { 0xE3, 0x00, 0x00, 0x00, 0x01 }; /* Handshake, not Initial */
+            uint8_t q_1rtt[32]   = { 0x43, 0x00, 0x00, 0x00, 0x01 }; /* Short Header */
+            TEST_ASSERT(is_quic_initial(qv1_init, sizeof(qv1_init)) == 1);
+            TEST_ASSERT(is_quic_initial(qv2_init, sizeof(qv2_init)) == 1);
+            TEST_ASSERT(is_quic_initial(qv1_hs, sizeof(qv1_hs)) == 0);
+            TEST_ASSERT(is_quic_initial(q_1rtt, sizeof(q_1rtt)) == 0);
+            TEST_ASSERT(is_quic_initial(qv1_init, 10) == 0);
+
+            uint8_t orig_q[128];
+            uint8_t fake_q[1500];
+            memset(orig_q, 0, sizeof(orig_q));
+            WINDIVERT_IPHDR *qip = (WINDIVERT_IPHDR *)orig_q;
+            qip->Version = 4;
+            qip->HdrLength = 5;
+            qip->Length = htons(28 + 64);
+            qip->TTL = 128;
+            qip->Protocol = IPPROTO_UDP;
+            qip->SrcAddr = ipv4_be("192.168.0.105");
+            qip->DstAddr = ipv4_be("162.159.136.232");
+            WINDIVERT_UDPHDR *qudp = (WINDIVERT_UDPHDR *)(orig_q + 20);
+            qudp->SrcPort = htons(54321);
+            qudp->DstPort = htons(443);
+            qudp->Length = htons(8 + 64);
+            orig_q[28] = 0xC3; orig_q[32] = 0x01; /* QUIC v1 */
+            WINDIVERT_ADDRESS qaddr;
+            memset(&qaddr, 0, sizeof(qaddr));
+            qaddr.Outbound = 1;
+
+            UINT flen = 0;
+            TEST_ASSERT(build_fake_quic_initial_packet(orig_q, 28, 6, fake_q, &flen, &qaddr) == 1);
+            TEST_ASSERT(flen == 28u + 1200u);
+            WINDIVERT_IPHDR *fqip = (WINDIVERT_IPHDR *)fake_q;
+            WINDIVERT_UDPHDR *fqudp = (WINDIVERT_UDPHDR *)(fake_q + 20);
+            TEST_ASSERT(fqip->TTL == 6);
+            TEST_ASSERT(ntohs(fqip->Length) == 28 + 1200);
+            TEST_ASSERT(ntohs(fqudp->Length) == 8 + 1200);
+            TEST_ASSERT(ntohs(fqip->Checksum) == compute_ipv4_hdr_checksum(fake_q, 20));
+            TEST_ASSERT(is_quic_initial(fake_q + 28, 1200) == 1);
+            /* Q-02: QUIC v2 input MUST produce 1200B QUIC v2 fake (0x6B3343CF) */
+            orig_q[28] = 0xD1; orig_q[29] = 0x6B; orig_q[30] = 0x33; orig_q[31] = 0x43; orig_q[32] = 0xCF;
+            UINT flen2 = 0;
+            TEST_ASSERT(build_fake_quic_initial_packet(orig_q, 28, 6, fake_q, &flen2, &qaddr) == 1);
+            TEST_ASSERT(flen2 == 28u + 1200u);
+            TEST_ASSERT(is_quic_initial(fake_q + 28, 1200) == 1);
+            TEST_ASSERT(fake_q[29] == 0x6B && fake_q[30] == 0x33 && fake_q[31] == 0x43 && fake_q[32] == 0xCF);
+        }
+
         engine_lua_unload();
+    }
+}
+
+static void test_quic_tcp_p0_audit_regressions(void) {
+    /* 1. T-01: FOOL_MD5SIG on IPv6 with Extension Headers (DestOpts + chained Hop-by-Hop/Routing) */
+    {
+        uint8_t orig6[256];
+        uint8_t out6[512];
+        memset(orig6, 0, sizeof(orig6));
+        orig6[0] = 0x60; /* IPv6 */
+        uint16_t ip6_plen = 8u + 20u + 100u; /* DestOpts(8) + TCP(20) + 100B payload */
+        orig6[4] = (uint8_t)(ip6_plen >> 8);
+        orig6[5] = (uint8_t)(ip6_plen & 0xFFu);
+        orig6[6] = 60u;  /* IPPROTO_DSTOPTS */
+        orig6[7] = 64u;
+        orig6[23] = 1u;  /* ::1 -> ::2 */
+        orig6[39] = 2u;
+        /* DestOpts (8B): NextHdr=TCP(6), HdrExtLen=0 (8B), PadN */
+        orig6[40] = IPPROTO_TCP;
+        orig6[41] = 0u;
+        orig6[42] = 1u;
+        orig6[43] = 4u;
+        WINDIVERT_TCPHDR *tcp = (WINDIVERT_TCPHDR *)(orig6 + 48);
+        tcp->SrcPort = htons(54321);
+        tcp->DstPort = htons(443);
+        tcp->HdrLength = 5;
+        tcp->Ack = 1;
+        tcp->SeqNum = htonl(0x20000000u);
+
+        TEST_ASSERT(find_ipv6_tcp_offset(orig6, 68u) == 48u);
+
+        WINDIVERT_ADDRESS addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.Outbound = 1;
+        const uint8_t fake_pl[] = { 'H','E','L','L','O','_','F','A','K','E' };
+        UINT out_len = 0;
+        TEST_ASSERT(build_fake_tcp_packet(orig6, 68u, 0x20000000u, fake_pl, 10u,
+                                          8u, FOOL_MD5SIG, 0, out6, &out_len, &addr) == 1);
+        TEST_ASSERT(out_len == 68u + 20u + 10u);
+
+        PWINDIVERT_IPV6HDR oip6 = NULL;
+        PWINDIVERT_TCPHDR otcp = NULL;
+        PVOID opl = NULL;
+        UINT opl_len = 0;
+        TEST_ASSERT(WinDivertHelperParsePacket(out6, out_len, NULL, &oip6, NULL, NULL, NULL,
+                                               &otcp, NULL, &opl, &opl_len, NULL, NULL));
+        TEST_ASSERT(oip6 != NULL && otcp != NULL && opl != NULL);
+        TEST_ASSERT((const uint8_t *)otcp - out6 == 48);
+        TEST_ASSERT(otcp->HdrLength == 10u); /* 20B base + 20B MD5SIG */
+        TEST_ASSERT(opl_len == 10u && memcmp(opl, fake_pl, 10u) == 0);
+        TEST_ASSERT(out6[40] == IPPROTO_TCP); /* DestOpts intact */
+        TEST_ASSERT(out6[68] == 1u && out6[69] == 1u && out6[70] == 19u && out6[71] == 18u);
+
+        /* Chained Hop-by-Hop(8) + Routing(16) + DestOpts(8) + TCP(20) = 92B header */
+        uint8_t chain[128];
+        memset(chain, 0, sizeof(chain));
+        chain[0] = 0x60;
+        chain[6] = 0u;   /* Hop-by-Hop */
+        chain[40] = 43u; chain[41] = 0u; /* Routing next, len=8 */
+        chain[48] = 60u; chain[49] = 1u; /* DestOpts next, len=16 */
+        chain[64] = IPPROTO_TCP; chain[65] = 0u; /* TCP next, len=8 */
+        TEST_ASSERT(find_ipv6_tcp_offset(chain, 92u) == 72u);
+        TEST_ASSERT(find_ipv6_tcp_offset(chain, 71u) == 0u); /* truncated safely rejected */
+    }
+
+    /* 2. Q-05: build_udp_padded_packet with zero_pad=1 appends 0x00 (RFC 9000 §12.2 safe for QUIC) */
+    {
+        uint8_t orig_q[128];
+        uint8_t padded[256];
+        memset(orig_q, 0, sizeof(orig_q));
+        WINDIVERT_IPHDR *qip = (WINDIVERT_IPHDR *)orig_q;
+        qip->Version = 4;
+        qip->HdrLength = 5;
+        qip->Length = htons(28 + 32);
+        qip->TTL = 128;
+        qip->Protocol = IPPROTO_UDP;
+        qip->SrcAddr = ipv4_be("192.168.1.10");
+        qip->DstAddr = ipv4_be("142.250.74.14");
+        WINDIVERT_UDPHDR *qudp = (WINDIVERT_UDPHDR *)(orig_q + 20);
+        qudp->SrcPort = htons(54321);
+        qudp->DstPort = htons(443);
+        qudp->Length = htons(8 + 32);
+        orig_q[28] = 0xC3; orig_q[32] = 0x01; /* QUIC v1 Initial */
+        WINDIVERT_ADDRESS qaddr;
+        memset(&qaddr, 0, sizeof(qaddr));
+        qaddr.Outbound = 1;
+
+        UINT plen = 0;
+        TEST_ASSERT(build_udp_padded_packet(orig_q, 28u + 32u, qudp, 16u, 1, padded, &plen, &qaddr) == 1);
+        TEST_ASSERT(plen == 28u + 48u);
+        for (UINT i = 28u + 32u; i < plen; i++) {
+            TEST_ASSERT(padded[i] == 0x00u);
+        }
+        WINDIVERT_IPHDR *pip = (WINDIVERT_IPHDR *)padded;
+        WINDIVERT_UDPHDR *pudp = (WINDIVERT_UDPHDR *)(padded + 20);
+        TEST_ASSERT(ntohs(pip->Length) == 28 + 48);
+        TEST_ASSERT(ntohs(pudp->Length) == 8 + 48);
+        TEST_ASSERT(ntohs(pip->Checksum) == compute_ipv4_hdr_checksum(padded, 20));
+    }
+
+    /* 3. T-02: engine_build_windivert_filter captures outbound tcp.Syn for AutoCircular & Lua TLS,
+     *    and per-IP wssize_scale_cache records/looks up IPv4 & IPv6 without affecting unrelated IPs */
+    {
+        char flt[1024];
+        strategy_t st = strategy_preset_hostfakesplit();
+        st.wssize_scale = 0;
+        st.syndata_on_syn = 0;
+        st.auto_circular = 1;
+        engine_build_windivert_filter(&st, 0, 0, flt, sizeof(flt));
+        TEST_ASSERT(strstr(flt, "tcp.Syn or") != NULL);
+        {
+            const char *err_str = NULL;
+            UINT err_pos = 0;
+            char obj[1024];
+            TEST_ASSERT(WinDivertHelperCompileFilter(flt, WINDIVERT_LAYER_NETWORK, obj, sizeof(obj), &err_str, &err_pos));
+        }
+
+        st.auto_circular = 0;
+        engine_build_windivert_filter(&st, 1, 0, flt, sizeof(flt));
+        TEST_ASSERT(strstr(flt, "tcp.Syn or") != NULL);
+        {
+            const char *err_str = NULL;
+            UINT err_pos = 0;
+            char obj[1024];
+            TEST_ASSERT(WinDivertHelperCompileFilter(flt, WINDIVERT_LAYER_NETWORK, obj, sizeof(obj), &err_str, &err_pos));
+        }
+
+        memset(g_wssize_scale_slots, 0, sizeof(g_wssize_scale_slots));
+        g_wssize_scale_cursor = 0;
+        WINDIVERT_IPHDR ip_gv, ip_other;
+        memset(&ip_gv, 0, sizeof(ip_gv));
+        memset(&ip_other, 0, sizeof(ip_other));
+        ip_gv.DstAddr = ipv4_be("142.250.74.14");
+        ip_other.DstAddr = ipv4_be("77.88.55.242");
+        wssize_scale_cache_record(&ip_gv, NULL, 6u);
+        TEST_ASSERT(wssize_scale_cache_lookup(&ip_gv, NULL) == 6u);
+        TEST_ASSERT(wssize_scale_cache_lookup(&ip_other, NULL) == 0u);
+
+        WINDIVERT_IPV6HDR ip6_gv;
+        memset(&ip6_gv, 0, sizeof(ip6_gv));
+        ip6_gv.DstAddr[0] = htonl(0x2a001450u);
+        wssize_scale_cache_record(NULL, &ip6_gv, 6u);
+        TEST_ASSERT(wssize_scale_cache_lookup(NULL, &ip6_gv) == 6u);
+    }
+}
+
+static void test_quic_tcp_p1_audit_regressions(void) {
+    /* 1. Q-01 / Q-02 / Q-03: RFC 9001 (v1) & RFC 9369 (v2) 1200B QUIC Initial SNI decryption via Windows CNG */
+    {
+        char sni1[128] = {0}, sni2[128] = {0};
+        _Static_assert(sizeof(g_fake_quic_initial_google) == 1200u, "RFC 9000 §14.1 QUIC v1 Initial must be >=1200B");
+        _Static_assert(sizeof(g_fake_quic_initial_v2_google) == 1200u, "RFC 9369 QUIC v2 Initial must be >=1200B");
+        TEST_ASSERT(extract_quic_initial_sni(g_fake_quic_initial_google, 1200u, sni1, sizeof(sni1)) == 1);
+        TEST_ASSERT(strcmp(sni1, "www.google.com") == 0);
+        TEST_ASSERT(extract_quic_initial_sni(g_fake_quic_initial_v2_google, 1200u, sni2, sizeof(sni2)) == 1);
+        TEST_ASSERT(strcmp(sni2, "www.google.com") == 0);
+
+        /* Corrupted AEAD tag must fail decryption cleanly (no crash, returns 0) */
+        uint8_t bad_q[1200];
+        memcpy(bad_q, g_fake_quic_initial_google, 1200u);
+        bad_q[1199] ^= 0xFFu;
+        char bad_sni[64] = {0};
+        TEST_ASSERT(extract_quic_initial_sni(bad_q, 1200u, bad_sni, sizeof(bad_sni)) == 0);
+
+        /* QUIC badsum option corrupts UDP checksum strictly AFTER CalcChecksums */
+        uint8_t orig_q[128], good_q[1500], badsum_q[1500];
+        memset(orig_q, 0, sizeof(orig_q));
+        WINDIVERT_IPHDR *qip = (WINDIVERT_IPHDR *)orig_q;
+        qip->Version = 4; qip->HdrLength = 5; qip->Length = htons(28 + 64);
+        qip->TTL = 128; qip->Protocol = IPPROTO_UDP;
+        qip->SrcAddr = ipv4_be("192.168.1.10"); qip->DstAddr = ipv4_be("142.250.74.14");
+        WINDIVERT_UDPHDR *qudp = (WINDIVERT_UDPHDR *)(orig_q + 20);
+        qudp->SrcPort = htons(54321); qudp->DstPort = htons(443); qudp->Length = htons(8 + 64);
+        orig_q[28] = 0xC3; orig_q[32] = 0x01;
+        WINDIVERT_ADDRESS qaddr;
+        memset(&qaddr, 0, sizeof(qaddr));
+        qaddr.Outbound = 1;
+        UINT l_good = 0, l_bad = 0;
+        TEST_ASSERT(build_fake_quic_initial_packet_ex(orig_q, 28, 6, 0, good_q, &l_good, &qaddr) == 1);
+        TEST_ASSERT(build_fake_quic_initial_packet_ex(orig_q, 28, 6, 1, badsum_q, &l_bad, &qaddr) == 1);
+        WINDIVERT_UDPHDR *u_good = (WINDIVERT_UDPHDR *)(good_q + 20);
+        WINDIVERT_UDPHDR *u_bad  = (WINDIVERT_UDPHDR *)(badsum_q + 20);
+        TEST_ASSERT(u_bad->Checksum != u_good->Checksum && u_bad->Checksum != 0u);
+
+        /* QUIC flow cache records allow/block decisions per 5-tuple */
+        memset(g_quic_flow_slots, 0, sizeof(g_quic_flow_slots));
+        g_quic_flow_cursor = 0;
+        quic_flow_record(qip, NULL, htons(54321), htons(443), 0);
+        TEST_ASSERT(quic_flow_lookup(qip, NULL, htons(54321), htons(443)) == 0);
+        TEST_ASSERT(quic_flow_lookup(qip, NULL, htons(54322), htons(443)) == -1);
+    }
+
+    /* 2. Q-04: WinDivert filter captures inbound QUIC Long Header (udp.SrcPort == 443) for QUIC AutoTTL */
+    {
+        char flt[1024];
+        strategy_t st = strategy_preset_fake_multidisorder();
+        st.quic_mode = QUIC_FAKE;
+        st.autottl_delta = 2;
+        engine_build_windivert_filter(&st, 0, 0, flt, sizeof(flt));
+        TEST_ASSERT(strstr(flt, "inbound and udp.SrcPort == 443 and udp.PayloadLength >= 20 and udp.Payload[0] >= 192") != NULL);
+        const char *err_str = NULL;
+        UINT err_pos = 0;
+        char obj[1024];
+        TEST_ASSERT(WinDivertHelperCompileFilter(flt, WINDIVERT_LAYER_NETWORK, obj, sizeof(obj), &err_str, &err_pos));
+    }
+
+    /* 3. Q-09: build_udp_ip_fragments assigns non-zero IP ID when original DF=1 packet has IP_ID == 0 */
+    {
+        uint8_t orig[128], sc[256], b1[256], b2[256];
+        memset(orig, 0, sizeof(orig));
+        WINDIVERT_IPHDR *ip = (WINDIVERT_IPHDR *)orig;
+        ip->Version = 4; ip->HdrLength = 5; ip->Length = htons(28 + 64);
+        ip->Id = 0; orig[6] = 0x40; orig[7] = 0x00; /* DF=1, ID=0 */
+        ip->TTL = 128; ip->Protocol = IPPROTO_UDP;
+        ip->SrcAddr = ipv4_be("192.168.1.10"); ip->DstAddr = ipv4_be("1.1.1.1");
+        WINDIVERT_UDPHDR *udp = (WINDIVERT_UDPHDR *)(orig + 20);
+        udp->SrcPort = htons(55555); udp->DstPort = htons(443); udp->Length = htons(8 + 64);
+        WINDIVERT_ADDRESS addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.Outbound = 1;
+        UINT l1 = 0, l2 = 0;
+        TEST_ASSERT(build_udp_ip_fragments(orig, 28 + 64, 20, sc, b1, &l1, b2, &l2, &addr) == 1);
+        uint16_t id1 = (uint16_t)(((uint16_t)b1[4] << 8) | b1[5]);
+        uint16_t id2 = (uint16_t)(((uint16_t)b2[4] << 8) | b2[5]);
+        TEST_ASSERT(id1 != 0u && id1 == id2);
+    }
+
+    /* 4. T-05: build_seqovl_clienthello(600) produces valid 600B TLS 1.3 ClientHello without 16 03 01 wraparound */
+    {
+        strategy_t st = strategy_preset_fake_multidisorder();
+        st.tls_mod = (uint8_t)(TLS_MOD_RND | TLS_MOD_RNDSNI);
+        _snprintf_s(st.fake_host, sizeof(st.fake_host), _TRUNCATE, "www.google.com");
+        uint8_t ovl[768];
+        UINT len = build_seqovl_clienthello(&st, NULL, 0, 600u, ovl, sizeof(ovl));
+        TEST_ASSERT(len == 600u);
+        UINT rec_len = ((UINT)ovl[3] << 8) | ovl[4];
+        UINT hs_len  = ((UINT)ovl[6] << 16) | ((UINT)ovl[7] << 8) | ovl[8];
+        TEST_ASSERT(rec_len + 5u == 600u);
+        TEST_ASSERT(hs_len + 9u == 600u);
+        /* Bytes 517..599 must be zero padding, NOT a wrapped 2nd TLS record header (16 03 01) */
+        TEST_ASSERT(ovl[517] == 0x00u && ovl[518] == 0x00u && ovl[599] == 0x00u);
+        UINT soff = 0, slen = 0;
+        TEST_ASSERT(c_find_sni(ovl, len, &soff, &slen) == 1);
+        TEST_ASSERT(slen == 14u && memcmp(ovl + soff, "www.google.com", 14u) == 0);
+    }
+
+    /* 5. T-06: prepare_faked_split_halves slices ONE consistent ClientHello with zero overlap and safe PQ tail */
+    {
+        strategy_t st = strategy_preset_hostfakesplit();
+        st.tls_mod = (uint8_t)(TLS_MOD_RND | TLS_MOD_RNDSNI);
+        st.fake_host[0] = '\0';
+        uint8_t f1[768], f2[768], combined[768];
+        UINT f1_len = 0, f2_len = 0;
+        prepare_faked_split_halves(&st, g_real_google_clienthello, 517u, 130u,
+                                   f1, sizeof(f1), &f1_len, f2, sizeof(f2), &f2_len);
+        TEST_ASSERT(f1_len == 130u && f2_len > 0u && f1_len + f2_len <= sizeof(combined));
+        memcpy(combined, f1, f1_len);
+        memcpy(combined + f1_len, f2, f2_len);
+        UINT rec_len = ((UINT)combined[3] << 8) | combined[4];
+        TEST_ASSERT(rec_len + 5u == f1_len + f2_len);
+        UINT soff = 0, slen = 0;
+        TEST_ASSERT(c_find_sni(combined, f1_len + f2_len, &soff, &slen) == 1);
+
+        /* PQ ClientHello with split_pos=1200 (> fch_len): f2 must be 0x00 padding, NOT 0x16 0x03 0x01 */
+        uint8_t pq_dummy[1600];
+        memset(pq_dummy, 0x41, sizeof(pq_dummy));
+        prepare_faked_split_halves(&st, pq_dummy, 1600u, 1200u,
+                                   f1, sizeof(f1), &f1_len, f2, sizeof(f2), &f2_len);
+        TEST_ASSERT(f2_len == 256u && f2[0] == 0x00u && f2[1] == 0x00u);
+    }
+
+    /* 6. T-07: AutoTTL short-path safety (hops=2, delta=2, min=3 -> eff_ttl=1 < hops) */
+    {
+        strategy_t st = strategy_preset_fake_multidisorder();
+        st.autottl_delta = 2; st.autottl_min = 3; st.autottl_max = 20; st.fake_ttl = 8;
+        uint32_t ip_short = ipv4_be("10.1.2.3");
+        hop_cache_record(ip_short, 62u); /* 64 - 62 = 2 hops */
+        WINDIVERT_IPHDR ih;
+        memset(&ih, 0, sizeof(ih));
+        ih.DstAddr = ip_short;
+        uint8_t eff2 = resolve_effective_fake_ttl(&st, &ih);
+        TEST_ASSERT(eff2 < 2u && eff2 >= 1u);
+
+        uint32_t ip_3hop = ipv4_be("10.1.2.4");
+        hop_cache_record(ip_3hop, 61u); /* 64 - 61 = 3 hops */
+        ih.DstAddr = ip_3hop;
+        uint8_t eff3 = resolve_effective_fake_ttl(&st, &ih);
+        TEST_ASSERT(eff3 < 3u && eff3 >= 1u);
     }
 }
 
@@ -1816,6 +2279,8 @@ int main(void) {
     RUN_TEST(test_p1_audit_regressions);
     RUN_TEST(test_p2_audit_regressions);
     RUN_TEST(test_p3_audit_regressions);
+    RUN_TEST(test_quic_tcp_p0_audit_regressions);
+    RUN_TEST(test_quic_tcp_p1_audit_regressions);
     printf("All %d core unit tests passed.\n", g_tests_passed);
     return 0;
 }

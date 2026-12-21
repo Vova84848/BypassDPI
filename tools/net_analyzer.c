@@ -10,6 +10,7 @@
 #include <windows.h>
 #include <iphlpapi.h>
 #include <icmpapi.h>
+#include <bcrypt.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -706,6 +707,201 @@ static int probe_stun(const char *host, uint16_t port, char *out_ext_ip, size_t 
     return 0;
 }
 
+static int na_hmac_sha256(const uint8_t *key, ULONG klen, const uint8_t *data, ULONG dlen, uint8_t out[32]) {
+    BCRYPT_ALG_HANDLE alg = NULL;
+    BCRYPT_HASH_HANDLE h = NULL;
+    int ok = 0;
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, NULL, BCRYPT_ALG_HANDLE_HMAC_FLAG) == 0) {
+        if (BCryptCreateHash(alg, &h, NULL, 0, (PUCHAR)key, klen, 0) == 0) {
+            if (BCryptHashData(h, (PUCHAR)data, dlen, 0) == 0 && BCryptFinishHash(h, out, 32u, 0) == 0) ok = 1;
+            BCryptDestroyHash(h);
+        }
+        BCryptCloseAlgorithmProvider(alg, 0);
+    }
+    return ok;
+}
+
+static int na_hkdf_expand_label(const uint8_t secret[32], const char *label, uint8_t *out, UINT olen) {
+    size_t llen = strlen(label);
+    uint8_t info[48];
+    UINT p = 0;
+    info[p++] = (uint8_t)((olen >> 8) & 0xFFu);
+    info[p++] = (uint8_t)(olen & 0xFFu);
+    info[p++] = (uint8_t)(6u + llen);
+    memcpy(info + p, "tls13 ", 6u); p += 6u;
+    memcpy(info + p, label, llen);  p += (UINT)llen;
+    info[p++] = 0u;
+    info[p++] = 1u;
+    uint8_t dig[32];
+    if (!na_hmac_sha256(secret, 32u, info, p, dig)) return 0;
+    memcpy(out, dig, olen);
+    return 1;
+}
+
+/* Q-07: Подлинный 1200-байтный RFC 9000/9001 QUIC v1 Initial с реальным SNI и ALPN="h3"
+ * (позволяет отличить блокировку всего UDP/443 от SNI-фильтрации QUIC на ТСПУ). */
+static int probe_quic_v1_initial_udp443(uint32_t ip_be, const char *sni, int *out_ms, uint8_t *out_first_byte) {
+    size_t slen = sni ? strlen(sni) : 0;
+    if (slen == 0 || slen > 200u) return 0;
+
+    /* 1. Собираем компактный TLS 1.3 ClientHello (без 5B record header) с SNI + ALPN="h3" + quic_transport_parameters */
+    uint8_t exts[384];
+    UINT ep = 0;
+    /* SNI (0x0000) */
+    uint16_t sni_list_len = (uint16_t)(slen + 3u);
+    uint16_t sni_ext_len  = (uint16_t)(slen + 5u);
+    exts[ep++] = 0x00; exts[ep++] = 0x00;
+    exts[ep++] = (uint8_t)(sni_ext_len >> 8);  exts[ep++] = (uint8_t)(sni_ext_len & 0xFFu);
+    exts[ep++] = (uint8_t)(sni_list_len >> 8); exts[ep++] = (uint8_t)(sni_list_len & 0xFFu);
+    exts[ep++] = 0x00;
+    exts[ep++] = (uint8_t)(slen >> 8);         exts[ep++] = (uint8_t)(slen & 0xFFu);
+    memcpy(exts + ep, sni, slen); ep += (UINT)slen;
+    /* supported_versions (0x002b): TLS 1.3 */
+    static const uint8_t kExtTail[] = {
+        0x00,0x2b, 0x00,0x03, 0x02, 0x03,0x04,
+        0x00,0x0a, 0x00,0x04, 0x00,0x02, 0x00,0x1d,
+        0x00,0x0d, 0x00,0x06, 0x00,0x04, 0x04,0x03, 0x08,0x04,
+        0x00,0x33, 0x00,0x26, 0x00,0x24, 0x00,0x1d, 0x00,0x20,
+        0x3a,0x7c,0x9e,0x21,0xf4,0xb8,0x05,0xd6,0x1c,0x4e,0x8a,0x92,0xb0,0x73,0x5f,0x14,
+        0xe8,0x29,0x6c,0x0a,0x4d,0x71,0xb3,0xe5,0x90,0x28,0xf6,0xc1,0xa7,0x3b,0x4e,0x19,
+        0x00,0x10, 0x00,0x05, 0x00,0x03, 0x02, 'h','3',
+        0x00,0x39, 0x00,0x0b,
+        0x01,0x02,0x75,0x30, /* max_idle_timeout=30000 */
+        0x04,0x04,0x80,0x10,0x00,0x00, /* initial_max_data=1MB */
+        0x0f,0x00 /* initial_source_connection_id="" */
+    };
+    if (ep + sizeof(kExtTail) > sizeof(exts)) return 0;
+    memcpy(exts + ep, kExtTail, sizeof(kExtTail));
+    ep += (UINT)sizeof(kExtTail);
+
+    uint8_t ch[512];
+    UINT cp = 4u;
+    ch[cp++] = 0x03; ch[cp++] = 0x03;
+    for (int i = 0; i < 32; i++) ch[cp++] = (uint8_t)(0x41 + i);
+    ch[cp++] = 0x00; /* session_id len */
+    ch[cp++] = 0x00; ch[cp++] = 0x04; ch[cp++] = 0x13; ch[cp++] = 0x01; ch[cp++] = 0x13; ch[cp++] = 0x02;
+    ch[cp++] = 0x01; ch[cp++] = 0x00; /* compression */
+    ch[cp++] = (uint8_t)(ep >> 8); ch[cp++] = (uint8_t)(ep & 0xFFu);
+    memcpy(ch + cp, exts, ep); cp += ep;
+    UINT hs_body = cp - 4u;
+    ch[0] = 0x01; ch[1] = (uint8_t)(hs_body >> 16); ch[2] = (uint8_t)(hs_body >> 8); ch[3] = (uint8_t)(hs_body & 0xFFu);
+
+    /* 2. Шифруем QUIC v1 Initial (1200B, PN=0, 2B PN) через BCrypt AES-128-GCM + ECB HP */
+    static const uint8_t kSaltV1[20] = {
+        0x38,0x76,0x2c,0xf7,0xf5,0x59,0x34,0xb3,0x4d,0x17,
+        0x9a,0xe6,0xa4,0xc8,0x0c,0xad,0xcc,0xbb,0x7f,0x0a
+    };
+    uint8_t dcid[8] = { 0x51,0xb2,0x8c,0x19,0x3f,0xe4,0x72,0x0d };
+    dcid[7] ^= (uint8_t)(ip_be & 0xFFu);
+
+    uint8_t init_sec[32], cli_sec[32], key[16], iv[12], hp[16];
+    if (!na_hmac_sha256(kSaltV1, 20u, dcid, 8u, init_sec) ||
+        !na_hkdf_expand_label(init_sec, "client in", cli_sec, 32u) ||
+        !na_hkdf_expand_label(cli_sec, "quic key", key, 16u) ||
+        !na_hkdf_expand_label(cli_sec, "quic iv",  iv,  12u) ||
+        !na_hkdf_expand_label(cli_sec, "quic hp",  hp,  16u)) {
+        return 0;
+    }
+
+    uint8_t pt[1164];
+    memset(pt, 0, sizeof(pt));
+    UINT pp = 0;
+    pt[pp++] = 0x06u; /* CRYPTO */
+    pt[pp++] = 0x00u; /* offset = 0 */
+    pt[pp++] = (uint8_t)(0x40u | ((cp >> 8) & 0x3Fu));
+    pt[pp++] = (uint8_t)(cp & 0xFFu);
+    if (pp + cp > sizeof(pt)) return 0;
+    memcpy(pt + pp, ch, cp);
+
+    uint8_t aad[20];
+    aad[0] = 0xC1u;
+    aad[1] = 0x00; aad[2] = 0x00; aad[3] = 0x00; aad[4] = 0x01;
+    aad[5] = 0x08; memcpy(aad + 6, dcid, 8u);
+    aad[14] = 0x00; aad[15] = 0x00; /* scid_len=0, token_len=0 */
+    aad[16] = 0x44; aad[17] = 0x9E; /* length = 1182 (2B pn + 1164B pt + 16B tag) */
+    aad[18] = 0x00; aad[19] = 0x00; /* pn = 0 */
+
+    uint8_t pkt[1200];
+    memcpy(pkt, aad, 20u);
+    uint8_t tag[16] = {0};
+
+    BCRYPT_ALG_HANDLE gcm_alg = NULL, ecb_alg = NULL;
+    BCRYPT_KEY_HANDLE hGcm = NULL, hHp = NULL;
+    int enc_ok = 0;
+    if (BCryptOpenAlgorithmProvider(&gcm_alg, BCRYPT_AES_ALGORITHM, NULL, 0) == 0 &&
+        BCryptSetProperty(gcm_alg, BCRYPT_CHAINING_MODE, (PUCHAR)BCRYPT_CHAIN_MODE_GCM,
+                          (ULONG)sizeof(BCRYPT_CHAIN_MODE_GCM), 0) == 0 &&
+        BCryptGenerateSymmetricKey(gcm_alg, &hGcm, NULL, 0, key, 16u, 0) == 0) {
+        BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO ai;
+        BCRYPT_INIT_AUTH_MODE_INFO(ai);
+        ai.pbNonce = iv; ai.cbNonce = 12u;
+        ai.pbAuthData = aad; ai.cbAuthData = 20u;
+        ai.pbTag = tag; ai.cbTag = 16u;
+        ULONG cb = 0;
+        if (BCryptEncrypt(hGcm, pt, (ULONG)sizeof(pt), &ai, NULL, 0, pkt + 20u, (ULONG)sizeof(pt), &cb, 0) == 0 &&
+            cb == (ULONG)sizeof(pt)) {
+            memcpy(pkt + 20u + sizeof(pt), tag, 16u);
+            enc_ok = 1;
+        }
+    }
+    if (hGcm) BCryptDestroyKey(hGcm);
+    if (gcm_alg) BCryptCloseAlgorithmProvider(gcm_alg, 0);
+    if (!enc_ok) return 0;
+
+    uint8_t mask[16] = {0};
+    enc_ok = 0;
+    if (BCryptOpenAlgorithmProvider(&ecb_alg, BCRYPT_AES_ALGORITHM, NULL, 0) == 0 &&
+        BCryptSetProperty(ecb_alg, BCRYPT_CHAINING_MODE, (PUCHAR)BCRYPT_CHAIN_MODE_ECB,
+                          (ULONG)sizeof(BCRYPT_CHAIN_MODE_ECB), 0) == 0 &&
+        BCryptGenerateSymmetricKey(ecb_alg, &hHp, NULL, 0, hp, 16u, 0) == 0) {
+        ULONG cb = 0;
+        if (BCryptEncrypt(hHp, pkt + 22u, 16u, NULL, NULL, 0, mask, 16u, &cb, 0) == 0 && cb == 16u) {
+            pkt[0]  ^= (mask[0] & 0x0Fu);
+            pkt[18] ^= mask[1];
+            pkt[19] ^= mask[2];
+            enc_ok = 1;
+        }
+    }
+    if (hHp) BCryptDestroyKey(hHp);
+    if (ecb_alg) BCryptCloseAlgorithmProvider(ecb_alg, 0);
+    if (!enc_ok) return 0;
+
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) return 0;
+    struct sockaddr_in dst;
+    memset(&dst, 0, sizeof(dst));
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons(443);
+    dst.sin_addr.S_un.S_addr = ip_be;
+    if (connect(s, (struct sockaddr *)&dst, sizeof(dst)) == SOCKET_ERROR) {
+        closesocket(s);
+        return 0;
+    }
+    ULONGLONG t0 = GetTickCount64();
+    if (send(s, (const char *)pkt, (int)sizeof(pkt), 0) == SOCKET_ERROR) {
+        closesocket(s);
+        return 0;
+    }
+    fd_set rfds;
+    FD_ZERO(&rfds);
+    FD_SET(s, &rfds);
+    struct timeval tv = { 1, 500000 };
+    if (select(0, &rfds, NULL, NULL, &tv) <= 0) {
+        closesocket(s);
+        return 0;
+    }
+    uint8_t resp[1500];
+    int rlen = recv(s, (char *)resp, sizeof(resp), 0);
+    ULONGLONG elapsed = GetTickCount64() - t0;
+    closesocket(s);
+    if (rlen > 0) {
+        if (out_first_byte) *out_first_byte = resp[0];
+        if (out_ms) *out_ms = (int)elapsed;
+        return 1;
+    }
+    return 0;
+}
+
 static int probe_quic_udp443(uint32_t ip_be, int *out_ms, uint8_t *out_first_byte) {
     uint8_t pkt[1200];
     memset(pkt, 0, sizeof(pkt));
@@ -921,19 +1117,25 @@ int main(int argc, char **argv) {
     if (stun_g_ok) report_printf(" (external=%s:%d, %dms)", ext_ip, ext_port, stun_ms);
     report_printf("\n");
 
-    int quic_cf_ok = 0, quic_yt_ok = 0;
+    int quic_cf_ok = 0, quic_yt_ok = 0, quic_cf_sni_ok = 0, quic_yt_sni_ok = 0;
     if (resolved_ips[6] != 0) { // cloudflare.com
-        int qms = 0; uint8_t fb = 0;
+        int qms = 0, ims = 0; uint8_t fb = 0, ifb = 0;
         quic_cf_ok = probe_quic_udp443(resolved_ips[6], &qms, &fb);
-        report_printf("  QUIC cloudflare.com:443       -> %s", quic_cf_ok ? "OK" : "DROP/TIMEOUT");
+        quic_cf_sni_ok = probe_quic_v1_initial_udp443(resolved_ips[6], "cloudflare.com", &ims, &ifb);
+        report_printf("  QUIC cloudflare.com:443 (VN)  -> %s", quic_cf_ok ? "OK" : "DROP/TIMEOUT");
         if (quic_cf_ok) report_printf(" (reply_byte=0x%02x, %dms)", (unsigned)fb, qms);
+        report_printf("\n  QUIC cloudflare.com:443 (SNI) -> %s", quic_cf_sni_ok ? "OK (Server Initial)" : "DPI_DROP/TIMEOUT");
+        if (quic_cf_sni_ok) report_printf(" (reply_byte=0x%02x, %dms)", (unsigned)ifb, ims);
         report_printf("\n");
     }
     if (resolved_ips[2] != 0) { // youtube.com
-        int qms = 0; uint8_t fb = 0;
+        int qms = 0, ims = 0; uint8_t fb = 0, ifb = 0;
         quic_yt_ok = probe_quic_udp443(resolved_ips[2], &qms, &fb);
-        report_printf("  QUIC youtube.com:443          -> %s", quic_yt_ok ? "OK" : "DROP/TIMEOUT");
+        quic_yt_sni_ok = probe_quic_v1_initial_udp443(resolved_ips[2], "youtube.com", &ims, &ifb);
+        report_printf("  QUIC youtube.com:443    (VN)  -> %s", quic_yt_ok ? "OK" : "DROP/TIMEOUT");
         if (quic_yt_ok) report_printf(" (reply_byte=0x%02x, %dms)", (unsigned)fb, qms);
+        report_printf("\n  QUIC youtube.com:443    (SNI) -> %s", quic_yt_sni_ok ? "OK (Server Initial)" : "DPI_DROP/TIMEOUT");
+        if (quic_yt_sni_ok) report_printf(" (reply_byte=0x%02x, %dms)", (unsigned)ifb, ims);
         report_printf("\n");
     }
 

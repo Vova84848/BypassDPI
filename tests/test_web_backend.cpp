@@ -32,7 +32,36 @@ static int g_passed = 0;
 
 static void test_web_cmdline_presets_and_fuzz() {
     const auto &presets = CmdlineParser::presets();
-    WB_ASSERT(presets.size() == 13);
+    WB_ASSERT(presets.size() == 17);
+    {
+        strategy_t qf{};
+        std::string qerr;
+        WB_ASSERT(CmdlineParser::parse("--dpi-desync=fake,multisplit --quic=fake", &qf, &qerr));
+        WB_ASSERT(qf.quic_mode == QUIC_FAKE);
+        WB_ASSERT(CmdlineParser::format(qf).find("--quic=fake") != std::string::npos);
+        strategy_t p16 = CmdlineParser::presetStrategy(16);
+        WB_ASSERT(p16.quic_mode == QUIC_FAKE && p16.method == DESYNC_FAKE_MULTISPLIT);
+
+        /* Q-08: format() must preserve TTL/AutoTTL/Repeats for --quic=fake and --wgobfs with non-fake TCP methods */
+        const char *udpFakeCmds[] = {
+            "--dpi-desync=split --dpi-desync-ttl=6 --dpi-desync-autottl=2:3-20 --dpi-desync-repeats=8 --quic=fake",
+            "--dpi-desync=none --dpi-desync-ttl=5 --dpi-desync-repeats=7 --quic=fake",
+            "--dpi-desync=multisplit --dpi-desync-fragments=16 --dpi-desync-ttl=6 --dpi-desync-autottl=2:3-20 --wgobfs --quic=pass"
+        };
+        for (const char *cmd : udpFakeCmds) {
+            strategy_t a{}, b{};
+            WB_ASSERT(CmdlineParser::parse(cmd, &a, &qerr));
+            std::string fmt = CmdlineParser::format(a);
+            WB_ASSERT(CmdlineParser::parse(fmt, &b, &qerr));
+            WB_ASSERT(a.fake_ttl == b.fake_ttl);
+            WB_ASSERT(a.autottl_delta == b.autottl_delta);
+            WB_ASSERT(a.quic_mode == b.quic_mode);
+            WB_ASSERT(a.wgobfs == b.wgobfs);
+            if (a.quic_mode == QUIC_FAKE) {
+                WB_ASSERT(a.repeats == b.repeats);
+            }
+        }
+    }
     for (int i = 0; i < static_cast<int>(presets.size()); ++i) {
         strategy_t p1{}, p2{};
         std::string err;
@@ -84,15 +113,33 @@ static void test_web_cmdline_presets_and_fuzz() {
         WB_ASSERT(!AppBackend::isAllowedExternalUrl("file:///C:/Windows/win.ini"));
     }
 
-    /* All 22 modernized AutoTest candidates must parse cleanly and round-trip */
+    /* FOOL_MD5SIG CLI parse/format & UI fooling_mode round-trip */
+    {
+        strategy_t m1{}, m2{};
+        WB_ASSERT(CmdlineParser::parse("--dpi-desync=hostfakesplit --dpi-desync-fooling=md5sig,badts --dpi-desync-fake-host=ozon.ru", &m1, &err));
+        WB_ASSERT(m1.fooling == (FOOL_MD5SIG | FOOL_BADTS));
+        WB_ASSERT(CmdlineParser::foolingModeFromFlags(FOOL_MD5SIG) == 9);
+        WB_ASSERT(CmdlineParser::foolingModeFromFlags(static_cast<fooling_flags_t>(FOOL_MD5SIG | FOOL_BADTS)) == 10);
+        WB_ASSERT(CmdlineParser::foolingModeFromFlags(static_cast<fooling_flags_t>(FOOL_MD5SIG | FOOL_BADSEQ)) == 11);
+        WB_ASSERT(CmdlineParser::flagsFromFoolingMode(10, FOOL_NONE) == static_cast<fooling_flags_t>(FOOL_MD5SIG | FOOL_BADTS));
+        std::string f = CmdlineParser::format(m1);
+        WB_ASSERT(f.find("md5sig") != std::string::npos);
+        WB_ASSERT(CmdlineParser::parse(f, &m2, &err));
+        WB_ASSERT(m2.fooling == (FOOL_MD5SIG | FOOL_BADTS));
+    }
+
+    /* All 29 modernized AutoTest candidates (incl. native QUIC/HTTP3) must parse cleanly and round-trip */
     const auto &cands = CmdlineParser::autoTestCandidates();
-    WB_ASSERT(cands.size() == 22);
+    WB_ASSERT(cands.size() == 29);
+    int quicFakeCands = 0;
     for (const auto &c : cands) {
         strategy_t cs1{}, cs2{};
         WB_ASSERT(CmdlineParser::parse(c.cmdline, &cs1, &err));
         WB_ASSERT(CmdlineParser::parse(CmdlineParser::format(cs1), &cs2, &err));
         WB_ASSERT(cs1.method == cs2.method && cs1.wssize == cs2.wssize && cs1.seqovl == cs2.seqovl);
+        if (cs1.quic_mode == QUIC_FAKE) quicFakeCands++;
     }
+    WB_ASSERT(quicFakeCands >= 1);
 
     /* Probe error classification & Lua suspend sanity */
     host_probe_result_t pr{};
@@ -133,7 +180,7 @@ static void test_web_backend_chaos_json_and_flood() {
         backend.handleMessage(R"({"cmd":"ready"})");
         WB_ASSERT(emitted.load() > 0);
 
-        for (int i = 0; i < 13; ++i) {
+        for (int i = 0; i < 16; ++i) {
             backend.handleMessage(json({{"cmd","set_preset"},{"index",i}}).dump());
             backend.handleMessage(json({{"cmd","set_lang"},{"lang",(i&1)?"en":"ru"}}).dump());
             backend.handleMessage(json({{"cmd","set_pro_mode"},{"pro",(i&1)!=0}}).dump());
@@ -286,8 +333,11 @@ static void test_web_backend_p3_config_and_sanitization() {
         WB_ASSERT(!AppBackend::openTelegramUri(nullptr, L"tg://socks?server=127.0.0.1\" --evil"));
 
         /* System DoH provider allowlist, IPv4 validator, and physical adapter filter */
-        for (const char *pid : { "cloudflare", "google", "adguard", "dnssb", "comss", "xbox", "malw" }) {
-            WB_ASSERT(AppBackend::findDohProvider(pid) != nullptr);
+        for (const char *pid : { "cloudflare", "google", "quad9", "adguard", "dnssb", "geohide", "comss", "malw", "xbox" }) {
+            const DohProviderSpec *spec = AppBackend::findDohProvider(pid);
+            WB_ASSERT(spec != nullptr);
+            WB_ASSERT(AppBackend::isValidIpv4Literal(spec->primary_ip));
+            WB_ASSERT(AppBackend::isValidIpv4Literal(spec->secondary_ip));
         }
         WB_ASSERT(AppBackend::findDohProvider("") == nullptr);
         WB_ASSERT(AppBackend::findDohProvider("cloudflare && calc") == nullptr);
@@ -357,6 +407,39 @@ static void test_web_backend_p3_config_and_sanitization() {
             WB_ASSERT(lua_engine_on_tls("example.org", "1.1.1.1", 50002, 443, 400, 0, &baseStrat, &out3) == LUA_ACT_FALLTHROUGH);
             engine_lua_unload();
         }
+
+        /* Bundled scripts/*.lua syntax & runtime sanity in Lua 5.4.7 sandbox */
+        {
+            strategy_t baseStrat = CmdlineParser::presetStrategy(0);
+            strategy_t out{};
+            char errBuf[256] = {0};
+            uint8_t reps = 0, ttl = 0, pad = 0;
+
+            WB_ASSERT(lua_engine_load_file("scripts\\zapret2_smart.lua", errBuf, sizeof(errBuf)) == 1);
+            WB_ASSERT(lua_engine_on_tls("rr1---sn.googlevideo.com", "1.1.1.1", 50000, 443, 400, 0, &baseStrat, &out) == LUA_ACT_STRATEGY);
+            WB_ASSERT(out.method == DESYNC_HOSTFAKESPLIT && out.wssize == 1 && out.wssize_scale == 6 &&
+                      out.fooling == static_cast<fooling_flags_t>(FOOL_MD5SIG | FOOL_BADTS));
+            WB_ASSERT(lua_engine_on_tls("www.youtube.com", "1.1.1.1", 50001, 443, 400, 0, &baseStrat, &out) == LUA_ACT_STRATEGY);
+            WB_ASSERT(out.method == DESYNC_FAKE_MULTISPLIT && out.seqovl == 600);
+            WB_ASSERT(lua_engine_on_tls("cloudflare-dns.com", "1.1.1.1", 50002, 443, 400, 0, &baseStrat, &out) == LUA_ACT_STRATEGY);
+            WB_ASSERT(out.method == DESYNC_FAKE_MULTIDISORDER);
+            WB_ASSERT(lua_engine_on_udp("162.159.135.234", 55000, 19300, 74, 0, 0, 0, &reps, &ttl, &pad) == LUA_ACT_UDP_FAKE);
+            WB_ASSERT(reps == 6 && pad == 0); /* Q-10: pad=0 prevents breaking Discord Voice/STUN/SRTP */
+
+            WB_ASSERT(lua_engine_load_file("scripts\\anti_16kb_throttle.lua", errBuf, sizeof(errBuf)) == 1);
+            WB_ASSERT(lua_engine_on_tls("chatgpt.com", "1.1.1.1", 50003, 443, 400, 0, &baseStrat, &out) == LUA_ACT_STRATEGY);
+            WB_ASSERT(out.method == DESYNC_FAKEDDISORDER && out.seqovl == 180 && out.wssize == 1 && out.wssize_scale == 6);
+
+            WB_ASSERT(lua_engine_load_file("scripts\\hostfakesplit_ru.lua", errBuf, sizeof(errBuf)) == 1);
+            WB_ASSERT(lua_engine_on_tls("discord.com", "1.1.1.1", 50004, 443, 400, 0, &baseStrat, &out) == LUA_ACT_STRATEGY);
+            WB_ASSERT(out.method == DESYNC_HOSTFAKESPLIT && out.fake_host[0] != '\0');
+
+            WB_ASSERT(lua_engine_load_file("scripts\\udp_gaming_wg.lua", errBuf, sizeof(errBuf)) == 1);
+            WB_ASSERT(lua_engine_on_udp("162.159.135.234", 55000, 19310, 74, 0, 0, 0, &reps, &ttl, &pad) == LUA_ACT_UDP_FAKE);
+            WB_ASSERT(reps == 6 && pad == 0); /* Q-10: pad=0 prevents breaking Discord Voice/STUN/SRTP */
+            WB_ASSERT(lua_engine_on_udp("1.1.1.1", 55000, 443, 1200, 0, 1, 0, &reps, &ttl, &pad) == LUA_ACT_DROP);
+            engine_lua_unload();
+        }
     }
 
     /* 2. BDPI-051: per-field type-safe loadConfig preserves valid fields when one field has wrong JSON type */
@@ -365,7 +448,7 @@ static void test_web_backend_p3_config_and_sanitization() {
         const std::string mixedJson = R"JSON({
             "lang": "en",
             "theme": "ocean",
-            "active_preset": 13,
+            "active_preset": 17,
             "custom_cmdline": "--dpi-desync=fake --dpi-desync-ttl=14",
             "autotest_suite": 2,
             "tg_port": "corrupted_string_type",
@@ -415,6 +498,102 @@ static void test_web_backend_p3_config_and_sanitization() {
             RemoveDirectoryW(svcIso.c_str());
             SetEnvironmentVariableW(L"BYPASSDPI_SERVICE_DIR", nullptr);
         }
+
+        /* Local Authenticated Named Pipe Control Server (for bypassdpi-mcp) */
+        {
+            std::wstring testPipe = L"\\\\.\\pipe\\BypassDPI_TestCtl_" + std::to_wstring(GetCurrentProcessId());
+            SetEnvironmentVariableW(L"BYPASSDPI_CONTROL_PIPE", testPipe.c_str());
+            {
+                AppBackend ctlBackend([](std::string) {});
+                Sleep(60); /* let pipe server bind */
+                std::wstring tokPath = AppBackend::controlTokenPathW();
+                HANDLE tf = CreateFileW(tokPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+                WB_ASSERT(tf != INVALID_HANDLE_VALUE);
+                char tokBuf[128] = {0};
+                DWORD tokRead = 0;
+                WB_ASSERT(ReadFile(tf, tokBuf, sizeof(tokBuf) - 1, &tokRead, nullptr) && tokRead == 64);
+                CloseHandle(tf);
+                std::string token(tokBuf, tokRead);
+
+                auto pipeRpc = [&](const std::string &req) -> json {
+                    HANDLE h = INVALID_HANDLE_VALUE;
+                    for (int attempt = 0; attempt < 20; ++attempt) {
+                        h = CreateFileW(testPipe.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+                        if (h != INVALID_HANDLE_VALUE) break;
+                        if (GetLastError() == ERROR_PIPE_BUSY) {
+                            WaitNamedPipeW(testPipe.c_str(), 500);
+                        } else {
+                            Sleep(20);
+                        }
+                    }
+                    WB_ASSERT(h != INVALID_HANDLE_VALUE);
+                    std::string wire = req + "\n";
+                    DWORD wr = 0;
+                    WB_ASSERT(WriteFile(h, wire.data(), static_cast<DWORD>(wire.size()), &wr, nullptr));
+                    char rbuf[16384] = {0};
+                    DWORD rd = 0;
+                    WB_ASSERT(ReadFile(h, rbuf, sizeof(rbuf) - 1, &rd, nullptr) && rd > 0);
+                    CloseHandle(h);
+                    return json::parse(std::string(rbuf, rd));
+                };
+
+                /* 1. Reject missing/wrong token */
+                json unauth = pipeRpc(R"({"token":"deadbeef","cmd":"ping"})");
+                WB_ASSERT(unauth["ok"].get<bool>() == false && unauth["error"] == "unauthorized");
+
+                /* 2. Reject disallowed/unsafe command even with valid token */
+                json badCmd = pipeRpc(json({{"token", token}, {"cmd", "lua_read"}, {"path", "C:\\Windows\\win.ini"}}).dump());
+                WB_ASSERT(badCmd["ok"].get<bool>() == false);
+
+                /* 3. Valid ping + get_status + set_preset + get_logs */
+                json ping = pipeRpc(json({{"token", token}, {"cmd", "ping"}}).dump());
+                WB_ASSERT(ping["ok"].get<bool>() == true && ping["version"] == "3.2.1");
+
+                json st = pipeRpc(json({{"token", token}, {"cmd", "get_status"}}).dump());
+                WB_ASSERT(st["ok"].get<bool>() == true && st.contains("stats") && st.contains("doh"));
+
+                json sp = pipeRpc(json({{"token", token}, {"cmd", "set_preset"}, {"index", 15}}).dump());
+                WB_ASSERT(sp["ok"].get<bool>() == true && sp["index"].get<int>() == 15);
+
+                /* 4. Live hostlist management: get_lists / add_host / remove_host */
+                json gl = pipeRpc(json({{"token", token}, {"cmd", "get_lists"}}).dump());
+                WB_ASSERT(gl["ok"].get<bool>() == true && gl.contains("hostlist") && gl.contains("counts"));
+
+                json ah1 = pipeRpc(json({{"token", token}, {"cmd", "add_host"}, {"domain", "test-mcp-domain.example"}}).dump());
+                WB_ASSERT(ah1["ok"].get<bool>() == true && ah1["changed"].get<bool>() == true);
+                json ah2 = pipeRpc(json({{"token", token}, {"cmd", "add_host"}, {"domain", "test-mcp-domain.example"}}).dump());
+                WB_ASSERT(ah2["ok"].get<bool>() == true && ah2["changed"].get<bool>() == false);
+
+                json ahBad = pipeRpc(json({{"token", token}, {"cmd", "add_host"}, {"domain", "bad domain!;"}}).dump());
+                WB_ASSERT(ahBad["ok"].get<bool>() == false && ahBad["error"] == "invalid_domain");
+
+                json rh = pipeRpc(json({{"token", token}, {"cmd", "remove_host"}, {"domain", "test-mcp-domain.example"}}).dump());
+                WB_ASSERT(rh["ok"].get<bool>() == true && rh["changed"].get<bool>() == true);
+
+                /* 5. Isolated Lua 5.4.7 dry-run via Named Pipe (valid script + hostile infinite loop) */
+                json ltOk = pipeRpc(json({
+                    {"token", token},
+                    {"cmd", "lua_test"},
+                    {"name", "zapret2_smart.lua"},
+                    {"domains", {"rr1---sn.googlevideo.com", "example.org"}}
+                }).dump());
+                WB_ASSERT(ltOk["ok"].get<bool>() == true && ltOk["results"].is_array() && ltOk["results"].size() == 2);
+                WB_ASSERT(ltOk["results"][0]["action"] == "strategy");
+                WB_ASSERT(ltOk["results"][0]["cmdline"].get<std::string>().find("md5sig") != std::string::npos);
+                WB_ASSERT(ltOk["results"][1]["action"] == "fallthrough");
+
+                json ltLoop = pipeRpc(json({
+                    {"token", token},
+                    {"cmd", "lua_test"},
+                    {"code", "function on_tls_client_hello() while true do end end"},
+                    {"domains", {"youtube.com"}}
+                }).dump());
+                WB_ASSERT(ltLoop["ok"].get<bool>() == false && ltLoop.contains("error"));
+            }
+            /* Token file MUST be deleted on clean shutdown */
+            WB_ASSERT(GetFileAttributesW(AppBackend::controlTokenPathW().c_str()) == INVALID_FILE_ATTRIBUTES);
+            SetEnvironmentVariableW(L"BYPASSDPI_CONTROL_PIPE", nullptr);
+        }
         WB_ASSERT(initMsg["lang"].get<std::string>() == "en");
         WB_ASSERT(initMsg["theme"].get<std::string>() == "ocean");
         WB_ASSERT(initMsg["pro_mode"].get<bool>() == false); /* fallback default for wrong type */
@@ -430,6 +609,92 @@ static void test_web_backend_p3_config_and_sanitization() {
     }
 }
 
+static void test_web_backend_bugfix_regressions() {
+    /* BUG-01: reset_settings MUST preserve theme, close_to_tray, and DoH backup/active state */
+    {
+        std::wstring cfgPath = AppBackend::appDataDirW() + L"\\config.json";
+        const std::string seedJson = R"JSON({
+            "lang": "ru",
+            "theme": "anime",
+            "pro_mode": true,
+            "close_to_tray": false,
+            "windows_autostart": true,
+            "doh_active_id": "cloudflare",
+            "doh_last_id": "comss",
+            "doh_backup": [{"if_index": 9, "guid": "{KEEP}", "name": "Wi-Fi", "was_static": true, "prev_servers": "192.168.1.1"}]
+        })JSON";
+        HANDLE h = CreateFileW(cfgPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        WB_ASSERT(h != INVALID_HANDLE_VALUE);
+        DWORD wr = 0;
+        WriteFile(h, seedJson.data(), static_cast<DWORD>(seedJson.size()), &wr, nullptr);
+        CloseHandle(h);
+
+        json lastInit;
+        {
+            AppBackend b([&](std::string msg) {
+                json p = json::parse(msg);
+                if (p.value("type", "") == "init") lastInit = p;
+            });
+            b.handleMessage(R"({"cmd":"reset_settings"})");
+            WB_ASSERT(b.theme() == "anime");
+            WB_ASSERT(b.closeToTray() == false);
+            WB_ASSERT(b.windowsAutoStart() == true);
+        }
+        WB_ASSERT(lastInit.contains("doh"));
+        WB_ASSERT(lastInit["theme"].get<std::string>() == "anime");
+        WB_ASSERT(lastInit["doh"]["active_id"].get<std::string>() == "cloudflare");
+        WB_ASSERT(lastInit["doh"]["last_id"].get<std::string>() == "comss");
+        WB_ASSERT(lastInit["doh"]["has_backup"].get<bool>() == true);
+    }
+
+    /* BUG-07: Lua hook with ttl=0 + autottl=2 on non-AutoTTL base & CmdlineParser::format safety */
+    {
+        strategy_t base = CmdlineParser::presetStrategy(0); /* Split SNI: autottl_delta=0, autottl_min/max may be 0 */
+        base.autottl_min = 0;
+        base.autottl_max = 0;
+        strategy_t out{};
+        int act = 0;
+        char errBuf[256] = {0};
+        const char *luaCode = "function on_tls_client_hello(c) return dpi.run('hostfakesplit', { ttl=0, autottl=2, fooling='badseq' }) end";
+        WB_ASSERT(engine_lua_dry_run_tls(luaCode, "youtube.com", &base, &out, &act, errBuf, sizeof(errBuf)) == 1);
+        WB_ASSERT(act == 3);
+        WB_ASSERT(out.fake_ttl == 0);
+        WB_ASSERT(out.autottl_delta == 2 && out.autottl_min == 3 && out.autottl_max == 20);
+        std::string fmt = CmdlineParser::format(out);
+        WB_ASSERT(fmt.find("--dpi-desync-ttl=0") == std::string::npos);
+        strategy_t reparsed{};
+        std::string perr;
+        WB_ASSERT(CmdlineParser::parse(fmt, &reparsed, &perr));
+
+        /* Also guard format() directly against zeroed fake_ttl / autottl_min/max */
+        strategy_t edge{};
+        edge.method = DESYNC_FAKE_SPLIT;
+        edge.fake_ttl = 0;
+        edge.autottl_delta = 2;
+        edge.autottl_min = 0;
+        edge.autottl_max = 0;
+        edge.repeats = 2;
+        std::string edgeFmt = CmdlineParser::format(edge);
+        WB_ASSERT(edgeFmt.find("--dpi-desync-ttl=0") == std::string::npos);
+        WB_ASSERT(CmdlineParser::parse(edgeFmt, &reparsed, &perr));
+        WB_ASSERT(reparsed.autottl_min == 3 && reparsed.autottl_max == 20);
+    }
+
+    /* BUG-08: save_settings wssize 1..16 defaults wssize_scale to 6; wssize=0 clears wssize_scale */
+    {
+        json lastInit;
+        AppBackend b([&](std::string msg) {
+            json p = json::parse(msg);
+            if (p.value("type", "") == "init") lastInit = p;
+        });
+        b.handleMessage(R"({"cmd":"set_preset","index":0})");
+        b.handleMessage(R"({"cmd":"save_settings","wssize":2})");
+        WB_ASSERT(lastInit["cmdline"].get<std::string>().find("--wssize=2:6") != std::string::npos);
+        b.handleMessage(R"({"cmd":"save_settings","wssize":0})");
+        WB_ASSERT(lastInit["cmdline"].get<std::string>().find("--wssize") == std::string::npos);
+    }
+}
+
 int main() {
     wchar_t tmpDir[MAX_PATH] = {0};
     GetTempPathW(MAX_PATH, tmpDir);
@@ -442,6 +707,7 @@ int main() {
     RUN_WB(test_web_backend_chaos_json_and_flood);
     RUN_WB(test_web_backend_p1_security_and_persistence);
     RUN_WB(test_web_backend_p3_config_and_sanitization);
+    RUN_WB(test_web_backend_bugfix_regressions);
 
     /* Best-effort cleanup of temp test config */
     DeleteFileW((isoDir + L"\\config.json").c_str());

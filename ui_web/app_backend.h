@@ -153,6 +153,9 @@ public:
     static const char *appVersionString();
     static std::string wideToUtf8(const std::wstring &w);
     static std::wstring utf8ToWide(const std::string &s);
+    static std::wstring controlPipeNameW();
+    static std::wstring controlTokenPathW();
+    std::string handleControlRequest(const std::string &requestJson);
 
 private:
     void loadConfig();
@@ -278,6 +281,14 @@ private:
     std::vector<BgTask> m_bgThreads;
     void spawnBg(std::function<void()> fn);
     void reapFinishedBgLocked();
+
+    /* Local Authenticated Named Pipe Control Server (for bypassdpi-mcp / CLI automation) */
+    void startControlPipeServer();
+    void stopControlPipeServer();
+    void controlPipeLoop();
+    HANDLE m_ctlStopEvent = nullptr;
+    std::thread m_ctlThread;
+    std::string m_ctlToken;
 };
 
 #endif // APP_BACKEND_H

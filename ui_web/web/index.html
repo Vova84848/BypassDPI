@@ -17,7 +17,7 @@
   --border:rgba(255,255,255,.09); --border-h:rgba(52,211,153,.30);
   --shine:rgba(255,255,255,.10);
   --shadow:0 16px 40px rgba(0,0,0,.46);
-  --text:#F8FAFC; --text2:#CBD5E1; --muted:#94A3B8; --dim:#64748B;
+  --text:#F8FAFC; --text2:#CBD5E1; --muted:#94A3B8; --dim:#74859E;
   --accent:#34D399; --accent2:#10B981; --accent3:#06B6D4; --accent-fg:#03170F;
   --accent-bg:rgba(16,185,129,.15); --accent-bd:rgba(52,211,153,.38);
   --accent-glow:rgba(16,185,129,.52);
@@ -47,12 +47,12 @@
   --shine:rgba(255,255,255,.98);
   --shadow:0 12px 32px rgba(15,23,42,.09);
   --text:#0F172A; --text2:#334155; --muted:#475569; --dim:#64748B;
-  --accent:#059669; --accent2:#10B981; --accent3:#0284C7; --accent-fg:#FFFFFF;
-  --accent-bg:rgba(5,150,105,.12); --accent-bd:rgba(5,150,105,.34);
+  --accent:#047857; --accent2:#057A55; --accent3:#0284C7; --accent-fg:#FFFFFF;
+  --accent-bg:rgba(4,120,87,.12); --accent-bd:rgba(4,120,87,.36);
   --accent-glow:rgba(16,185,129,.42);
   --mesh1:rgba(16,185,129,.22); --mesh2:rgba(99,102,241,.18);
-  --sky:#0284C7; --sky-bg:rgba(2,132,199,.11); --sky-bd:rgba(2,132,199,.30);
-  --ok:#059669; --warn:#D97706; --err:#E11D48;
+  --sky:#0369A1; --sky-bg:rgba(2,132,199,.11); --sky-bd:rgba(2,132,199,.30);
+  --ok:#047857; --warn:#B45309; --err:#BE123C;
   --err-bg:rgba(225,29,72,.10); --err-bd:rgba(225,29,72,.28);
   --orb-off1:#FFFFFF; --orb-off2:#DCE5F2;
   --orb-on1:#10B981; --orb-on2:#047857; --orb-icon-on:#FFFFFF;
@@ -74,7 +74,7 @@
   --shine:rgba(243,232,255,.14);
   --shadow:0 16px 42px rgba(6,0,22,.58);
   --text:#FAF5FF; --text2:#E9D5FF; --muted:#C4B5FD; --dim:#8B73BA;
-  --accent:#C084FC; --accent2:#9333EA; --accent3:#EC4899; --accent-fg:#150426;
+  --accent:#C084FC; --accent2:#A855F7; --accent3:#EC4899; --accent-fg:#150426;
   --accent-bg:rgba(168,85,247,.19); --accent-bd:rgba(216,180,254,.44);
   --accent-glow:rgba(192,132,252,.58);
   --mesh1:rgba(168,85,247,.32); --mesh2:rgba(236,72,153,.22);
@@ -154,7 +154,7 @@
   --border:rgba(125,211,252,.16); --border-h:rgba(56,189,248,.40);
   --shine:rgba(186,230,253,.14);
   --shadow:0 16px 42px rgba(2,8,22,.54);
-  --text:#F0F9FF; --text2:#BAE6FD; --muted:#7DB4DB; --dim:#5280A6;
+  --text:#F0F9FF; --text2:#BAE6FD; --muted:#7DB4DB; --dim:#5D8CB3;
   --accent:#38BDF8; --accent2:#2DD4BF; --accent3:#818CF8; --accent-fg:#031826;
   --accent-bg:rgba(56,189,248,.17); --accent-bd:rgba(56,189,248,.44);
   --accent-glow:rgba(56,189,248,.56);
@@ -232,6 +232,7 @@ body.active-glow::before{opacity:1;transform:scale(1.18)}
   box-shadow:0 0 0 3px var(--surface);transition:.3s;
 }
 .dot.on{background:var(--accent);box-shadow:0 0 14px var(--accent-glow),0 0 0 3px var(--accent-bg)}
+.brand-ico{width:20px;height:20px;flex:0 0 20px;filter:drop-shadow(0 0 6px var(--accent-bg))}
 .brand{font-weight:800;font-size:14.5px;letter-spacing:.35px}
 .badge{
   font-size:10px;font-weight:800;color:var(--accent);background:var(--accent-bg);
@@ -270,6 +271,15 @@ body.active-glow::before{opacity:1;transform:scale(1.18)}
 .wbtn:hover{background:var(--surface-h);color:var(--text)}
 .wbtn.close:hover{background:#E11D48;color:#fff}
 .wbtn svg{width:13px;height:13px;stroke:currentColor;stroke-width:1.75;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.wbtn.upd-btn{position:relative}
+.wbtn.upd-btn.has-upd{color:var(--accent)}
+.wbtn.upd-btn.has-upd::after{
+  content:"";position:absolute;top:5px;right:6px;width:6px;height:6px;border-radius:50%;
+  background:var(--accent);box-shadow:0 0 8px var(--accent-glow);
+}
+.wbtn.upd-btn.spinning{color:var(--sky)}
+.wbtn.upd-btn.spinning svg{animation:spin360 .85s linear infinite}
+@keyframes spin360{to{transform:rotate(360deg)}}
 
 /* ---- Floating Theme Picker Popover ---- */
 .theme-pop{
@@ -309,9 +319,9 @@ body.active-glow::before{opacity:1;transform:scale(1.18)}
 /* ---- Main Shell & Sidebar ---- */
 .body{flex:1;display:flex;min-height:0}
 .sidebar{
-  width:228px;min-width:228px;background:var(--panel);border-right:1px solid var(--border);
+  width:206px;min-width:206px;background:var(--panel);border-right:1px solid var(--border);
   backdrop-filter:blur(18px);position:relative;overflow:hidden;
-  padding:14px 11px 12px;display:flex;flex-direction:column;gap:4px;
+  padding:12px 10px 12px;display:flex;flex-direction:column;gap:3px;
 }
 /* Decorative sakura sprig clinging onto sidebar corner in Anime theme */
 .sb-sakura{
@@ -378,13 +388,8 @@ body.active-glow::before{opacity:1;transform:scale(1.18)}
 [data-theme="cyber"] .card::after{bottom:-1px;right:-1px;border-bottom:2px solid var(--accent2);border-right:2px solid var(--accent2);border-radius:0 0 6px 0}
 
 .card-title{
-  font-size:10px;font-weight:800;letter-spacing:1.6px;color:var(--dim);
-  text-transform:uppercase;margin-bottom:13px;display:flex;align-items:center;gap:8px;
-}
-.card-title::before{
-  content:"";width:7px;height:7px;border-radius:2px;
-  background:linear-gradient(135deg,var(--accent),var(--accent2));
-  box-shadow:0 0 8px var(--accent-glow);
+  font-size:11px;font-weight:700;letter-spacing:.7px;color:var(--muted);
+  text-transform:uppercase;margin-bottom:12px;display:flex;align-items:center;gap:7px;
 }
 .row{display:flex;align-items:center;gap:12px}
 .row-between{display:flex;align-items:center;justify-content:space-between;gap:12px}
@@ -412,9 +417,69 @@ body.active-glow::before{opacity:1;transform:scale(1.18)}
 /* ============================================================================
    HERO SHOWCASE CARD + BESPOKE PER-THEME VECTOR ARTWORK OVERLAYS
    ============================================================================ */
+/* ---- Segmented Sub-Tabs, Inline Stat Bar & Progressive Disclosure ---- */
+.seg-tabs{
+  display:inline-flex;align-self:flex-start;gap:3px;padding:3px;border-radius:13px;
+  background:var(--surface);border:1px solid var(--border);backdrop-filter:blur(12px);
+}
+.seg-tab{
+  height:32px;padding:0 14px;border-radius:10px;border:none;background:transparent;
+  color:var(--muted);font-family:var(--sans);font-size:12px;font-weight:700;cursor:pointer;
+  transition:.16s;
+}
+.seg-tab:hover{color:var(--text);background:var(--surface-h)}
+.seg-tab.active{
+  background:var(--accent-bg);color:var(--accent);
+  box-shadow:inset 0 0 0 1px var(--accent-bd);
+}
+.subpane{display:none;flex-direction:column;gap:12px}
+.subpane.active{display:flex;animation:fadeIn .18s ease}
+
+.stat-bar{
+  display:grid;grid-template-columns:repeat(3,1fr);
+  background:linear-gradient(165deg,var(--card1),var(--card2));
+  border:1px solid var(--border);border-radius:16px;padding:10px 6px;
+  backdrop-filter:blur(14px);
+}
+.stat-item{
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+  padding:2px 12px;border-right:1px solid var(--border);
+}
+.stat-item:last-child{border-right:none}
+.stat-item .mini-lbl{font-size:9.5px;letter-spacing:.9px}
+.stat-item .mini-val{font-size:15.5px;font-weight:800}
+
+.param-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px 18px}
+.pfield{display:flex;flex-direction:column;gap:5px}
+.pfield .plbl{font-size:11.5px;font-weight:600;color:var(--text2);display:inline-flex;align-items:center;gap:6px}
+.pfield input[type=number],.pfield select,.pfield input[type=text]{width:100%}
+
+.adv-fold{
+  border:1px solid var(--border);border-radius:13px;background:var(--surface);padding:10px 14px;
+}
+.adv-fold summary{
+  cursor:pointer;font-size:12px;font-weight:700;color:var(--text2);list-style:none;
+  display:flex;align-items:center;justify-content:space-between;
+}
+.adv-fold summary::-webkit-details-marker{display:none}
+.adv-fold summary::after{content:"▾";color:var(--muted);transition:transform .18s}
+.adv-fold[open] summary::after{transform:rotate(180deg)}
+.adv-fold[open] summary{margin-bottom:12px}
+
+.doh-grid{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+.doh-item{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:10px 12px;border-radius:13px;
+  background:var(--surface);border:1px solid var(--border);transition:border-color .16s;
+}
+.doh-item:hover{border-color:var(--border-h)}
+.doh-meta{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+.doh-name{font-size:12px;font-weight:700;color:var(--text);display:flex;align-items:center;gap:6px}
+.doh-url{font-family:var(--mono);font-size:10.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
 .hero{
-  flex:1;min-height:340px;display:flex;flex-direction:column;align-items:center;justify-content:space-between;
-  gap:14px;text-align:center;position:relative;overflow:hidden;padding:18px 24px 20px;
+  flex:1;min-height:340px;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:14px;text-align:center;position:relative;overflow:hidden;padding:24px 28px;
 }
 .hero-scene{
   position:absolute;inset:0;pointer-events:none;z-index:0;opacity:0;transition:opacity .45s ease;overflow:hidden;
@@ -565,6 +630,29 @@ select option{background:var(--tbl-head);color:var(--text)}
 label.chk{display:flex;align-items:center;gap:9px;cursor:pointer;color:var(--text2);font-size:12.5px}
 label.chk input{accent-color:var(--accent);width:15px;height:15px;cursor:pointer}
 
+/* ---- Compact KPI Strip & Unified Log Toolbar ---- */
+.kpi-strip{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px}
+@media (max-width:920px){.kpi-strip{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.kpi-card{
+  background:linear-gradient(165deg,var(--card1),var(--card2));
+  border:1px solid var(--border);border-radius:14px;padding:10px 13px;
+  box-shadow:inset 0 1px 0 var(--shine);backdrop-filter:blur(16px);
+  display:flex;flex-direction:column;gap:4px;min-width:0;
+}
+.kpi-lbl{font-size:9.5px;font-weight:800;letter-spacing:.9px;text-transform:uppercase;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kpi-val{font-size:16px;font-weight:800;color:var(--text);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.log-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.log-pills{display:inline-flex;gap:3px;padding:2px;border-radius:10px;background:var(--surface);border:1px solid var(--border)}
+.log-pill{
+  height:25px;padding:0 9px;border-radius:8px;border:none;background:transparent;
+  color:var(--muted);font-family:var(--sans);font-size:11px;font-weight:700;cursor:pointer;transition:.15s;
+}
+.log-pill:hover{color:var(--text)}
+.log-pill.active{background:var(--accent-bg);color:var(--accent)}
+.log-pill[data-lvl="3"].active{background:rgba(251,191,36,.16);color:var(--warn)}
+.log-pill[data-lvl="4"].active{background:var(--err-bg);color:var(--err)}
+.log-search{height:30px;width:168px;padding:4px 10px !important;font-size:11.5px !important;border-radius:9px !important}
+
 /* ---- Logs ---- */
 .log-box{
   background:var(--log-bg);border:1px solid var(--border);border-radius:13px;
@@ -578,7 +666,7 @@ label.chk input{accent-color:var(--accent);width:15px;height:15px;cursor:pointer
 table{width:100%;border-collapse:collapse;font-size:12px}
 th,td{padding:9px 10px;border-bottom:1px solid var(--border);text-align:center;white-space:nowrap;color:var(--text2)}
 th{position:sticky;top:0;background:var(--tbl-head);color:var(--muted);font-weight:800;font-size:10.5px;text-transform:uppercase;z-index:2}
-td:first-child,th:first-child{text-align:left;position:sticky;left:0;background:var(--tbl-sticky);z-index:1;max-width:300px;overflow:hidden;text-overflow:ellipsis;font-weight:600;color:var(--text)}
+td:first-child,th:first-child{text-align:left;position:sticky;left:0;background:var(--tbl-sticky);z-index:1;max-width:270px;overflow:hidden;text-overflow:ellipsis;font-weight:600;color:var(--text)}
 th:first-child{background:var(--tbl-head);z-index:3}
 tr{cursor:pointer}
 tr:hover td{background:var(--surface-h)}
@@ -621,12 +709,12 @@ th.th-blocked::after{content:"";display:inline-block;width:6px;height:6px;border
 
 /* ---- Interactive (?) Help Badges & Floating Glass Tooltip ---- */
 .help-q{
-  display:inline-grid;place-items:center;flex:0 0 18px;width:18px;height:18px;border-radius:50%;
-  font-family:var(--sans);font-size:11px;font-weight:800;line-height:1;font-style:normal;
-  color:var(--accent);background:var(--accent-bg);border:1px solid var(--accent-bd);
+  display:inline-grid;place-items:center;flex:0 0 16px;width:16px;height:16px;border-radius:50%;
+  font-family:var(--sans);font-size:10px;font-weight:700;line-height:1;font-style:normal;
+  color:var(--dim);background:transparent;border:1px solid var(--border);opacity:.72;
   cursor:help;transition:.16s;text-transform:none;letter-spacing:0;
 }
-.help-q:hover{background:var(--accent);color:var(--accent-fg);box-shadow:0 0 12px var(--accent-glow);transform:scale(1.1)}
+.help-q:hover{opacity:1;background:var(--accent);color:var(--accent-fg);border-color:var(--accent);box-shadow:0 0 10px var(--accent-glow);transform:scale(1.08)}
 .help-tip{
   position:fixed;z-index:220;max-width:360px;padding:13px 15px;border-radius:15px;
   background:var(--pop-bg);color:var(--text);border:1px solid var(--accent-bd);
@@ -653,9 +741,13 @@ th.th-blocked::after{content:"";display:inline-block;width:6px;height:6px;border
   <!-- Titlebar -->
   <div class="titlebar">
     <div class="tb-drag" id="tbDrag">
+      <svg class="brand-ico" viewBox="0 0 24 24" fill="none">
+        <path d="M12 2.2L4.2 5.4v6.1c0 5.1 3.3 9.2 7.8 10.5 4.5-1.3 7.8-5.4 7.8-10.5V5.4L12 2.2z" fill="var(--surface)" stroke="var(--accent)" stroke-width="1.8" stroke-linejoin="round"/>
+        <path d="M13 6.2L8.4 12.6h3.4L10.9 18l4.7-6.5h-3.4l.8-5.3z" fill="var(--accent)"/>
+      </svg>
       <div class="dot" id="topDot"></div>
       <span class="brand">BypassDPI</span>
-      <span class="badge">v3.2</span>
+      <span class="badge">v3.2.1</span>
     </div>
     <button class="tb-pill" id="updateTopBtn" style="display:none;border-color:var(--accent-bd);color:var(--accent)"></button>
     <button class="tb-pill" id="themeBtn" title="Style / Theme">
@@ -667,7 +759,7 @@ th.th-blocked::after{content:"";display:inline-block;width:6px;height:6px;border
       <span id="langEn">EN</span><span id="langRu" class="act">RU</span>
     </div>
     <div class="win-btns">
-      <button class="wbtn" id="btnTray" title="Tray"><svg viewBox="0 0 16 16"><path d="M8 2.5v6.5M5.2 6.5L8 9.3l2.8-2.8M3 10.5v2.2h10v-2.2"/></svg></button>
+      <button class="wbtn upd-btn" id="btnUpdate" title="Проверить обновления"><svg viewBox="0 0 16 16"><path d="M13.2 8a5.2 5.2 0 1 1-1.45-3.6M13.2 2.4v2.9h-2.9"/></svg></button>
       <button class="wbtn" id="btnMin" title="Minimize"><svg viewBox="0 0 16 16"><path d="M3 8.5h10"/></svg></button>
       <button class="wbtn" id="btnMax" title="Maximize"><svg viewBox="0 0 16 16"><rect x="3.2" y="3.2" width="9.6" height="9.6" rx="1.6"/></svg></button>
       <button class="wbtn close" id="btnClose" title="Close"><svg viewBox="0 0 16 16"><path d="M3.8 3.8l8.4 8.4M12.2 3.8l-8.4 8.4"/></svg></button>
@@ -687,7 +779,6 @@ th.th-blocked::after{content:"";display:inline-block;width:6px;height:6px;border
       <div class="nav-item" data-page="tg"><svg viewBox="0 0 24 24"><path d="M21 5L2 12.5l7 2.2M21 5l-3.2 15-6.5-5.3M21 5L9 14.7v5.1l3.2-3.4"/></svg><span>Telegram</span></div>
       <div class="nav-item" data-page="autotest"><svg viewBox="0 0 24 24"><path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z"/></svg><span data-i="nav_auto"></span></div>
       <div class="nav-item pro-only" data-page="stats"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20v-4"/></svg><span data-i="nav_stats"></span></div>
-      <div class="nav-item pro-only" data-page="logs"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span data-i="nav_logs"></span></div>
       <div class="nav-item pro-only" data-page="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/></svg><span data-i="nav_settings"></span></div>
       <div class="nav-item" data-page="diag"><svg viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg><span data-i="nav_diag"></span></div>
       <div class="nav-item" data-page="about"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg><span data-i="nav_about"></span></div>
@@ -942,12 +1033,6 @@ th.th-blocked::after{content:"";display:inline-block;width:6px;height:6px;border
               </svg>
             </div>
 
-            <!-- Top Hero Telemetry Bar -->
-            <div class="hero-top">
-              <div class="hero-chip"><span style="width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 8px var(--accent-glow)"></span><span>WinDivert + <b>zapret2</b> + Lua 5.4</span></div>
-              <div class="hero-chip" id="heroTopEngine"><b>~5 MB</b>&nbsp;<span data-i="tray_ram_tag"></span></div>
-            </div>
-
             <!-- Centerpiece Power Orb -->
             <div class="hero-center">
               <div class="orb-wrap" id="heroOrbWrap">
@@ -960,30 +1045,19 @@ th.th-blocked::after{content:"";display:inline-block;width:6px;height:6px;border
               <div class="pill" id="heroModePill">Universal</div>
               <div class="hint" id="heroHint"></div>
             </div>
-
-            <!-- Live Service Status Strip -->
-            <div class="svc-strip">
-              <span class="svc-pill"><i></i>YouTube</span>
-              <span class="svc-pill"><i></i>Discord + Voice</span>
-              <span class="svc-pill"><i></i>Telegram WS</span>
-              <span class="svc-pill"><i></i>Instagram</span>
-              <span class="svc-pill"><i></i>Roblox</span>
-              <span class="svc-pill"><i></i>Spotify</span>
-              <span class="svc-pill"><i></i>270+</span>
-            </div>
           </div>
 
-          <div class="grid3">
-            <div class="mini-card">
-              <div class="mini-head"><div class="mini-lbl" data-i="m_traffic"></div><div class="mini-ico"><svg viewBox="0 0 24 24"><path d="M12 3v18M6 9l6-6 6 6M18 15l-6 6-6-6"/></svg></div></div>
+          <div class="stat-bar">
+            <div class="stat-item">
+              <div class="mini-lbl" data-i="m_traffic"></div>
               <div class="mini-val" id="mBytes">0 B</div>
             </div>
-            <div class="mini-card">
-              <div class="mini-head"><div class="mini-lbl" data-i="m_bypassed"></div><div class="mini-ico"><svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div></div>
+            <div class="stat-item">
+              <div class="mini-lbl" data-i="m_bypassed"></div>
               <div class="mini-val" id="mMod">0</div>
             </div>
-            <div class="mini-card">
-              <div class="mini-head"><div class="mini-lbl">TELEGRAM</div><div class="mini-ico"><svg viewBox="0 0 24 24"><path d="M21 5L2 12.5l7 2.2M21 5l-3.2 15-6.5-5.3M21 5L9 14.7v5.1l3.2-3.4"/></svg></div></div>
+            <div class="stat-item">
+              <div class="mini-lbl">TELEGRAM</div>
               <div class="mini-val" id="mTg">—</div>
             </div>
           </div>
@@ -1090,7 +1164,7 @@ th.th-blocked::after{content:"";display:inline-block;width:6px;height:6px;border
       <section class="page fill" id="page-autotest">
         <div class="card col" style="flex:1;min-height:0">
           <div class="row-between">
-            <div class="card-title" style="margin:0"><span data-i="auto_title"></span><span class="help-q" data-tip="auto_hdr">?</span></div>
+            <div class="card-title" style="margin:0"><span data-i="auto_title"></span><span class="badge" id="autoCountBadge">29</span><span class="help-q" data-tip="auto_hdr">?</span></div>
             <label class="chk" style="font-size:12px"><input type="checkbox" id="autoFastStop" checked><span data-i="auto_faststop"></span><span class="help-q" data-tip="auto_faststop">?</span></label>
           </div>
           <div class="row" style="flex-wrap:wrap">
@@ -1124,27 +1198,32 @@ th.th-blocked::after{content:"";display:inline-block;width:6px;height:6px;border
         </div>
       </section>
 
-      <!-- 4. STATS -->
-      <section class="page" id="page-stats">
-        <div class="card col" style="flex:1">
-          <div class="card-title" data-i="stats_title"></div>
-          <div class="grid3" style="flex:1;align-content:stretch">
-            <div class="mini-card" style="justify-content:center;padding:24px"><div class="mini-lbl" data-i="st_state"></div><div class="mini-val" style="font-size:24px" id="stState">—</div></div>
-            <div class="mini-card" style="justify-content:center;padding:24px"><div class="mini-lbl" data-i="m_packets"></div><div class="mini-val" style="font-size:24px" id="stPkts">0</div></div>
-            <div class="mini-card" style="justify-content:center;padding:24px"><div class="mini-lbl" data-i="m_bypassed"></div><div class="mini-val" style="font-size:24px" id="stMod">0</div></div>
-            <div class="mini-card" style="justify-content:center;padding:24px"><div class="mini-lbl" data-i="m_traffic"></div><div class="mini-val" style="font-size:24px" id="stBytes">0 B</div></div>
-            <div class="mini-card" style="justify-content:center;padding:24px"><div class="mini-lbl" data-i="st_quic"></div><div class="mini-val" style="font-size:24px" id="stQuic">0</div></div>
-            <div class="mini-card" style="justify-content:center;padding:24px"><div class="mini-lbl">CIRCULAR / LUA 5.4</div><div class="mini-val" style="font-size:24px" id="stCircLua">0 / OFF</div></div>
-          </div>
+      <!-- 4. STATS & LOGS (Unified) -->
+      <section class="page fill" id="page-stats">
+        <div class="kpi-strip">
+          <div class="kpi-card"><div class="kpi-lbl" data-i="st_state"></div><div class="kpi-val" id="stState">—</div></div>
+          <div class="kpi-card"><div class="kpi-lbl" data-i="m_packets"></div><div class="kpi-val" id="stPkts">0</div></div>
+          <div class="kpi-card"><div class="kpi-lbl" data-i="m_bypassed"></div><div class="kpi-val" id="stMod">0</div></div>
+          <div class="kpi-card"><div class="kpi-lbl" data-i="m_traffic"></div><div class="kpi-val" id="stBytes">0 B</div></div>
+          <div class="kpi-card"><div class="kpi-lbl" data-i="st_quic"></div><div class="kpi-val" id="stQuic">0</div></div>
+          <div class="kpi-card"><div class="kpi-lbl">CIRCULAR / LUA</div><div class="kpi-val" id="stCircLua">0 / OFF</div></div>
         </div>
-      </section>
-
-      <!-- 5. LOGS -->
-      <section class="page fill" id="page-logs">
         <div class="card col" style="flex:1;min-height:0">
-          <div class="row-between">
-            <div class="card-title" style="margin:0" data-i="c_logs"></div>
-            <button class="btn sm" id="clearLogsBtn" data-i="clear"></button>
+          <div class="log-toolbar">
+            <div class="row" style="gap:10px;flex-wrap:wrap">
+              <div class="card-title" style="margin:0" data-i="c_logs"></div>
+              <div class="log-pills" id="logLevelPills">
+                <button type="button" class="log-pill active" data-lvl="-1" data-i="log_all"></button>
+                <button type="button" class="log-pill" data-lvl="2">OK</button>
+                <button type="button" class="log-pill" data-lvl="3">WARN</button>
+                <button type="button" class="log-pill" data-lvl="4">ERR</button>
+              </div>
+            </div>
+            <div class="row" style="gap:6px;flex-wrap:wrap">
+              <input type="text" id="logFilterInput" class="log-search" placeholder="Поиск...">
+              <button class="btn sm" id="copyLogsBtn" data-i="copy"></button>
+              <button class="btn sm" id="clearLogsBtn" data-i="clear"></button>
+            </div>
           </div>
           <div class="log-box" id="fullLogBox" style="flex:1;min-height:0"></div>
         </div>
@@ -1152,123 +1231,183 @@ th.th-blocked::after{content:"";display:inline-block;width:6px;height:6px;border
 
       <!-- 6. SETTINGS -->
       <section class="page" id="page-settings">
-        <div class="card col">
-          <div class="card-title" data-i="theme_pick_hdr"></div>
-          <div class="grid3" id="themeSettingsGrid"></div>
+        <div class="row-between" style="flex-wrap:wrap;gap:10px">
+          <div class="seg-tabs" data-tabs="settings">
+            <button type="button" class="seg-tab active" data-tab="set-params" data-i="st_tab_params"></button>
+            <button type="button" class="seg-tab" data-tab="set-lists" data-i="st_tab_lists"></button>
+            <button type="button" class="seg-tab" data-tab="set-lua" data-i="st_tab_lua"></button>
+            <button type="button" class="seg-tab" data-tab="set-theme" data-i="st_tab_theme"></button>
+          </div>
+          <div class="row" style="gap:8px">
+            <button class="btn sm primary" id="saveSetBtn" data-i="save"></button>
+            <button class="btn sm danger" id="resetSetBtn" data-i="reset"></button>
+          </div>
         </div>
 
-        <div class="card col">
-          <div class="card-title"><span data-i="set_lists"></span><span class="help-q" data-tip="lists_hdr">?</span></div>
-          <div id="listsSummary" style="font-size:12.5px;color:var(--text2);font-weight:700"></div>
-          <div class="grid2">
-            <div class="dl-row"><button class="btn sm sky" data-dl="af_community">⬇ AntiFilter Community (domains)</button><span class="help-q" data-tip="dl_af_comm">?</span></div>
-            <div class="dl-row"><button class="btn sm sky" data-dl="af_rkn">⬇ Full RKN Registry (antifilter)</button><span class="help-q" data-tip="dl_af_rkn">?</span></div>
-            <div class="dl-row"><button class="btn sm sky" data-dl="af_ips">⬇ AntiFilter IP Subnets (allyouneed)</button><span class="help-q" data-tip="dl_af_ips">?</span></div>
-            <div class="dl-row"><button class="btn sm sky" data-dl="gist_ips">⬇ Wildtuna Gist IP (AI/Meta/YT/DC)</button><span class="help-q" data-tip="dl_gist">?</span></div>
-            <button class="btn sm" id="importListBtn" data-i="import_list"></button>
-            <button class="btn sm danger" id="clearListsBtn" data-i="clear_lists"></button>
+        <!-- Settings Tab 1: Strategy Parameters -->
+        <div class="subpane active" id="pane-set-params">
+          <div class="card col" style="gap:14px">
+            <div class="card-title" style="margin:0"><span data-i="set_params"></span><span class="help-q" data-tip="params_hdr">?</span></div>
+            <div class="param-grid">
+              <div class="pfield">
+                <span class="plbl"><span data-i="p_fool"></span><span class="help-q" data-tip="fool">?</span></span>
+                <select id="sFool">
+                  <option value="0">Auto (by preset)</option>
+                  <option value="1">BadSeq + BadSum</option>
+                  <option value="2">BadSeq only</option>
+                  <option value="3">BadSum only</option>
+                  <option value="4">BadSum + DataNoAck</option>
+                  <option value="5">DataNoAck only</option>
+                  <option value="6">None (TTL only)</option>
+                  <option value="7">BadSeq + BadTS (PAWS)</option>
+                  <option value="8">BadTS (PAWS) only</option>
+                  <option value="9">MD5Sig (RFC 2385 — NAT-safe)</option>
+                  <option value="10">BadTS + MD5Sig (zapret2)</option>
+                  <option value="11">BadSeq + MD5Sig</option>
+                </select>
+              </div>
+              <div class="pfield">
+                <span class="plbl"><span data-i="p_quic"></span><span class="help-q" data-tip="quic">?</span></span>
+                <select id="sQuic">
+                  <option value="0" data-i="q_frag"></option>
+                  <option value="1" data-i="q_block"></option>
+                  <option value="2" data-i="q_pass"></option>
+                  <option value="3" data-i="q_fake"></option>
+                </select>
+              </div>
+              <div class="pfield"><span class="plbl"><span data-i="p_ttl"></span><span class="help-q" data-tip="ttl">?</span></span><input type="number" id="sTtl" min="1" max="255"></div>
+              <div class="pfield"><span class="plbl"><span data-i="p_autottl"></span><span class="help-q" data-tip="autottl">?</span></span><input type="number" id="sAutoTtl" min="0" max="30"></div>
+              <div class="pfield"><span class="plbl"><span data-i="p_rep"></span><span class="help-q" data-tip="repeats">?</span></span><input type="number" id="sRep" min="1" max="20"></div>
+              <div class="pfield"><span class="plbl"><span data-i="p_frags"></span><span class="help-q" data-tip="frags">?</span></span><input type="number" id="sFrags" min="2" max="64"></div>
+              <div class="pfield" style="grid-column:1 / -1"><span class="plbl"><span data-i="p_fhost"></span><span class="help-q" data-tip="fhost">?</span></span><input type="text" id="sFakeHost" maxlength="63" placeholder="ya.ru / vk.com / ozon.ru"></div>
+            </div>
+
+            <div class="grid2" style="gap:8px 18px">
+              <label class="chk"><input type="checkbox" id="sAllDom"><span data-i="p_alldom"></span><span class="help-q" data-tip="alldom">?</span></label>
+              <label class="chk"><input type="checkbox" id="sSmartTls"><span data-i="p_smarttls"></span><span class="help-q" data-tip="smarttls">?</span></label>
+              <label class="chk"><input type="checkbox" id="sCircular"><span data-i="p_circular"></span><span class="help-q" data-tip="circular">?</span></label>
+              <label class="chk"><input type="checkbox" id="sWgobfs"><span data-i="p_wgobfs"></span><span class="help-q" data-tip="wgobfs">?</span></label>
+            </div>
+
+            <details class="adv-fold">
+              <summary data-i="st_adv_fold"></summary>
+              <div class="param-grid" style="margin-bottom:10px">
+                <div class="pfield"><span class="plbl"><span data-i="p_split"></span><span class="help-q" data-tip="split">?</span></span><input type="number" id="sSplit" min="0" max="4096"></div>
+                <div class="pfield"><span class="plbl"><span data-i="p_seqovl"></span><span class="help-q" data-tip="seqovl">?</span></span><input type="number" id="sSeqovl" min="0" max="652"></div>
+                <div class="pfield"><span class="plbl"><span data-i="p_wssize"></span><span class="help-q" data-tip="wssize">?</span></span><input type="number" id="sWssize" min="0" max="65535"></div>
+                <div class="pfield"><span class="plbl"><span data-i="p_udplen"></span><span class="help-q" data-tip="udplen">?</span></span><input type="number" id="sUdplen" min="0" max="64"></div>
+              </div>
+              <label class="chk"><input type="checkbox" id="sSyndata"><span data-i="p_syndata"></span><span class="help-q" data-tip="syndata">?</span></label>
+            </details>
           </div>
-          <div id="listsStatus" style="font-size:12px;font-weight:700;color:var(--ok)"></div>
         </div>
 
-        <div class="card col">
-          <div class="card-title"><span data-i="set_params"></span><span class="help-q" data-tip="params_hdr">?</span></div>
-          <div class="param-row"><span class="plbl"><span data-i="p_ttl"></span><span class="help-q" data-tip="ttl">?</span></span><input type="number" id="sTtl" min="1" max="255"></div>
-          <div class="param-row"><span class="plbl"><span data-i="p_autottl"></span><span class="help-q" data-tip="autottl">?</span></span><input type="number" id="sAutoTtl" min="0" max="30"></div>
-          <div class="param-row"><span class="plbl"><span data-i="p_split"></span><span class="help-q" data-tip="split">?</span></span><input type="number" id="sSplit" min="0" max="4096"></div>
-          <div class="param-row"><span class="plbl"><span data-i="p_rep"></span><span class="help-q" data-tip="repeats">?</span></span><input type="number" id="sRep" min="1" max="20"></div>
-          <div class="param-row"><span class="plbl"><span data-i="p_frags"></span><span class="help-q" data-tip="frags">?</span></span><input type="number" id="sFrags" min="2" max="64"></div>
-          <div class="param-row"><span class="plbl"><span data-i="p_seqovl"></span><span class="help-q" data-tip="seqovl">?</span></span><input type="number" id="sSeqovl" min="0" max="652"></div>
-          <div class="param-row"><span class="plbl"><span data-i="p_wssize"></span><span class="help-q" data-tip="wssize">?</span></span><input type="number" id="sWssize" min="0" max="65535"></div>
-          <div class="param-row"><span class="plbl"><span data-i="p_udplen"></span><span class="help-q" data-tip="udplen">?</span></span><input type="number" id="sUdplen" min="0" max="64"></div>
-          <div class="param-row"><span class="plbl"><span data-i="p_fool"></span><span class="help-q" data-tip="fool">?</span></span>
-            <select id="sFool">
-              <option value="0">Auto (by preset)</option>
-              <option value="1">BadSeq + BadSum</option>
-              <option value="2">BadSeq only</option>
-              <option value="3">BadSum only</option>
-              <option value="4">BadSum + DataNoAck</option>
-              <option value="5">DataNoAck only</option>
-              <option value="6">None (TTL only)</option>
-              <option value="7">BadSeq + BadTS (PAWS)</option>
-              <option value="8">BadTS (PAWS) only</option>
-            </select>
+        <!-- Settings Tab 2: Blocklists & Hostlist/IPSet -->
+        <div class="subpane" id="pane-set-lists">
+          <div class="card col">
+            <div class="row-between" style="flex-wrap:wrap;gap:8px">
+              <div class="card-title" style="margin:0"><span data-i="set_lists"></span><span class="help-q" data-tip="lists_hdr">?</span></div>
+              <div id="listsSummary" style="font-size:11.5px;color:var(--muted);font-weight:700"></div>
+            </div>
+            <div class="grid2">
+              <div class="dl-row"><button class="btn sm sky" data-dl="af_community">⬇ AntiFilter Community</button><span class="help-q" data-tip="dl_af_comm">?</span></div>
+              <div class="dl-row"><button class="btn sm sky" data-dl="af_rkn">⬇ RKN Registry</button><span class="help-q" data-tip="dl_af_rkn">?</span></div>
+              <div class="dl-row"><button class="btn sm sky" data-dl="af_ips">⬇ AntiFilter IP</button><span class="help-q" data-tip="dl_af_ips">?</span></div>
+              <div class="dl-row"><button class="btn sm sky" data-dl="gist_ips">⬇ Wildtuna Gist IP</button><span class="help-q" data-tip="dl_gist">?</span></div>
+              <button class="btn sm" id="importListBtn" data-i="import_list"></button>
+              <button class="btn sm danger" id="clearListsBtn" data-i="clear_lists"></button>
+            </div>
+            <div id="listsStatus" style="font-size:12px;font-weight:700;color:var(--ok)"></div>
           </div>
-          <div class="param-row"><span class="plbl"><span data-i="p_quic"></span><span class="help-q" data-tip="quic">?</span></span>
-            <select id="sQuic">
-              <option value="0" data-i="q_frag"></option>
-              <option value="1" data-i="q_block"></option>
-              <option value="2" data-i="q_pass"></option>
-            </select>
+
+          <div class="card col">
+            <div class="card-title" style="margin:0">HOSTLIST & IPSET <span class="help-q" data-tip="hostlist">?</span></div>
+            <div class="grid2">
+              <textarea id="hostlistEdit" rows="8" spellcheck="false" placeholder="youtube.com"></textarea>
+              <textarea id="ipRangesEdit" rows="8" spellcheck="false" placeholder="162.159.128.0/17"></textarea>
+            </div>
           </div>
-          <div class="param-row"><span class="plbl"><span data-i="p_fhost"></span><span class="help-q" data-tip="fhost">?</span></span><input type="text" id="sFakeHost" maxlength="63" placeholder="ya.ru / vk.com / ozon.ru"></div>
-          <label class="chk"><input type="checkbox" id="sAllDom"><span data-i="p_alldom"></span><span class="help-q" data-tip="alldom">?</span></label>
-          <label class="chk"><input type="checkbox" id="sSyndata"><span data-i="p_syndata"></span><span class="help-q" data-tip="syndata">?</span></label>
-          <label class="chk"><input type="checkbox" id="sSmartTls"><span data-i="p_smarttls"></span><span class="help-q" data-tip="smarttls">?</span></label>
-          <label class="chk"><input type="checkbox" id="sCircular"><span data-i="p_circular"></span><span class="help-q" data-tip="circular">?</span></label>
-          <label class="chk"><input type="checkbox" id="sWgobfs"><span data-i="p_wgobfs"></span><span class="help-q" data-tip="wgobfs">?</span></label>
         </div>
 
-        <div class="card col">
-          <div class="card-title"><span data-i="set_lua"></span><span class="help-q" data-tip="lua_hdr">?</span></div>
-          <div class="row">
-            <select id="luaCombo" style="flex:1"></select>
-            <button class="btn sm" id="luaFolderBtn" data-i="lua_folder"></button>
+        <!-- Settings Tab 3: Embedded Lua 5.4 -->
+        <div class="subpane" id="pane-set-lua" style="flex:1">
+          <div class="card col" style="flex:1">
+            <div class="card-title" style="margin:0"><span data-i="set_lua"></span><span class="help-q" data-tip="lua_hdr">?</span></div>
+            <div class="row">
+              <select id="luaCombo" style="flex:1"></select>
+              <button class="btn sm" id="luaFolderBtn" data-i="lua_folder"></button>
+            </div>
+            <textarea id="luaEditor" rows="13" style="flex:1;color:var(--lua-clr)" spellcheck="false"></textarea>
+            <div class="row-between" style="flex-wrap:wrap;gap:8px">
+              <div id="luaStatus" style="font-size:12px;font-weight:700;color:var(--dim)"></div>
+              <div class="row" style="gap:8px">
+                <button class="btn sm" id="luaSaveBtn" data-i="lua_save"></button>
+                <button class="btn sm emerald" id="luaApplyBtn" data-i="lua_apply"></button>
+              </div>
+            </div>
+            <div class="hint" data-i="lua_hint" style="max-width:none"></div>
           </div>
-          <textarea id="luaEditor" rows="9" style="color:var(--lua-clr)" spellcheck="false"></textarea>
-          <div class="row">
-            <button class="btn sm emerald" id="luaApplyBtn" style="flex:2" data-i="lua_apply"></button>
-            <button class="btn sm" id="luaSaveBtn" style="flex:1" data-i="lua_save"></button>
-          </div>
-          <div id="luaStatus" style="font-size:12px;font-weight:700;color:var(--dim)"></div>
-          <div class="hint" data-i="lua_hint"></div>
         </div>
 
-        <div class="card col">
-          <div class="card-title">HOSTLIST & IPSET <span class="help-q" data-tip="hostlist">?</span></div>
-          <textarea id="hostlistEdit" rows="7" spellcheck="false"></textarea>
-          <textarea id="ipRangesEdit" rows="4" spellcheck="false"></textarea>
-          <div class="row">
-            <button class="btn primary" id="saveSetBtn" style="flex:2" data-i="save"></button>
-            <button class="btn danger" id="resetSetBtn" style="flex:1" data-i="reset"></button>
+        <!-- Settings Tab 4: Themes -->
+        <div class="subpane" id="pane-set-theme">
+          <div class="card col">
+            <div class="card-title" data-i="theme_pick_hdr"></div>
+            <div class="grid3" id="themeSettingsGrid"></div>
           </div>
         </div>
       </section>
 
       <!-- 7. DIAGNOSTICS -->
       <section class="page" id="page-diag">
-        <div class="card col">
-          <div class="row-between">
-            <div class="card-title" style="margin:0" data-i="diag_title"></div>
-            <button class="btn sm primary" id="diagRunBtn" data-i="diag_rerun"></button>
-          </div>
-          <div class="mini-card"><div class="row-between"><span class="row" style="gap:7px"><strong data-i="d_admin"></strong><span class="help-q" data-tip="d_admin">?</span></span><span id="dAdminSt">...</span></div><div class="hint" id="dAdminDet"></div></div>
-          <div class="mini-card"><div class="row-between"><span class="row" style="gap:7px"><strong data-i="d_wd"></strong><span class="help-q" data-tip="d_wd">?</span></span><span id="dWdSt">...</span></div><div class="hint" id="dWdDet"></div></div>
-          <div class="mini-card"><div class="row-between"><span class="row" style="gap:7px"><strong data-i="d_dns"></strong><span class="help-q" data-tip="d_dns">?</span></span><span id="dDnsSt">...</span></div><div class="hint mono-input" id="dDnsDet"></div></div>
-          <div class="mini-card"><div class="row-between"><span class="row" style="gap:7px"><strong data-i="d_hosts"></strong><span class="help-q" data-tip="d_hosts">?</span></span><span id="dHostsSt">...</span></div><div class="hint mono-input" id="dHostsDet"></div></div>
+        <div class="seg-tabs" data-tabs="diag">
+          <button type="button" class="seg-tab active" data-tab="diag-health" data-i="dg_tab_health"></button>
+          <button type="button" class="seg-tab" data-tab="diag-doh" data-i="dg_tab_doh"></button>
+          <button type="button" class="seg-tab" data-tab="diag-svc" data-i="dg_tab_svc"></button>
         </div>
-        <div class="card col">
-          <div class="row-between" style="flex-wrap:wrap;gap:8px">
-            <div class="card-title" style="margin:0"><span data-i="svc_title"></span> <span class="help-q" data-tip="svc_hdr">?</span></div>
-            <span class="badge" id="svcStatusBadge">—</span>
-          </div>
-          <div class="hint" data-i="svc_desc" style="max-width:none"></div>
-          <div class="row" style="flex-wrap:wrap;gap:8px">
-            <button class="btn sm primary" id="svcInstallBtn" data-i="svc_install"></button>
-            <button class="btn sm emerald" id="svcStartBtn" data-i="svc_start" style="display:none"></button>
-            <button class="btn sm" id="svcStopBtn" data-i="svc_stop" style="display:none"></button>
-            <button class="btn sm danger" id="svcRemoveBtn" data-i="svc_remove" style="display:none"></button>
-          </div>
-        </div>
-        <div class="card col" style="flex:1">
-          <div class="row-between" style="flex-wrap:wrap;gap:8px">
-            <div class="card-title" style="margin:0"><span data-i="doh_sys_title"></span> <span class="help-q" data-tip="doh_hdr">?</span></div>
-            <div class="row" style="gap:8px;flex-wrap:wrap">
-              <span class="badge" id="dohLiveStatus">DNS: —</span>
-              <button class="btn sm danger" id="dohRestoreBtn" data-i="doh_restore"></button>
+
+        <div class="subpane active" id="pane-diag-health">
+          <div class="card col">
+            <div class="row-between">
+              <div class="card-title" style="margin:0" data-i="diag_title"></div>
+              <button class="btn sm primary" id="diagRunBtn" data-i="diag_rerun"></button>
+            </div>
+            <div class="grid2">
+              <div class="mini-card"><div class="row-between"><span class="row" style="gap:6px"><strong data-i="d_admin"></strong><span class="help-q" data-tip="d_admin">?</span></span><span id="dAdminSt">...</span></div><div class="hint" id="dAdminDet"></div></div>
+              <div class="mini-card"><div class="row-between"><span class="row" style="gap:6px"><strong data-i="d_wd"></strong><span class="help-q" data-tip="d_wd">?</span></span><span id="dWdSt">...</span></div><div class="hint" id="dWdDet"></div></div>
+              <div class="mini-card"><div class="row-between"><span class="row" style="gap:6px"><strong data-i="d_dns"></strong><span class="help-q" data-tip="d_dns">?</span></span><span id="dDnsSt">...</span></div><div class="hint mono-input" id="dDnsDet"></div></div>
+              <div class="mini-card"><div class="row-between"><span class="row" style="gap:6px"><strong data-i="d_hosts"></strong><span class="help-q" data-tip="d_hosts">?</span></span><span id="dHostsSt">...</span></div><div class="hint mono-input" id="dHostsDet"></div></div>
             </div>
           </div>
-          <div id="dohList" class="col" style="gap:7px"></div>
+        </div>
+
+        <div class="subpane" id="pane-diag-doh">
+          <div class="card col">
+            <div class="row-between" style="flex-wrap:wrap;gap:8px">
+              <div class="card-title" style="margin:0"><span data-i="doh_sys_title"></span> <span class="help-q" data-tip="doh_hdr">?</span></div>
+              <div class="row" style="gap:8px;flex-wrap:wrap">
+                <span class="badge" id="dohLiveStatus">DNS: —</span>
+                <button class="btn sm danger" id="dohRestoreBtn" data-i="doh_restore"></button>
+              </div>
+            </div>
+            <div id="dohList" class="doh-grid"></div>
+          </div>
+        </div>
+
+        <div class="subpane" id="pane-diag-svc">
+          <div class="card col">
+            <div class="row-between" style="flex-wrap:wrap;gap:8px">
+              <div class="card-title" style="margin:0"><span data-i="svc_title"></span> <span class="help-q" data-tip="svc_hdr">?</span></div>
+              <span class="badge" id="svcStatusBadge">—</span>
+            </div>
+            <div class="hint" data-i="svc_desc" style="max-width:none"></div>
+            <div class="row" style="flex-wrap:wrap;gap:8px">
+              <button class="btn sm primary" id="svcInstallBtn" data-i="svc_install"></button>
+              <button class="btn sm emerald" id="svcStartBtn" data-i="svc_start" style="display:none"></button>
+              <button class="btn sm" id="svcStopBtn" data-i="svc_stop" style="display:none"></button>
+              <button class="btn sm danger" id="svcRemoveBtn" data-i="svc_remove" style="display:none"></button>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -1281,7 +1420,7 @@ th.th-blocked::after{content:"";display:inline-block;width:6px;height:6px;border
           <div class="mini-card col" style="gap:8px">
             <div class="row-between" style="flex-wrap:wrap;gap:8px">
               <strong style="font-size:12px" data-i="upd_title"></strong>
-              <span class="badge" id="updStatusTxt">v3.2.0</span>
+              <span class="badge" id="updStatusTxt">v3.2.1</span>
             </div>
             <div class="row" style="flex-wrap:wrap;gap:8px">
               <button class="btn sm" id="updCheckBtn" data-i="upd_check"></button>
@@ -1313,21 +1452,24 @@ const THEMES = [
 
 const I18N = {
   ru: {
-    nav_dash:"Главная", nav_auto:"Автоподбор", nav_stats:"Статистика", nav_logs:"Логи",
+    nav_dash:"Главная", nav_auto:"Автоподбор", nav_stats:"Статистика и логи",
     nav_settings:"Настройки", nav_diag:"Диагностика", nav_about:"О программе",
     sb_bypass:"Обход DPI", theme_pick_hdr:"ПРОФИЛЬ СТИЛЯ И ОФОРМЛЕНИЯ", theme_btn:"Стиль",
     tray_ram_tag:"в трее",
-    mode_simple:"Режим: Простой", mode_pro:"Режим: Pro",
+    mode_simple:"Простой", mode_pro:"Pro",
     prot_on:"Защита активна", prot_off:"Защита отключена",
     btn_on:"Включить защиту", btn_off:"Выключить защиту",
-    hint_on:"Обход работает для YouTube, Discord и 270+ сервисов (и подключённых баз). Нажми на кнопку, чтобы отключить.",
-    hint_off:"Нажми на кнопку выше, чтобы включить обход. Для флагов zapret2, Lua 5.4 и баз РКН включи «Pro» вверху.",
+    hint_on:"YouTube, Discord и 270+ сайтов работают в обход DPI",
+    hint_off:"Нажми на кнопку, чтобы включить обход",
     m_traffic:"ТРАФИК", m_bypassed:"ОБОШЛИ DPI", m_packets:"ПАКЕТЫ",
     tg_on:"Активен ✓", tg_off:"Отключён",
-    q_auto:"⚡ Подобрать лучший режим", q_tg_off:"✈ Настроить Telegram без VPN", q_tg_on:"✈ Telegram без VPN: Активен ✓",
-    q_doh_off:"🛡 Включить системный DoH", q_doh_on:"🛡 Системный DoH",
-    doh_sys_title:"СИСТЕМНЫЙ DNS-OVER-HTTPS (1 КЛИК) — AI GEO-UNBLOCK",
-    doh_enable:"Включить", doh_active:"Активен ✓", doh_restore:"Вернуть как было",
+    q_auto:"⚡ Автоподбор", q_tg_off:"✈ Telegram", q_tg_on:"✈ Telegram ✓",
+    q_doh_off:"🛡 Системный DoH", q_doh_on:"🛡 DoH",
+    doh_sys_title:"Системный DNS (DoH)",
+    doh_enable:"Вкл", doh_active:"Активен ✓", doh_restore:"Сбросить DNS",
+    st_tab_params:"Стратегия", st_tab_lists:"Списки", st_tab_lua:"Lua 5.4", st_tab_theme:"Оформление",
+    st_adv_fold:"Тонкие параметры (Split, SeqOvl, WSSize, UDPLen, Syndata)",
+    dg_tab_health:"Проверка", dg_tab_doh:"Системный DoH", dg_tab_svc:"Служба Windows",
     c_profile:"ПРОФИЛЬ ОБХОДА", c_logs:"ЖИВОЙ ЖУРНАЛ", all_dom_short:"Обходить все HTTPS-домены (для Discord Desktop)",
     apply:"Применить", copy:"Копировать", copied:"Скопировано ✓", clear:"Очистить",
     import_prof:"Импорт профиля...", export_prof:"Экспорт профиля...",
@@ -1337,7 +1479,7 @@ const I18N = {
     tg_lan_title:"РАЗДАЧА НА ТЕЛЕФОН ПО WI-FI (IPHONE / ANDROID)",
     tg_lan_chk:"Разрешить подключение по домашнему Wi-Fi (с логином/паролем и QR-кодом)",
     tg_port:"Локальный порт SOCKS5", tg_worker:"Свой Cloudflare Worker (опционально)", tg_test_dcs:"Проверить DC1–DC5",
-    auto_title:"УМНЫЙ АВТОПОДБОР 4.0 (22 СТРАТЕГИИ + КОМБО-ПРОФИЛЬ)",
+    auto_title:"АВТОПОДБОР СТРАТЕГИЙ",
     auto_faststop:"Быстрый стоп при 100%",
     suite0:"Быстрый (5 сайтов + YouTube 100KB)", suite1:"Стандарт (12 сайтов — рекомендуется)", suite2:"Полный (18 сайтов)", suite3:"Игры + Стриминг (8 сайтов)",
     auto_run:"Запустить автоподбор", auto_stop:"Остановить", auto_apply:"Применить и включить лучшую",
@@ -1346,14 +1488,15 @@ const I18N = {
     svc_desc:"Запускает ядро BypassDPI (и Telegram WS Proxy, если включён автозапуск) как системную службу до входа в Windows — без всплывающего окна UAC при каждой перезагрузке.",
     svc_install:"Установить и запустить службу", svc_start:"Запустить", svc_stop:"Остановить", svc_remove:"Удалить службу",
     upd_title:"ОБНОВЛЕНИЯ (GITHUB RELEASES + SHA-256)", upd_check:"Проверить обновления",
-    stats_title:"СТАТИСТИКА ТРАФИКА И ДВИЖКА", st_state:"Состояние движка", st_quic:"QUIC заблокировано",
+    stats_title:"СТАТИСТИКА И ЛОГИ", st_state:"Движок", st_quic:"QUIC / HTTP3",
+    log_all:"Все", log_search:"Поиск в логах...",
     set_lists:"БАЗЫ БЛОКИРОВОК (РКН / ANTIFILTER / GIST)", import_list:"📂 Импорт .txt / .lst", clear_lists:"Очистить внешние базы",
     set_params:"ПАРАМЕТРЫ СТРАТЕГИИ (ZAPRET2 ENGINE)",
     p_ttl:"Fake TTL (резервный)", p_autottl:"AutoTTL дельта (0 = выкл, 2 = хопы-2)", p_split:"Позиция разреза (0 = середина SNI)",
     p_rep:"Повторы фейк-пакетов", p_frags:"Фрагменты Multisplit / Multidisorder", p_seqovl:"SeqOvl — перекрытие (байт, 0 = выкл)",
     p_wssize:"WSSize — окно TCP (0 = выкл, 1..4)", p_udplen:"UDPLen — добавка шума UDP (байт)", p_fool:"Метод обмана (fooling)",
     p_quic:"Обработка QUIC / HTTP3", p_fhost:"Fake Host SNI (для HostFakeSplit)",
-    q_frag:"Фрагментировать IPv4 / Блок IPv6", q_block:"Блокировать весь QUIC (TCP fallback)", q_pass:"Пропускать (отключено)",
+    q_frag:"Фрагментировать IPv4 / Блок IPv6", q_block:"Блокировать весь QUIC (TCP fallback)", q_pass:"Пропускать (отключено)", q_fake:"Обход QUIC/HTTP3 (RFC 9001 Fake)",
     p_alldom:"Обходить все HTTPS-домены (игнорировать hostlist)", p_syndata:"Включить Syndata на стадии SYN (выключи на раздаче с телефона!)",
     p_smarttls:"Динамический TLS-фейк (rnd + dupsid — свежий фейк на каждое соединение)",
     p_circular:"Умный Circular Auto-Bypass (сам меняет стратегию по домену при RST/ретрансмите)",
@@ -1369,21 +1512,24 @@ const I18N = {
     about_feats:"• 6 авторских визуальных тем (Тёмный, Светлый, Космос, Аниме Сакура с ветками и лепестками, Киберпанк, Океан)\n• HostFakeSplit / FakedSplit / FakedDisorder + SeqOvl — техники zapret2 против нового ТСПУ\n• Динамические TLS-фейки (rnd / dupsid / rndsni / fake_host) + BadTS (PAWS)\n• Circular Auto-Bypass — самообучающийся перебор стратегий по доменам при RST/ретрансмите\n• Встроенная песочница Lua 5.4.7 + 4 готовых скрипта в scripts/\n• WSSize + UDPLen + WG Obfs + Telegram WS Proxy + QR-код для телефона + базы РКН / AntiFilter"
   },
   en: {
-    nav_dash:"Dashboard", nav_auto:"Auto Test", nav_stats:"Statistics", nav_logs:"Logs",
+    nav_dash:"Dashboard", nav_auto:"Auto Test", nav_stats:"Stats & Logs",
     nav_settings:"Settings", nav_diag:"Diagnostics", nav_about:"About",
     sb_bypass:"DPI Bypass", theme_pick_hdr:"APPEARANCE & STYLE PROFILES", theme_btn:"Theme",
     tray_ram_tag:"in tray",
-    mode_simple:"Mode: Simple", mode_pro:"Mode: Pro",
+    mode_simple:"Simple", mode_pro:"Pro",
     prot_on:"Protection active", prot_off:"Protection off",
     btn_on:"Enable Protection", btn_off:"Disable Protection",
-    hint_on:"Bypass is active for YouTube, Discord & 270+ services (plus loaded lists). Click the orb to stop.",
-    hint_off:"Click the orb above to start bypass. Switch to «Pro» on top for zapret2 flags, Lua 5.4 & RKN lists.",
+    hint_on:"YouTube, Discord & 270+ sites bypassing DPI",
+    hint_off:"Click the orb to enable DPI bypass",
     m_traffic:"TRAFFIC", m_bypassed:"DPI BYPASSED", m_packets:"PACKETS",
     tg_on:"Active ✓", tg_off:"Off",
-    q_auto:"⚡ Find best strategy", q_tg_off:"✈ Setup Telegram without VPN", q_tg_on:"✈ Telegram without VPN: Active ✓",
-    q_doh_off:"🛡 Enable System DoH", q_doh_on:"🛡 System DoH",
-    doh_sys_title:"SYSTEM DNS-OVER-HTTPS (1-CLICK) — AI GEO-UNBLOCK",
-    doh_enable:"Enable", doh_active:"Active ✓", doh_restore:"Restore original DNS",
+    q_auto:"⚡ Auto-Test", q_tg_off:"✈ Telegram", q_tg_on:"✈ Telegram ✓",
+    q_doh_off:"🛡 System DoH", q_doh_on:"🛡 DoH",
+    doh_sys_title:"System DNS (DoH)",
+    doh_enable:"Enable", doh_active:"Active ✓", doh_restore:"Restore DNS",
+    st_tab_params:"Strategy", st_tab_lists:"Lists", st_tab_lua:"Lua 5.4", st_tab_theme:"Themes",
+    st_adv_fold:"Advanced tuning (Split, SeqOvl, WSSize, UDPLen, Syndata)",
+    dg_tab_health:"Health", dg_tab_doh:"System DoH", dg_tab_svc:"Windows Service",
     c_profile:"BYPASS PROFILE", c_logs:"LIVE LOG", all_dom_short:"Bypass all HTTPS domains (for Discord Desktop)",
     apply:"Apply", copy:"Copy", copied:"Copied ✓", clear:"Clear",
     import_prof:"Import profile...", export_prof:"Export profile...",
@@ -1393,7 +1539,7 @@ const I18N = {
     tg_lan_title:"SHARE TO PHONE OVER WI-FI (IPHONE / ANDROID)",
     tg_lan_chk:"Allow connections over local Wi-Fi (with username/password & QR code)",
     tg_port:"Local SOCKS5 port", tg_worker:"Custom Cloudflare Worker (optional)", tg_test_dcs:"Test DC1–DC5",
-    auto_title:"SMART AUTO-TEST 4.0 (22 STRATEGIES + COMBO PROFILE)",
+    auto_title:"STRATEGY AUTO-TEST",
     auto_faststop:"Fast stop at 100%",
     suite0:"Quick (5 sites + YouTube 100KB)", suite1:"Standard (12 sites — recommended)", suite2:"Full (18 sites)", suite3:"Gaming + Streaming (8 sites)",
     auto_run:"Run Auto-Test", auto_stop:"Stop", auto_apply:"Apply & Enable Best",
@@ -1402,14 +1548,15 @@ const I18N = {
     svc_desc:"Runs BypassDPI core (and Telegram WS Proxy if enabled) as a native Windows Service before user logon — zero UAC prompts after reboot.",
     svc_install:"Install & Start Service", svc_start:"Start", svc_stop:"Stop", svc_remove:"Uninstall Service",
     upd_title:"UPDATES (GITHUB RELEASES + SHA-256)", upd_check:"Check for updates",
-    stats_title:"TRAFFIC & ENGINE STATISTICS", st_state:"Engine state", st_quic:"QUIC blocked",
+    stats_title:"STATISTICS & LOGS", st_state:"Engine", st_quic:"QUIC / HTTP3",
+    log_all:"All", log_search:"Filter logs...",
     set_lists:"BLOCKLISTS (RKN / ANTIFILTER / GIST)", import_list:"📂 Import .txt / .lst", clear_lists:"Clear external lists",
     set_params:"STRATEGY PARAMETERS (ZAPRET2 ENGINE)",
     p_ttl:"Fake TTL (fallback)", p_autottl:"AutoTTL delta (0 = off, 2 = hops-2)", p_split:"Split position (0 = mid-SNI)",
     p_rep:"Fake repeats", p_frags:"Multisplit / Multidisorder fragments", p_seqovl:"SeqOvl overlap (bytes, 0 = off)",
     p_wssize:"WSSize TCP window (0 = off, 1..4)", p_udplen:"UDPLen UDP padding (bytes)", p_fool:"Fooling method",
     p_quic:"QUIC / HTTP3 handling", p_fhost:"Fake Host SNI (for HostFakeSplit)",
-    q_frag:"Fragment IPv4 / Block IPv6", q_block:"Block all QUIC (TCP fallback)", q_pass:"Pass through (disabled)",
+    q_frag:"Fragment IPv4 / Block IPv6", q_block:"Block all QUIC (TCP fallback)", q_pass:"Pass through (disabled)", q_fake:"Bypass QUIC/HTTP3 (RFC 9001 Fake)",
     p_alldom:"Bypass all HTTPS domains (ignore hostlist)", p_syndata:"Enable Syndata on SYN (disable on mobile tether!)",
     p_smarttls:"Dynamic TLS fake (rnd + dupsid — fresh fake per connection)",
     p_circular:"Smart Circular Auto-Bypass (auto-switches strategy per domain on RST/retransmit)",
@@ -1436,11 +1583,13 @@ const SUITES = [
 const DOH_SERVERS = [
   ["cloudflare", "Cloudflare (1.1.1.1)", "https://cloudflare-dns.com/dns-query", "doh_cloudflare"],
   ["google", "Google DNS (8.8.8.8)", "https://dns.google/dns-query", "doh_google"],
+  ["quad9", "Quad9 DNS (9.9.9.9)", "https://dns.quad9.net/dns-query", "doh_quad9"],
   ["adguard", "AdGuard DNS", "https://dns.adguard-dns.com/dns-query", "doh_adguard"],
   ["dnssb", "DNS.SB", "https://doh.dns.sb/dns-query", "doh_dnssb"],
+  ["geohide", "GeoHide (AI Geo-Unblock)", "https://geohide.ru/dns-query", "doh_geohide"],
   ["comss", "Comss (AI Geo-Unblock)", "https://dns.comss.one/dns-query", "doh_comss"],
-  ["xbox", "Xbox-DNS (AI Geo-Unblock)", "https://xbox-dns.ru/dns-query", "doh_xbox"],
-  ["malw", "Malw DNS (AI Geo-Unblock)", "https://dns.malw.link/dns-query", "doh_malw"]
+  ["malw", "Malw DNS (AI Geo-Unblock)", "https://dns.malw.link/dns-query", "doh_malw"],
+  ["xbox", "Xbox-DNS (Gaming / Xbox Live)", "https://xbox-dns.ru/dns-query", "doh_xbox"]
 ];
 
 /* ---- Friendly bilingual (?) explanations for EVERY technical feature & DoH server ---- */
@@ -1448,28 +1597,34 @@ const HELP_TIPS = {
   ru: {
     doh_hdr: ["Что такое системный DNS-over-HTTPS (DoH)?",
       "Обычный DNS провайдера часто блокирует или подменяет IP сайтов (rutracker, Instagram, Discord) — тогда обход DPI не сработает. Кнопка «Включить» настраивает зашифрованный DoH сразу на уровне всей Windows (через netsh), а «Вернуть как было» восстанавливает исходные настройки DNS.",
-      "Кнопка Copy копирует ссылку DoH для ручной вставки в Chrome / Edge / Firefox."],
+      "Кнопка Copy копирует ссылку DoH для ручной вставки в Chrome / Edge / Firefox. Все DoH-домены добавлены в встроенный hostlist для обхода фильтрации DoH по SNI."],
     doh_cloudflare: ["Cloudflare DNS (1.1.1.1)",
       "Самый быстрый публичный зашифрованный DoH-сервер в мире. Мгновенно снимает DNS-блокировки провайдера на всех сайтах и в Автоподборе.",
-      "Рекомендация: лучший вариант по умолчанию для 1-клик включения."],
+      "Рекомендация: если провайдер режет DoH Cloudflare по SNI, держи обход BypassDPI включённым или переключись на Quad9 / AdGuard / DNS.SB."],
     doh_google: ["Google Public DNS (8.8.8.8)",
-      "Самый стабильный и быстрый зашифрованный DNS от Google. Защищает от подмены DNS провайдером и не режет домены.",
-      "Кому подойдёт: всем как надёжный базовый вариант для YouTube, Discord и игр с минимальным пингом."],
+      "Стабильный и быстрый зашифрованный DNS от Google. Защищает от подмены DNS провайдером и не режет домены.",
+      "Кому подойдёт: надёжный базовый вариант для YouTube, Discord и игр. При фильтрации DoH провайдером пробуй Quad9 или DNS.SB."],
+    doh_quad9: ["Quad9 DNS (9.9.9.9 — Швейцария, DNSSEC)",
+      "Некоммерческий швейцарский зашифрованный DNS без логов с поддержкой DNSSEC, HTTP/2 и HTTP/3. Блокирует фишинг и вредоносные домены, при этом реже попадает под ограничения провайдеров.",
+      "Кому подойдёт: отличная замена Google / Cloudflare DoH при сбоях у провайдера."],
     doh_adguard: ["AdGuard DNS (без рекламы)",
       "Зашифрованный DNS, который помимо защиты от подмены провайдера автоматически блокирует рекламу, трекеры и вредоносные сайты.",
       "Кому подойдёт: если хочешь одновременно чистый DNS для обхода + меньше рекламы в браузере и приложениях."],
     doh_dnssb: ["DNS.SB (независимый, без логов)",
       "Быстрый европейский DoH-сервер с упором на приватность — не ведёт логи запросов и редко попадает под фильтрацию.",
-      "Кому подойдёт: если Google DNS или AdGuard у твоего провайдера подтормаживают."],
+      "Кому подойдёт: если Google DNS или Cloudflare у твоего провайдера подтормаживают."],
+    doh_geohide: ["GeoHide DNS — обход гео-блокировок AI без VPN",
+      "Некоммерческий Smart-DoH для прямого доступа из РФ к Gemini, ChatGPT, Claude, Grok и другим AI-сервисам без VPN и потери скорости обычного трафика.",
+      "Кому подойдёт: один из самых стабильных вариантов для нейросетей без VPN."],
     doh_comss: ["Comss DNS — обход гео-блокировок AI и сервисов",
       "Умный DNS, который направляет запросы к сервисам с гео-ограничениями (ChatGPT, Claude, Gemini, Copilot, Intel, Microsoft, Spotify) через зарубежный прокси — БЕЗ VPN!",
-      "Кому подойдёт: тем, кому нужны ChatGPT / Gemini / нейросети и зарубежные сайты, которые пишут «недоступно в вашей стране»."],
-    doh_xbox: ["Xbox-DNS — игры, консоли и AI без VPN",
-      "Популярный российский проект смарт-DNS. Открывает Xbox Live, игры, Microsoft Store, ChatGPT, Claude, Gemini и Copilot без потери скорости обычного интернета.",
-      "Кому подойдёт: геймерам (Xbox / PC Game Pass / Steam) и для работы с нейросетями без VPN."],
+      "Кому подойдёт: для ChatGPT / Claude / Copilot и зарубежных сайтов (если временно недоступен — переключись на GeoHide)."],
     doh_malw: ["Malw DNS — резервный AI Geo-Unblock",
       "Альтернативный умный DoH-сервер для обхода региональных ограничений ChatGPT, Gemini, Spotify, Notion, Canva и других сервисов.",
-      "Кому подойдёт: как быстрая замена Comss или Xbox-DNS, если те временно перегружены."],
+      "Кому подойдёт: как запасной вариант к GeoHide и Comss."],
+    doh_xbox: ["Xbox-DNS — Xbox Live, Game Pass и игры",
+      "Популярный российский смарт-DNS для консолей Xbox, PC Game Pass и Microsoft Store без потери скорости.",
+      "Примечание: с конца 2026 года ориентирован на Xbox Live / игры (для Gemini и AI лучше выбрать GeoHide или Comss)."],
 
     d_admin: ["Права администратора",
       "Драйвер WinDivert работает на уровне ядра Windows, чтобы перехватывать и аккуратно модифицировать сетевые пакеты. Без прав администратора Windows не даст его запустить.",
@@ -1515,11 +1670,11 @@ const HELP_TIPS = {
       "Дописывает несколько случайных байтов в конец UDP-пакетов, меняя их размер. Сбивает сигнатурные фильтры голосовых каналов Discord, звонков и игр.",
       "Как подбирать: 0 = выкл. Если не подключается голос в Discord — попробуй 4, 8 или 16."],
     fool: ["Метод обмана фейка (Fooling)",
-      "Как именно «испортить» фейковый пакет, чтобы настоящий сервер его проигнорировал, а ТСПУ провайдера принял за чистую монету:\n• BadSeq — неверный номер пакета (работает почти везде)\n• BadSum — сломанная контрольная сумма (супер против ТСПУ, но режут некоторые роутеры)\n• BadTS (PAWS) — устаревшая метка времени TCP (новый метод zapret2!)\n• DataNoAck — пакет без флага ACK",
-      "Рекомендация: оставь Auto (берётся из пресета) или пробуй BadSeq + BadTS / BadSum + DataNoAck."],
+      "Как именно «испортить» фейковый пакет, чтобы настоящий сервер его проигнорировал, а ТСПУ провайдера принял за чистую монету:\n• MD5Sig (RFC 2385) — подпись TCP MD5, лучшая NAT-безопасная замена BadSum за домашним роутером!\n• BadSeq — неверный номер пакета (работает почти везде)\n• BadTS (PAWS) — устаревшая метка времени TCP (метод zapret2)\n• BadSum — сломанная контрольная сумма (могут резать роутеры)\n• DataNoAck — пакет без флага ACK",
+      "Рекомендация: оставь Auto (берётся из пресета) или пробуй MD5Sig + BadTS / BadSeq."],
     quic: ["Обработка QUIC / HTTP3 (UDP 443)",
-      "Браузеры (Chrome/Edge/Firefox) пытаются открывать YouTube и Google через быстрый протокол QUIC (по UDP), который ТСПУ легко глушит. Блокировка QUIC мгновенно заставляет браузер перейти на обычный TCP, где работает наш обход DPI! Важно: режимы «Блокировать» и «Фрагментировать» действуют на весь трафик UDP/443 (не фильтруются по hostlist).",
-      "Рекомендация: почти всегда выбирай «Блокировать весь QUIC». Если используешь Hysteria2/TUIC на UDP/443 — выбери «Пропускать»."],
+      "• Обход QUIC/HTTP3 (RFC 9001 Fake) — настоящий обход HTTP/3 без сброса на TCP! Перед твоим QUIC v1/v2 Initial движок шлёт подлинные зашифрованные QUIC-приманки (www.google.com) с низким TTL, ослепляя ТСПУ.\n• Блокировать QUIC — принудительный переход браузера на TCP+TLS.\n• Пропускать — не трогать UDP/443 (для Hysteria2/TUIC).",
+      "Рекомендация: попробуй «Обход QUIC/HTTP3 (RFC 9001 Fake)» для максимальной скорости YouTube/Discord/Cloudflare, или «Блокировать» если провайдер режет весь UDP/443."],
     fhost: ["Fake Host SNI (прикрытие для HostFakeSplit)",
       "Какой разрешённый в РФ сайт подставить внутрь обманного пакета в стратегии HostFakeSplit. ТСПУ видит «ya.ru» и спокойно пропускает соединение.",
       "Как подбирать: ya.ru, vk.com, ozon.ru, gosuslugi.ru или max.ru — любой крупный белый сайт."],
@@ -1562,7 +1717,7 @@ const HELP_TIPS = {
       "Верхнее поле — домены (по одному на строку), для которых включается обход. Нижнее поле — IP-подсети в формате CIDR (например 162.159.128.0/17).",
       "Сюда можно просто дописать любой нужный сайт (например rutracker.org) и нажать «Сохранить»."],
     profile: ["Профиль обхода и строка флагов",
-      "Здесь можно выбрать один из 13 готовых пресетов или отредактировать флаги вручную в стиле zapret / zapret2, а также импортировать/экспортировать профиль в файл.",
+      "Здесь можно выбрать один из 17 готовых пресетов (включая Flowseal v2.0, zapret2 и QUIC/HTTP3) или отредактировать флаги вручную, а также импортировать/экспортировать профиль в файл.",
       "Совет: если не знаешь какой выбрать — запусти «Автоподбор» в левом меню."],
     tg_pro: ["Pro-настройки Telegram WS Proxy",
       "Позволяют сменить локальный порт прокси, подключить собственный Cloudflare Worker (если официальные WebSocket-шлюзы Telegram ограничены) и пропинговать все 5 дата-центров Telegram.",
@@ -1573,38 +1728,44 @@ const HELP_TIPS = {
     tg_worker: ["Свой Cloudflare Worker (опционально)",
       "Если провайдер заблокировал даже стандартный web.telegram.org, сюда можно вписать домен своего бесплатного Cloudflare Worker — весь трафик Telegram пойдёт через него.",
       "Если Telegram уже работает — оставь поле пустым."],
-    auto_hdr: ["Как работает умный Автоподбор 3.0?",
+    auto_hdr: ["Как работает умный Автоподбор 4.0?",
       "1. Сначала проверяет сайты БЕЗ обхода (строка Baseline) и отмечает красной точкой реально заблокированные.\n2. Читает до 48 КБ реального трафика (включая YouTube 100KB CDN), чтобы поймать скрытое замедление ТСПУ 16 КБ.\n3. Показывает точную причину провала: DNS (подмена DNS), 16KB (троттлинг), RST (сброс ТСПУ), TIME (таймаут), RDIR (заглушка).\n4. Если стратегия пробила 0 заблокированных сайтов — сразу пропускает остальные (ускорение в 2–3×) и в конце поднимает лучшие стратегии вверх!",
       "Победитель выбирается честно: сначала по количеству РАЗБЛОКИРОВАННЫХ сайтов, затем по отсутствию поломок остальных и минимальному пингу."],
     auto_faststop: ["Быстрый стоп при 100%",
       "Если включено — как только попадётся стратегия, пробившая 100% заблокированных и 100% остальных сайтов с хорошим пингом, тест сразу завершается (обычно за 5–12 секунд вместо минуты).",
-      "Выключи галочку, если хочешь прогнать все 22 стратегии и сравнить их пинг."]
+      "Выключи галочку, если хочешь прогнать все 29 стратегий и сравнить их пинг."]
   },
   en: {
     doh_hdr: ["What is System DNS-over-HTTPS (DoH)?",
       "ISP DNS often blocks or spoofs domains (rutracker, Instagram, Discord) so DPI bypass never even starts. «Enable» configures encrypted Windows system DoH in 1 click (via netsh), and «Restore original DNS» reverts to your previous DHCP/static DNS.",
-      "Use Copy if you also want to paste the URL into Chrome / Edge / Firefox."],
+      "Use Copy to paste the URL into Chrome / Edge / Firefox. All built-in DoH hostnames are included in the default hostlist to bypass SNI-based DoH throttling."],
     doh_cloudflare: ["Cloudflare DNS (1.1.1.1)",
       "Fastest public encrypted DoH resolver worldwide. Instantly fixes ISP DNS blocks for all apps and Auto-Test.",
-      "Recommended default for 1-click System DoH."],
+      "Tip: if your ISP throttles Cloudflare DoH by SNI, keep BypassDPI running or try Quad9 / AdGuard / DNS.SB."],
     doh_google: ["Google Public DNS (8.8.8.8)",
-      "Fastest, most reliable encrypted DNS from Google. Prevents ISP DNS poisoning.",
-      "Best for: everyone as a rock-solid default for YouTube, Discord & gaming."],
+      "Fast, reliable encrypted DNS from Google. Prevents ISP DNS poisoning.",
+      "Best for: rock-solid default for YouTube, Discord & gaming. Switch to Quad9 or DNS.SB if throttled."],
+    doh_quad9: ["Quad9 DNS (9.9.9.9 — Swiss, DNSSEC)",
+      "Swiss non-profit no-log DoH resolver with DNSSEC, HTTP/2 & HTTP/3 and malware protection. Rarely throttled by ISPs.",
+      "Best for: great alternative if Google or Cloudflare DoH is throttled."],
     doh_adguard: ["AdGuard DNS (Ad-blocking)",
       "Encrypted DNS that prevents ISP spoofing and automatically blocks ads & trackers.",
       "Best for: clean DNS + fewer ads across browser & apps."],
     doh_dnssb: ["DNS.SB (Privacy, no logs)",
       "Fast European no-log DoH resolver that is rarely throttled.",
-      "Best for: great alternative if Google or AdGuard is slow on your ISP."],
+      "Best for: great alternative if Google or Cloudflare is slow on your ISP."],
+    doh_geohide: ["GeoHide DNS — AI Geo-Unblock without VPN",
+      "Community Smart-DoH that unlocks Gemini, ChatGPT, Claude & Grok without VPN or slowing down regular traffic.",
+      "Best for: one of the most reliable options for AI services."],
     doh_comss: ["Comss DNS — AI & Geo-Unblock",
       "Smart DNS that routes geo-restricted services (ChatGPT, Claude, Gemini, Copilot, Spotify) without needing a VPN.",
-      "Best for: unlocking AI tools & geo-blocked websites without slowing down normal traffic."],
-    doh_xbox: ["Xbox-DNS — Gaming & AI Unblock",
-      "Popular smart DoH for Xbox Live, PC Game Pass, Microsoft Store, ChatGPT & Gemini without VPN.",
-      "Best for: gamers & AI users who want full speed."],
+      "Best for: unlocking AI tools & geo-blocked websites (try GeoHide as an alternative)."],
     doh_malw: ["Malw DNS — Backup AI Geo-Unblock",
       "Alternative smart DoH for ChatGPT, Gemini, Spotify, Notion & Canva.",
-      "Best for: quick backup if Comss or Xbox-DNS is busy."],
+      "Best for: quick backup if GeoHide or Comss is busy."],
+    doh_xbox: ["Xbox-DNS — Xbox Live & Gaming",
+      "Popular smart DoH for Xbox Live, PC Game Pass & Microsoft Store at full speed.",
+      "Note: focused on Xbox Live / gaming (use GeoHide or Comss for Gemini / AI tools)."],
     d_admin: ["Administrator Rights", "WinDivert operates as a Windows kernel driver and requires Administrator privileges to filter packets.", "BypassDPI requests elevation automatically — should always show OK."],
     d_wd: ["WinDivert Driver", "Core packet interception driver (WinDivert64.sys) that modifies TLS/QUIC/UDP packets on the fly.", "If missing: check that Windows Defender / antivirus didn't quarantine WinDivert64.sys."],
     d_dns: ["System DNS Check", "Checks whether your ISP is poisoning DNS responses for Discord or YouTube.", "If WARN: copy any DoH server below into your browser or Windows 11."],
@@ -1621,8 +1782,8 @@ const HELP_TIPS = {
     seqovl: ["SeqOvl (Sequence Overlap)", "zapret2 anti-16KB throttle trick: injects overlapping decoy bytes with a shifted TCP sequence number.", "Tuning: 0 = off, or 12–16 for FakedDisorder / FakedSplit."],
     wssize: ["WSSize (TCP Window Size)", "Shrinks the TCP receive window to force smaller server responses, bypassing heavy throttling.", "Tuning: 0 = off, or 1–4 if videos buffer endlessly."],
     udplen: ["UDPLen (UDP Padding)", "Appends random bytes to UDP packets to break voice/gaming DPI signatures.", "Tuning: 0 = off, or 4–16 for Discord voice."],
-    fool: ["Fooling Method", "How to make the real server discard the decoy packet while DPI accepts it: BadSeq (wrong seq), BadSum (bad checksum), BadTS (old PAWS timestamp), DataNoAck.", "Recommended: Auto or BadSeq + BadTS."],
-    quic: ["QUIC / HTTP3 Handling (UDP 443)", "Browsers use UDP QUIC for YouTube, which DPI easily throttles. Blocking QUIC forces TCP fallback where DPI bypass works. Note: Block/Fragment modes apply globally to all UDP/443 traffic (not filtered by hostlist).", "Recommended: Block all QUIC. Switch to Pass through if you use Hysteria2/TUIC on UDP/443."],
+    fool: ["Fooling Method", "How to make the real server discard the decoy packet while DPI accepts it: MD5Sig (RFC 2385 TCP MD5, best NAT-safe replacement for BadSum), BadSeq (wrong seq), BadTS (old PAWS timestamp), BadSum (bad checksum), DataNoAck.", "Recommended: Auto or MD5Sig + BadTS."],
+    quic: ["QUIC / HTTP3 Handling (UDP 443)", "Choose how BypassDPI handles UDP/443 QUIC traffic: RFC 9001 Fake sends real encrypted QUIC v1 Initial decoys (www.google.com) before the real Initial so native HTTP/3 works without falling back to TCP; Block forces TCP/TLS fallback; Pass leaves UDP/443 untouched (for Hysteria2/TUIC).", "Recommended: RFC 9001 Fake for native HTTP/3 speed, or Block if your ISP drops all UDP/443."],
     fhost: ["Fake Host SNI", "Allowed decoy hostname placed inside HostFakeSplit fake packets (e.g. ya.ru, vk.com, ozon.ru).", "Pick any large unblocked local domain."],
     alldom: ["Bypass All HTTPS Domains", "Applies DPI bypass to EVERY website instead of only the hostlist.", "Useful for Discord Desktop and unlisted sites."],
     syndata: ["Syndata on SYN", "Attaches decoy payload to the initial TCP SYN packet. Very strong on strict home ISPs.", "IMPORTANT: disable when tethering from a mobile phone!"],
@@ -1636,20 +1797,21 @@ const HELP_TIPS = {
     dl_gist: ["Wildtuna Gist IP", "Up-to-date IP ranges for AI (ChatGPT/Claude), Meta, YouTube & Discord.", "Recommended alongside AntiFilter Community."],
     lua_hdr: ["Embedded Lua 5.4 Hooks", "Write custom per-domain/UDP bypass rules in a safe sandbox (4 MB RAM cap, no file/OS access).", "Leave Off to use the built-in C/Rust engine."],
     hostlist: ["Custom Hostlist & IPSet", "Top box: domains (one per line). Bottom box: CIDR IP subnets.", "Add any domain and click Save."],
-    profile: ["Bypass Profile & Flags", "Pick one of 13 presets or edit raw zapret2 flags directly.", "Tip: use Auto-Test to find the best strategy automatically."],
+    profile: ["Bypass Profile & Flags", "Pick one of 17 presets (including Flowseal v2.0, zapret2 & QUIC/HTTP3) or edit raw flags directly.", "Tip: use Auto-Test to find the best strategy automatically."],
     tg_pro: ["Telegram Pro Settings", "Change SOCKS5 port, set a custom Cloudflare Worker, or probe DC1–DC5 latency.", "Defaults work out of the box."],
     tg_port: ["Local SOCKS5 Port", "Local port (default 1080) used by Telegram Desktop / Wi-Fi devices.", "Only change if port 1080 is busy."],
     tg_worker: ["Custom Cloudflare Worker", "Optional custom Worker domain if official web.telegram.org WS gateways are blocked.", "Leave blank if Telegram works already."],
-    auto_hdr: ["How Smart Auto-Test 3.0 works",
+    auto_hdr: ["How Smart Auto-Test 4.0 works",
       "1. Runs a Baseline check without bypass first and highlights blocked sites with a red dot.\n2. Reads up to 48 KB of real payload (including 100KB YouTube CDN) to catch 16KB DPI throttling.\n3. Shows exact failure codes: DNS, 16KB, RST, TIME, RDIR, TLS.\n4. Skips open sites when a strategy unblocks 0 blocked sites (2–3x faster) and auto-sorts winners to the top!",
       "Ranking prioritizes actually UNBLOCKED sites first, zero regressions second, and lowest latency third."],
-    auto_faststop: ["Fast stop at 100%", "Stops immediately once a strategy achieves 100% unblocked + 100% total passed with low latency (usually 5–12s).", "Uncheck to benchmark all 22 strategies."]
+    auto_faststop: ["Fast stop at 100%", "Stops immediately once a strategy achieves 100% unblocked + 100% total passed with low latency (usually 5–12s).", "Uncheck to benchmark all 29 strategies."]
   }
 };
 
 let S = {
   lang:"ru", theme:"obsidian", pro:false, eng:false, tg:false, autoRun:false, luaActive:false,
-  presets:[], cands:[], scripts:[], cfg:{}, bestRow:-1, diagLoaded:false
+  presets:[], cands:[], scripts:[], cfg:{}, bestRow:-1, diagLoaded:false,
+  logLevel:-1, logQuery:"", logEntries:[]
 };
 
 const $ = id => document.getElementById(id);
@@ -1859,6 +2021,8 @@ function applyTranslations(){
   $("autoStopBtn").textContent = tr("auto_stop");
   $("autoApplyBtn").textContent = tr("auto_apply");
   $("tgConnectBtn").textContent = tr("tg_connect");
+  const lfi = $("logFilterInput");
+  if (lfi) lfi.placeholder = tr("log_search");
   renderThemeGrids();
   renderLiveVisuals();
 }
@@ -1948,12 +2112,23 @@ function renderServiceUi(){
 }
 
 function renderUpdateUi(){
-  const u = S.upd || { available:false, current_version:"3.2.0", latest_version:"", busy:false, status:"" };
+  const u = S.upd || { available:false, current_version:"3.2.1", latest_version:"", busy:false, status:"" };
   const topBtn = $("updateTopBtn");
+  const updIconBtn = $("btnUpdate");
   const instBtn = $("updInstallBtn");
   const chkBtn = $("updCheckBtn");
   const st = $("updStatusTxt");
   if (chkBtn) chkBtn.disabled = !!u.busy;
+  if (updIconBtn) {
+    updIconBtn.disabled = !!u.busy;
+    updIconBtn.classList.toggle("spinning", u.status === "checking" || !!u.busy);
+    updIconBtn.classList.toggle("has-upd", !!u.available);
+    updIconBtn.title = u.busy
+      ? (S.lang==="ru" ? "Проверка обновлений..." : "Checking updates...")
+      : u.available
+        ? (S.lang==="ru" ? `Обновить до ${u.latest_version}` : `Update to ${u.latest_version}`)
+        : tr("upd_check");
+  }
   if (topBtn) {
     topBtn.style.display = u.available ? "" : "none";
     topBtn.disabled = !!u.busy;
@@ -1985,10 +2160,10 @@ function renderUpdateUi(){
       st.textContent = (S.lang==="ru" ? "Доступна " : "Available: ") + u.latest_version;
       st.style.color = "var(--ok)";
     } else if (u.status === "up_to_date") {
-      st.textContent = (S.lang==="ru" ? "Актуальная: v" : "Up to date: v") + (u.current_version || "3.2.0");
+      st.textContent = (S.lang==="ru" ? "Актуальная: v" : "Up to date: v") + (u.current_version || "3.2.1");
       st.style.color = "var(--ok)";
     } else {
-      st.textContent = "v" + (u.current_version || "3.2.0");
+      st.textContent = "v" + (u.current_version || "3.2.1");
       st.style.color = "var(--muted)";
     }
   }
@@ -2062,7 +2237,7 @@ function renderDohUi(){
     const isAct = (pid === d.active_id);
     btn.disabled = !!d.busy;
     btn.textContent = isAct ? tr("doh_active") : tr("doh_enable");
-    btn.className = "btn sm " + (isAct ? "emerald" : "primary");
+    btn.className = "btn sm " + (isAct ? "emerald" : "");
   });
 }
 
@@ -2075,19 +2250,48 @@ function switchPage(name){
   }
 }
 
+function logMatchesFilter(entry){
+  if (S.logLevel >= 0 && entry.lvl !== S.logLevel) return false;
+  if (S.logQuery && entry.line.toLowerCase().indexOf(S.logQuery) < 0) return false;
+  return true;
+}
+
+function renderFilteredLogs(){
+  const b2 = $("fullLogBox");
+  if (!b2) return;
+  b2.textContent = "";
+  const frag = document.createDocumentFragment();
+  for (const e of S.logEntries) {
+    if (!logMatchesFilter(e)) continue;
+    const sp = document.createElement("span");
+    sp.className = "l" + e.lvl;
+    sp.textContent = e.line;
+    frag.appendChild(sp);
+  }
+  b2.appendChild(frag);
+  b2.scrollTop = b2.scrollHeight;
+}
+
 function appendLogItems(items, clearFirst){
   const b1 = $("dashLogBox"), b2 = $("fullLogBox");
-  if (clearFirst) { b1.textContent = ""; b2.textContent = ""; }
+  if (clearFirst) { b1.textContent = ""; b2.textContent = ""; S.logEntries = []; }
   const frag1 = document.createDocumentFragment(), frag2 = document.createDocumentFragment();
   const tags = ["DEBUG","INFO","OK","WARN","ERROR"];
   for (const it of items) {
     const lvl = Math.max(0, Math.min(4, it.level || 1));
     const line = `[${it.time}] [${tags[lvl]}] ${it.msg}\n`;
+    const entry = { lvl, line };
+    S.logEntries.push(entry);
     const s1 = document.createElement("span"); s1.className = "l" + lvl; s1.textContent = line;
-    const s2 = s1.cloneNode(true);
-    frag1.appendChild(s1); frag2.appendChild(s2);
+    frag1.appendChild(s1);
+    if (logMatchesFilter(entry)) {
+      const s2 = s1.cloneNode(true);
+      frag2.appendChild(s2);
+    }
   }
-  b1.appendChild(frag1); b2.appendChild(frag2);
+  if (S.logEntries.length > 900) S.logEntries.splice(0, S.logEntries.length - 900);
+  b1.appendChild(frag1);
+  if (frag2.childNodes.length) b2.appendChild(frag2);
   while (b1.childNodes.length > 300) b1.removeChild(b1.firstChild);
   while (b2.childNodes.length > 900) b2.removeChild(b2.firstChild);
   b1.scrollTop = b1.scrollHeight;
@@ -2209,6 +2413,9 @@ function populateFromInit(d){
   pc.value = String(d.active_preset);
 
   $("heroModePill").textContent = (d.active_preset < S.presets.length) ? S.presets[d.active_preset].name : (S.lang==="ru"?"Подобранный / свой":"Custom");
+  $("heroModePill").title = d.cmdline || "";
+  const acb = $("autoCountBadge");
+  if (acb && S.cands.length) acb.textContent = String(S.cands.length);
   $("cmdlineInput").value = d.cmdline || "";
   $("dashAllDom").checked = !!S.cfg.all_domains;
 
@@ -2232,6 +2439,7 @@ function populateFromInit(d){
   $("ipRangesEdit").value = S.cfg.ip_ranges || "";
 
   if (d.lists_summary) {
+    S.listsSummary = d.lists_summary;
     const ls = d.lists_summary;
     $("listsSummary").textContent = S.lang==="ru"
       ? `Домены: ${ls.user_domains} базовых + ${ls.ext_domains} внешних  •  IP-подсети: ${ls.user_ips} базовых + ${ls.ext_ips} внешних`
@@ -2333,37 +2541,53 @@ function copyText(txt, toastMsg){
   document.addEventListener("scroll", hideTip, true);
 })();
 
-/* ---- Build DoH cards ---- */
+/* ---- Build compact 2-column DoH cards ---- */
 (function initDoh(){
   const box = $("dohList");
   DOH_SERVERS.forEach(([id, name, url, tipKey]) => {
     const r = document.createElement("div");
-    r.className = "mini-card row-between";
-    r.style.flexDirection = "row"; r.style.alignItems = "center"; r.style.gap = "10px";
-    const left = document.createElement("div");
-    left.className = "row"; left.style.minWidth = "220px"; left.style.gap = "8px";
-    const nm = document.createElement("strong"); nm.style.fontSize = "12px"; nm.textContent = name;
+    r.className = "doh-item";
+    const meta = document.createElement("div");
+    meta.className = "doh-meta";
+    const nm = document.createElement("div"); nm.className = "doh-name";
+    const nSpan = document.createElement("span"); nSpan.textContent = name;
     const q = document.createElement("span"); q.className = "help-q"; q.dataset.tip = tipKey; q.textContent = "?";
-    left.appendChild(nm); left.appendChild(q);
-    const sp = document.createElement("span"); sp.className = "mono-input"; sp.style.flex = "1"; sp.style.color = "var(--sky)"; sp.textContent = url;
-    const act = document.createElement("div"); act.className = "row"; act.style.gap = "6px";
-    const en = document.createElement("button"); en.className = "btn sm primary"; en.dataset.dohApply = id; en.textContent = "Enable";
+    nm.appendChild(nSpan); nm.appendChild(q);
+    const sp = document.createElement("div"); sp.className = "doh-url"; sp.textContent = url; sp.title = url;
+    meta.appendChild(nm); meta.appendChild(sp);
+
+    const act = document.createElement("div"); act.className = "row"; act.style.gap = "5px";
+    const en = document.createElement("button"); en.className = "btn sm"; en.dataset.dohApply = id; en.textContent = "Enable";
     en.onclick = () => post({ cmd: "doh_apply", provider: id });
-    const b = document.createElement("button"); b.className = "btn sm"; b.textContent = "Copy";
+    const b = document.createElement("button"); b.className = "btn sm"; b.style.padding = "0 9px"; b.textContent = "⧉"; b.title = url;
     b.onclick = () => {
       copyText(url, tr("copied") + " " + url);
-      b.textContent = "OK ✓";
-      setTimeout(() => b.textContent = "Copy", 1400);
+      b.textContent = "✓";
+      setTimeout(() => b.textContent = "⧉", 1400);
     };
     act.appendChild(en); act.appendChild(b);
-    r.appendChild(left); r.appendChild(sp); r.appendChild(act); box.appendChild(r);
+    r.appendChild(meta); r.appendChild(act); box.appendChild(r);
   });
 })();
+
+/* ---- Segmented Sub-Tab Switcher (Settings & Diagnostics) ---- */
+document.querySelectorAll(".seg-tabs").forEach(group => {
+  const btns = group.querySelectorAll(".seg-tab");
+  btns.forEach(btn => {
+    btn.onclick = () => {
+      btns.forEach(b => {
+        b.classList.toggle("active", b === btn);
+        const p = $("pane-" + b.dataset.tab);
+        if (p) p.classList.toggle("active", b === btn);
+      });
+    };
+  });
+});
 
 /* ---- Events ---- */
 $("tbDrag").addEventListener("mousedown", e => { if (e.button === 0) post({ cmd: "win_drag" }); });
 $("tbDrag").addEventListener("dblclick", () => post({ cmd: "win_max" }));
-$("btnTray").onclick = () => post({ cmd: "win_tray" });
+$("btnUpdate").onclick = () => post({ cmd: (S.upd && S.upd.available) ? "update_download" : "update_check" });
 $("btnMin").onclick = () => post({ cmd: "win_min" });
 $("btnMax").onclick = () => post({ cmd: "win_max" });
 $("btnClose").onclick = () => post({ cmd: "win_close" });
@@ -2462,7 +2686,16 @@ $("autoApplyBtn").onclick = () => {
   showToast((S.lang==="ru"?"Применено и включено: ":"Applied & enabled: ") + S.cands[S.bestRow].name);
 };
 
-$("clearLogsBtn").onclick = () => { $("fullLogBox").textContent = ""; $("dashLogBox").textContent = ""; };
+$("clearLogsBtn").onclick = () => { $("fullLogBox").textContent = ""; $("dashLogBox").textContent = ""; S.logEntries = []; };
+$("copyLogsBtn").onclick = () => copyText($("fullLogBox").textContent, tr("copied"));
+$("logFilterInput").oninput = () => { S.logQuery = $("logFilterInput").value.trim().toLowerCase(); renderFilteredLogs(); };
+document.querySelectorAll("#logLevelPills .log-pill").forEach(btn => {
+  btn.onclick = () => {
+    S.logLevel = parseInt(btn.dataset.lvl, 10);
+    document.querySelectorAll("#logLevelPills .log-pill").forEach(b => b.classList.toggle("active", b === btn));
+    renderFilteredLogs();
+  };
+});
 
 document.querySelectorAll("[data-dl]").forEach(b => b.onclick = () => post({ cmd: "download_list", which: b.dataset.dl }));
 $("importListBtn").onclick = () => post({ cmd: "import_list_file" });
@@ -2493,7 +2726,7 @@ $("saveSetBtn").onclick = () => {
     wssize: parseInt($("sWssize").value,10)||0,
     udplen_inc: parseInt($("sUdplen").value,10)||0,
     fooling_mode: parseInt($("sFool").value,10)||0,
-    quic_mode: parseInt($("sQuic").value,10)||1,
+    quic_mode: Number.isNaN(parseInt($("sQuic").value,10)) ? 1 : parseInt($("sQuic").value,10),
     fake_host: $("sFakeHost").value.trim(),
     all_domains: $("sAllDom").checked,
     syndata_on_syn: $("sSyndata").checked,
@@ -2573,6 +2806,13 @@ if (window.chrome && window.chrome.webview) {
         else {
           $("listsStatus").style.color = "var(--ok)";
           $("listsStatus").textContent = `OK! ${d.source}: +${d.added} (ext domains: ${d.ext_domains}, IP: ${d.ext_ips})`;
+          const ls = S.listsSummary || { user_domains: 0, user_ips: 0 };
+          ls.ext_domains = d.ext_domains ?? ls.ext_domains ?? 0;
+          ls.ext_ips = d.ext_ips ?? ls.ext_ips ?? 0;
+          S.listsSummary = ls;
+          $("listsSummary").textContent = S.lang==="ru"
+            ? `Домены: ${ls.user_domains} базовых + ${ls.ext_domains} внешних  •  IP-подсети: ${ls.user_ips} базовых + ${ls.ext_ips} внешних`
+            : `Domains: ${ls.user_domains} built-in + ${ls.ext_domains} external  •  IP subnets: ${ls.user_ips} built-in + ${ls.ext_ips} external`;
         }
         break;
       case "tg_dc_result": {
@@ -2701,7 +2941,11 @@ if (window.chrome && window.chrome.webview) {
           const blkTxt = (d.blocked_total || 0) > 0 ? `+${d.best_unblocked}/${d.blocked_total} · ` : "";
           $("autoStatus").textContent = (S.lang==="ru"?"Готово за ":"Done in ") + `${d.elapsed_sec||0}s`;
           $("autoLeader").textContent = (S.lang==="ru"?"🏆 Лучшая: ":"🏆 Best: ") + `${d.best_name} (${blkTxt}${d.best_passed}/${d.best_total})`;
-          if (d.quick && !d.cancelled) { switchPage("dash"); showToast((S.lang==="ru"?"Включён режим: ":"Enabled: ") + d.best_name); }
+          if (d.quick && !d.cancelled) {
+            if (d.best_name) $("heroModePill").textContent = d.best_name;
+            switchPage("dash");
+            showToast((S.lang==="ru"?"Включён режим: ":"Enabled: ") + d.best_name);
+          }
         } else {
           $("autoStatus").textContent = d.cancelled ? (S.lang==="ru"?"Остановлено":"Stopped") : (S.lang==="ru"?"Рабочая стратегия не найдена":"No working strategy found");
         }
@@ -2763,8 +3007,9 @@ if (window.chrome && window.chrome.webview) {
                   d.msg === "upd_sha_fail" ? (S.lang==="ru"?"ОШИБКА: контрольная сумма SHA-256 не совпала — файл удалён!":"ERROR: SHA-256 mismatch — downloaded file deleted!") :
                   d.msg === "upd_open_page" ? (S.lang==="ru"?"Открыта страница релиза GitHub (SHA-256 не найден)":"Opened GitHub release page (no SHA-256 found)") :
                   d.msg === "upd_verified_folder" ? (S.lang==="ru"?"Обновление скачано и проверено по SHA-256 ✓":"Update downloaded & SHA-256 verified ✓") :
-                  d.msg === "upd_err" ? (S.lang==="ru"?"Ошибка загрузки обновления":"Update download error") : d.msg,
-                  d.level === "error");
+                  d.msg === "upd_err" ? (S.lang==="ru"?"Ошибка загрузки обновления":"Update download error") :
+                  d.msg === "engine_busy" ? (S.lang==="ru"?"Движок завершает работу — повторите через секунду":"Engine is busy shutting down — retry shortly") : d.msg,
+                  d.level === "error" || d.level === "err");
         break;
     }
   });

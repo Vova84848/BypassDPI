@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(BypassDPI VERSION 3.2.0 LANGUAGES C CXX)
+project(BypassDPI VERSION 3.2.1 LANGUAGES C CXX)
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "BypassDPI requires a 64-bit (x64) Windows toolchain.")
@@ -73,16 +73,21 @@ if(ENABLE_FAST_ANYTHING)
         if(CMAKE_BUILD_TYPE STREQUAL "Debug")
             set(FAST_CARGO_PROFILE_FLAGS "")
             set(FAST_CARGO_PROFILE_DIR "debug")
+            set(FAST_RUSTFLAGS "-C control-flow-guard=yes")
         else()
             set(FAST_CARGO_PROFILE_FLAGS "--release")
             set(FAST_CARGO_PROFILE_DIR "release")
+            set(FAST_RUSTFLAGS "-C control-flow-guard=yes -C link-arg=/DEBUG:NONE --remap-path-prefix=${CMAKE_CURRENT_SOURCE_DIR}=/src")
+            if(DEFINED ENV{USERPROFILE} AND NOT "$ENV{USERPROFILE}" STREQUAL "")
+                string(APPEND FAST_RUSTFLAGS " --remap-path-prefix=$ENV{USERPROFILE}=/u")
+            endif()
         endif()
         set(FAST_ANYTHING_DLL "${FAST_CARGO_TARGET_DIR}/${FAST_CARGO_TRIPLE}/${FAST_CARGO_PROFILE_DIR}/bypassdpi_fast.dll")
         file(GLOB_RECURSE FAST_RUST_SOURCES CONFIGURE_DEPENDS "${FAST_CRATE_DIR}/src/*.rs")
 
         add_custom_command(
             OUTPUT "${FAST_ANYTHING_DLL}"
-            COMMAND ${CMAKE_COMMAND} -E env "RUSTFLAGS=-C control-flow-guard=yes"
+            COMMAND ${CMAKE_COMMAND} -E env "RUSTFLAGS=${FAST_RUSTFLAGS}"
                 "${CARGO_EXECUTABLE}" build
                 --locked
                 --target "${FAST_CARGO_TRIPLE}"
@@ -105,7 +110,7 @@ endif()
 
 if(BUILD_UI)
     set_source_files_properties(ui_web/BypassDPI_Web.rc PROPERTIES
-        OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/ui_web/web/index.html"
+        OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/ui_web/web/index.html;${CMAKE_CURRENT_SOURCE_DIR}/ui_web/app.ico;${CMAKE_CURRENT_SOURCE_DIR}/ui_web/tray_on.ico;${CMAKE_CURRENT_SOURCE_DIR}/ui_web/tray_tg.ico;${CMAKE_CURRENT_SOURCE_DIR}/ui_web/tray_off.ico"
     )
     add_executable(BypassDPI WIN32
         ui_web/main_win32.cpp
@@ -148,6 +153,8 @@ if(BUILD_UI)
         gdi32
         user32
         version
+        advapi32
+        bcrypt
     )
 
     if(TARGET bypassdpi_fast_cargo)
@@ -258,7 +265,7 @@ if(BUILD_TESTS)
     )
     target_compile_options(test_web_backend PRIVATE /EHsc)
     target_link_options(test_web_backend PRIVATE /GUARD:CF)
-    target_link_libraries(test_web_backend PRIVATE project_options core iphlpapi ws2_32 ole32 oleaut32 shell32 comdlg32)
+    target_link_libraries(test_web_backend PRIVATE project_options core iphlpapi ws2_32 ole32 oleaut32 shell32 comdlg32 advapi32 bcrypt)
     add_custom_command(TARGET test_web_backend POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WINDIVERT_DLL}" "$<TARGET_FILE_DIR:test_web_backend>"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WINDIVERT_SYS}" "$<TARGET_FILE_DIR:test_web_backend>"
@@ -291,6 +298,7 @@ if(BUILD_TOOLS)
         project_options
         ws2_32
         iphlpapi
+        bcrypt
     )
 endif()
 

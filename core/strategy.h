@@ -32,6 +32,7 @@ typedef enum {
     FOOL_BADSUM    = 1 << 1,
     FOOL_DATANOACK = 1 << 2,
     FOOL_BADTS     = 1 << 3, /* TCP Timestamp option PAWS drop (zapret2 badts) */
+    FOOL_MD5SIG    = 1 << 4, /* RFC 2385 TCP MD5 Signature option (Kind=19, Len=18, NAT-safe) */
 } fooling_flags_t;
 
 typedef enum {
@@ -45,6 +46,7 @@ typedef enum {
     QUIC_FRAGMENT = 0, /* IPv4 фрагментация Long Header, IPv6 блокировка (fallback на TCP) */
     QUIC_BLOCK    = 1, /* Блокировать все QUIC Long Header (принудительный fallback на TCP/TLS) */
     QUIC_PASS     = 2, /* Не трогать QUIC-трафик */
+    QUIC_FAKE     = 3, /* Реальный обход QUIC/HTTP3: RFC 9001 fake QUIC v1 Initial (www.google.com) + TTL */
 } quic_mode_t;
 
 typedef struct {

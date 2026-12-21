@@ -90,108 +90,138 @@ int CmdlineParser::foolingModeFromFlags(fooling_flags_t flags) {
     if (f == FOOL_NONE) return 6;
     if (f == (FOOL_BADSEQ | FOOL_BADTS)) return 7;
     if (f == FOOL_BADTS) return 8;
+    if (f == FOOL_MD5SIG) return 9;
+    if (f == (FOOL_BADTS | FOOL_MD5SIG)) return 10;
+    if (f == (FOOL_BADSEQ | FOOL_MD5SIG)) return 11;
     return 0;
 }
 
 fooling_flags_t CmdlineParser::flagsFromFoolingMode(int mode, fooling_flags_t fallback) {
     switch (mode) {
-        case 1: return static_cast<fooling_flags_t>(FOOL_BADSEQ | FOOL_BADSUM);
-        case 2: return FOOL_BADSEQ;
-        case 3: return FOOL_BADSUM;
-        case 4: return static_cast<fooling_flags_t>(FOOL_BADSUM | FOOL_DATANOACK);
-        case 5: return FOOL_DATANOACK;
-        case 6: return FOOL_NONE;
-        case 7: return static_cast<fooling_flags_t>(FOOL_BADSEQ | FOOL_BADTS);
-        case 8: return FOOL_BADTS;
+        case 1:  return static_cast<fooling_flags_t>(FOOL_BADSEQ | FOOL_BADSUM);
+        case 2:  return FOOL_BADSEQ;
+        case 3:  return FOOL_BADSUM;
+        case 4:  return static_cast<fooling_flags_t>(FOOL_BADSUM | FOOL_DATANOACK);
+        case 5:  return FOOL_DATANOACK;
+        case 6:  return FOOL_NONE;
+        case 7:  return static_cast<fooling_flags_t>(FOOL_BADSEQ | FOOL_BADTS);
+        case 8:  return FOOL_BADTS;
+        case 9:  return FOOL_MD5SIG;
+        case 10: return static_cast<fooling_flags_t>(FOOL_BADTS | FOOL_MD5SIG);
+        case 11: return static_cast<fooling_flags_t>(FOOL_BADSEQ | FOOL_MD5SIG);
         default: return fallback;
     }
 }
 
 const std::vector<PresetInfo>& CmdlineParser::presets() {
     static const std::vector<PresetInfo> list = {
-        { "Split SNI (Fast)",
+        { "Split SNI",
           "--dpi-desync=split --dpi-desync-split-pos=midsld --quic=fragment" },
-        { "Fake + Split (TTL=8 + BadSeq)",
+        { "Fake + Split",
           "--dpi-desync=fake,split --dpi-desync-split-pos=1 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq --dpi-desync-repeats=2 --quic=block" },
         { "Disorder SNI",
           "--dpi-desync=disorder --dpi-desync-split-pos=midsld --quic=fragment" },
-        { "Fake + Disorder (TTL=8 + BadSeq)",
+        { "Fake + Disorder",
           "--dpi-desync=fake,disorder --dpi-desync-split-pos=midsld --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq --dpi-desync-repeats=2 --quic=block" },
-        { "Multisplit (8 fragments)",
+        { "Multisplit (8x)",
           "--dpi-desync=multisplit --dpi-desync-fragments=8 --quic=fragment" },
-        { "Fake + Multisplit (Aggressive)",
+        { "Fake + Multisplit",
           "--dpi-desync=fake,multisplit --dpi-desync-fragments=16 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq --dpi-desync-repeats=3 --quic=block" },
-        { "Syndata (SYN + IP Ranges)",
+        { "Syndata",
           "--dpi-desync=syndata --dpi-desync-split-pos=midsld --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badsum --dpi-desync-repeats=2 --quic=block" },
-        { "Fake + Disorder (BadSum + DataNoAck)",
+        { "Fake + Disorder · BadSum",
           "--dpi-desync=fake,disorder --dpi-desync-split-pos=midsld --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badsum,datanoack --dpi-desync-repeats=2 --quic=block" },
-        { "Universal (Fake + Multidisorder + AutoTTL)",
+        { "Universal (Multidisorder)",
           "--dpi-desync=fake,multidisorder --dpi-desync-fragments=16 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq --dpi-desync-repeats=3 --quic=block" },
-        { "Hard ISP (Fake + Multidisorder + Syndata)",
+        { "Hard ISP (Syndata)",
           "--dpi-desync=fake,multidisorder --dpi-desync-fragments=16 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq,badsum --dpi-desync-repeats=3 --syndata --quic=block" },
-        { "zapret2: HostFakeSplit (ya.ru decoy + BadSum/BadTS)",
-          "--dpi-desync=hostfakesplit --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badsum,badts --dpi-desync-repeats=2 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --dpi-desync-fake-host=ya.ru --quic=block" },
-        { "zapret2: FakedDisorder + SeqOvl (Anti-16KB)",
-          "--dpi-desync=fakeddisorder --dpi-desync-split-pos=midsld --dpi-desync-split-seqovl=16 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq,badts --dpi-desync-repeats=2 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --quic=block" },
-        { "zapret2: Smart Circular Auto-Bypass (Self-Learning)",
-          "--dpi-desync=hostfakesplit --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badsum,badts --dpi-desync-repeats=2 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --dpi-desync-fake-host=ya.ru --auto-circular --quic=block" },
+        { "HostFakeSplit · ya.ru",
+          "--dpi-desync=hostfakesplit --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq,badts --dpi-desync-repeats=3 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --dpi-desync-fake-host=ya.ru --quic=block" },
+        { "FakedDisorder · SeqOvl 180",
+          "--dpi-desync=fakeddisorder --dpi-desync-split-pos=midsld --dpi-desync-split-seqovl=180 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq,badts --dpi-desync-repeats=3 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --dpi-desync-fake-host=max.ru --quic=block" },
+        { "Smart Circular (Auto)",
+          "--dpi-desync=hostfakesplit --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq,badts --dpi-desync-repeats=3 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --dpi-desync-fake-host=ya.ru --auto-circular --quic=block" },
+        { "Fake TLS Auto · SeqOvl 600",
+          "--dpi-desync=fake,multisplit --dpi-desync-fragments=16 --dpi-desync-split-seqovl=600 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq --dpi-desync-repeats=5 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --dpi-desync-fake-host=www.google.com --quic=block" },
+        { "YouTube WS · WSSize 1:6",
+          "--dpi-desync=hostfakesplit --wssize=1:6 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=md5sig,badts --dpi-desync-repeats=4 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --dpi-desync-fake-host=www.google.com --quic=block" },
+        { "HostFakeSplit · ozon.ru",
+          "--dpi-desync=hostfakesplit --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=md5sig,badts --dpi-desync-repeats=4 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --dpi-desync-fake-host=ozon.ru --quic=block" },
+        { "QUIC/HTTP3 + Fake TLS",
+          "--dpi-desync=fake,multisplit --dpi-desync-fragments=16 --dpi-desync-split-seqovl=600 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=6 --dpi-desync-fooling=badseq --dpi-desync-repeats=6 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --dpi-desync-fake-host=www.google.com --quic=fake" },
     };
     return list;
 }
 
 const std::vector<PresetInfo>& CmdlineParser::autoTestCandidates() {
     static const std::vector<PresetInfo> list = {
-        /* 1. Топовые современные стратегии zapret2 (проверяются ПЕРВЫМИ для быстрого 100% попадания!) */
-        { "zapret2: HostFakeSplit (ya.ru + BadSum/BadTS)",
-          "--dpi-desync=hostfakesplit --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badsum,badts --dpi-desync-repeats=2 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --dpi-desync-fake-host=ya.ru --quic=block" },
-        { "zapret2: HostFakeSplit (vk.com + BadSum/DataNoAck)",
-          "--dpi-desync=hostfakesplit --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=6 --dpi-desync-fooling=badsum,datanoack --dpi-desync-repeats=3 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --dpi-desync-fake-host=vk.com --quic=block" },
-        { "zapret2: FakedDisorder + SeqOvl=16 (Anti-16KB)",
-          "--dpi-desync=fakeddisorder --dpi-desync-split-pos=midsld --dpi-desync-split-seqovl=16 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq,badts --dpi-desync-repeats=2 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --quic=block" },
-        { "zapret2: FakedDisorder + SeqOvl + WSSize (Anti-Throttle)",
+        /* 1. Топовые стратегии Flowseal v2.0 / zapret2 (проверяются ПЕРВЫМИ, NAT-safe без badsum) */
+        { "HostFakeSplit · ozon.ru (MD5)",
+          "--dpi-desync=hostfakesplit --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=md5sig,badts --dpi-desync-repeats=4 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --dpi-desync-fake-host=ozon.ru --quic=block" },
+        { "FakedDisorder · SeqOvl 180 (MD5)",
+          "--dpi-desync=fakeddisorder --dpi-desync-split-pos=midsld --dpi-desync-split-seqovl=180 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=md5sig --dpi-desync-repeats=3 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --dpi-desync-fake-host=www.google.com --quic=block" },
+        { "HostFakeSplit · google (BadSeq)",
+          "--dpi-desync=hostfakesplit --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq,badts --dpi-desync-repeats=4 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --dpi-desync-fake-host=www.google.com --quic=block" },
+        { "Fake TLS · SeqOvl 600 (ALT4)",
+          "--dpi-desync=fake,multisplit --dpi-desync-fragments=16 --dpi-desync-split-seqovl=600 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq --dpi-desync-repeats=5 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --dpi-desync-fake-host=www.google.com --quic=block" },
+        { "Fake TLS · Multidisorder (ALT3)",
+          "--dpi-desync=fake,multidisorder --dpi-desync-fragments=16 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq --dpi-desync-repeats=6 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --dpi-desync-fake-host=max.ru --quic=block" },
+        { "YouTube WS · WSSize 1:6",
+          "--dpi-desync=hostfakesplit --wssize=1:6 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq --dpi-desync-repeats=4 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --dpi-desync-fake-host=www.google.com --quic=block" },
+        { "HostFakeSplit · ozon.ru (BadTS)",
+          "--dpi-desync=hostfakesplit --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badts --dpi-desync-repeats=4 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --dpi-desync-fake-host=ozon.ru --quic=block" },
+        { "FakedDisorder · SeqOvl 180",
+          "--dpi-desync=fakeddisorder --dpi-desync-split-pos=midsld --dpi-desync-split-seqovl=180 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq,badts --dpi-desync-repeats=3 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --dpi-desync-fake-host=max.ru --quic=block" },
+        { "FakedDisorder · SeqOvl 480",
+          "--dpi-desync=fakeddisorder --dpi-desync-split-pos=midsld --dpi-desync-split-seqovl=480 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq --dpi-desync-repeats=3 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --dpi-desync-fake-host=max.ru --quic=block" },
+        { "FakedDisorder · Anti-16KB",
           "--dpi-desync=fakeddisorder --dpi-desync-split-pos=midsld --dpi-desync-split-seqovl=16 --wssize=1:6 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq,badts --dpi-desync-repeats=2 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --quic=block" },
-        { "zapret2: HostFakeSplit + WSSize (ozon.ru + BadSum)",
-          "--dpi-desync=hostfakesplit --wssize=1:6 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badsum --dpi-desync-repeats=2 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --dpi-desync-fake-host=ozon.ru --quic=block" },
-        { "zapret2: FakedSplit (BadSeq + BadSum + TLS Mod)",
-          "--dpi-desync=fakedsplit --dpi-desync-split-pos=midsld --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq,badsum --dpi-desync-repeats=2 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --quic=block" },
-        { "zapret2: FakedDisorder (TTL=6 + BadSum + DataNoAck)",
+        { "HostFakeSplit · ya.ru",
+          "--dpi-desync=hostfakesplit --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badsum,badts --dpi-desync-repeats=2 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --dpi-desync-fake-host=ya.ru --quic=block" },
+        { "HostFakeSplit · vk.com",
+          "--dpi-desync=hostfakesplit --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=6 --dpi-desync-fooling=badsum,datanoack --dpi-desync-repeats=3 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --dpi-desync-fake-host=vk.com --quic=block" },
+        { "FakedSplit · BadSeq/BadTS",
+          "--dpi-desync=fakedsplit --dpi-desync-split-pos=midsld --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq,badts --dpi-desync-repeats=3 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --quic=block" },
+        { "FakedDisorder · TTL 6",
           "--dpi-desync=fakeddisorder --dpi-desync-split-pos=midsld --dpi-desync-split-seqovl=12 --dpi-desync-ttl=6 --dpi-desync-fooling=badsum,datanoack --dpi-desync-repeats=3 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --quic=block" },
 
         /* 2. Проверенные универсальные Multidisorder / Multisplit с динамическим TLS-фейком */
-        { "Universal (Fake + Multidisorder + AutoTTL + TLS Mod)",
-          "--dpi-desync=fake,multidisorder --dpi-desync-fragments=16 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq --dpi-desync-repeats=3 --dpi-desync-fake-tls-mod=rnd,dupsid --quic=block" },
-        { "Hard ISP (Fake + Multidisorder + Syndata + TLS Mod)",
+        { "Universal · Multidisorder",
+          "--dpi-desync=fake,multidisorder --dpi-desync-fragments=16 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq --dpi-desync-repeats=4 --dpi-desync-fake-tls-mod=rnd,dupsid --quic=block" },
+        { "Hard ISP · Syndata",
           "--dpi-desync=fake,multidisorder --dpi-desync-fragments=16 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq,badsum --dpi-desync-repeats=3 --dpi-desync-fake-tls-mod=rnd,dupsid --syndata --quic=block" },
-        { "Fake + Multidisorder + WSSize=1:6 (BadSeq)",
-          "--dpi-desync=fake,multidisorder --dpi-desync-fragments=16 --wssize=1:6 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq --dpi-desync-repeats=3 --dpi-desync-fake-tls-mod=rnd,dupsid --quic=block" },
-        { "Fake + Multidisorder (BadSum + DataNoAck + TLS Mod)",
+        { "Multidisorder · WSSize 1:6",
+          "--dpi-desync=fake,multidisorder --dpi-desync-fragments=16 --wssize=1:6 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq --dpi-desync-repeats=4 --dpi-desync-fake-tls-mod=rnd,dupsid --quic=block" },
+        { "Multidisorder · BadSum",
           "--dpi-desync=fake,multidisorder --dpi-desync-fragments=16 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badsum,datanoack --dpi-desync-repeats=3 --dpi-desync-fake-tls-mod=rnd,dupsid --quic=block" },
-        { "Fake + Multidisorder (TTL=6 + BadSeq + TLS Mod)",
+        { "Multidisorder · TTL 6",
           "--dpi-desync=fake,multidisorder --dpi-desync-fragments=12 --dpi-desync-ttl=6 --dpi-desync-fooling=badseq --dpi-desync-repeats=4 --dpi-desync-fake-tls-mod=rnd,dupsid --quic=block" },
-        { "Fake + Multidisorder (TTL=4 + BadSum + TLS Mod)",
+        { "Multidisorder · TTL 4",
           "--dpi-desync=fake,multidisorder --dpi-desync-fragments=12 --dpi-desync-ttl=4 --dpi-desync-fooling=badsum --dpi-desync-repeats=4 --dpi-desync-fake-tls-mod=rnd,dupsid --quic=block" },
-        { "Fake + Multisplit (AutoTTL + BadSeq + TLS Mod)",
+        { "Multisplit · AutoTTL",
           "--dpi-desync=fake,multisplit --dpi-desync-fragments=16 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq --dpi-desync-repeats=3 --dpi-desync-fake-tls-mod=rnd,dupsid --quic=block" },
 
         /* 3. Классические Disorder / Split / Syndata */
-        { "Fake + Disorder (BadSum + DataNoAck)",
+        { "Fake + Disorder · BadSum",
           "--dpi-desync=fake,disorder --dpi-desync-split-pos=midsld --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badsum,datanoack --dpi-desync-repeats=3 --dpi-desync-fake-tls-mod=rnd,dupsid --quic=block" },
-        { "Fake + Disorder (AutoTTL + BadSeq + BadTS)",
+        { "Fake + Disorder · BadTS",
           "--dpi-desync=fake,disorder --dpi-desync-split-pos=midsld --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq,badts --dpi-desync-repeats=3 --dpi-desync-fake-tls-mod=rnd,dupsid --quic=block" },
-        { "Fake + Split (pos=1 + BadSeq)",
+        { "Fake + Split · pos=1",
           "--dpi-desync=fake,split --dpi-desync-split-pos=1 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badseq --dpi-desync-repeats=3 --dpi-desync-fake-tls-mod=rnd,dupsid --quic=block" },
-        { "Fake + Split (pos=midsld + TTL=6 + BadSum)",
+        { "Fake + Split · TTL 6",
           "--dpi-desync=fake,split --dpi-desync-split-pos=midsld --dpi-desync-ttl=6 --dpi-desync-fooling=badsum --dpi-desync-repeats=3 --quic=block" },
-        { "Syndata (SYN + IP Ranges + AutoTTL)",
+        { "Syndata · AutoTTL",
           "--dpi-desync=syndata --dpi-desync-split-pos=midsld --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=8 --dpi-desync-fooling=badsum --dpi-desync-repeats=3 --quic=block" },
 
         /* 4. Без фейков (идеально для мобильного интернета / строгих роутеров) */
-        { "Multidisorder (16 frags, no fake — Mobile safe)",
+        { "Multidisorder · No Fake",
           "--dpi-desync=multidisorder --dpi-desync-fragments=16 --quic=block" },
-        { "Multisplit + WSSize=1:6 (16 frags, no fake)",
+        { "Multisplit · No Fake",
           "--dpi-desync=multisplit --dpi-desync-fragments=16 --wssize=1:6 --quic=block" },
-        { "Split SNI (midsld, no fake — Ultra light)",
-          "--dpi-desync=split --dpi-desync-split-pos=midsld --quic=block" },
+
+        /* 5. Native QUIC/HTTP3 (RFC 9000/9369 1200B Fake Initial — без сброса на TCP) */
+        { "QUIC/HTTP3 + Fake TLS",
+          "--dpi-desync=fake,multisplit --dpi-desync-fragments=16 --dpi-desync-split-seqovl=600 --dpi-desync-autottl=2:3-20 --dpi-desync-ttl=6 --dpi-desync-fooling=badseq --dpi-desync-repeats=6 --dpi-desync-fake-tls-mod=rnd,dupsid,rndsni --dpi-desync-fake-host=www.google.com --quic=fake" },
     };
     return list;
 }
@@ -385,6 +415,7 @@ bool CmdlineParser::parse(const std::string &cmdline, strategy_t *out, std::stri
                 else if (f == "badsum") flags |= FOOL_BADSUM;
                 else if (f == "datanoack") flags |= FOOL_DATANOACK;
                 else if (f == "badts" || f == "ts") flags |= FOOL_BADTS;
+                else if (f == "md5sig" || f == "tcp_md5" || f == "md5") flags |= FOOL_MD5SIG;
                 else if (f == "none") flags = FOOL_NONE;
                 else {
                     if (outError) *outError = "Unknown fooling: " + f;
@@ -502,6 +533,7 @@ bool CmdlineParser::parse(const std::string &cmdline, strategy_t *out, std::stri
             if (qv == "fragment" || qv == "frag") s.quic_mode = QUIC_FRAGMENT;
             else if (qv == "block" || qv == "drop") s.quic_mode = QUIC_BLOCK;
             else if (qv == "pass" || qv == "off") s.quic_mode = QUIC_PASS;
+            else if (qv == "fake" || qv == "desync" || qv == "http3") s.quic_mode = QUIC_FAKE;
             else {
                 if (outError) *outError = "Invalid --quic: " + val;
                 return false;
@@ -579,18 +611,25 @@ std::string CmdlineParser::format(const strategy_t &s) {
                            s.method == DESYNC_FAKE_MULTIDISORDER || s.method == DESYNC_SYNDATA ||
                            s.method == DESYNC_HOSTFAKESPLIT || s.method == DESYNC_FAKEDSPLIT ||
                            s.method == DESYNC_FAKEDDISORDER || s.syndata_on_syn || s.auto_circular);
-    if (usesFake) {
+    const bool usesFakeTiming = usesFake || (s.quic_mode == QUIC_FAKE) || (s.wgobfs != 0);
+    if (usesFakeTiming) {
         if (s.autottl_delta > 0) {
+            int lo = (s.autottl_min > 0) ? static_cast<int>(s.autottl_min) : 3;
+            int hi = (s.autottl_max >= lo) ? static_cast<int>(s.autottl_max) : 20;
             parts.push_back("--dpi-desync-autottl=" + std::to_string(s.autottl_delta) + ":" +
-                            std::to_string(s.autottl_min) + "-" + std::to_string(s.autottl_max));
+                            std::to_string(lo) + "-" + std::to_string(hi));
         }
-        parts.push_back("--dpi-desync-ttl=" + std::to_string(s.fake_ttl));
-
+        if (s.fake_ttl > 0) {
+            parts.push_back("--dpi-desync-ttl=" + std::to_string(s.fake_ttl));
+        }
+    }
+    if (usesFake) {
         std::vector<std::string> fools;
         if (s.fooling & FOOL_BADSEQ) fools.push_back("badseq");
         if (s.fooling & FOOL_BADSUM) fools.push_back("badsum");
         if (s.fooling & FOOL_DATANOACK) fools.push_back("datanoack");
         if (s.fooling & FOOL_BADTS) fools.push_back("badts");
+        if (s.fooling & FOOL_MD5SIG) fools.push_back("md5sig");
         if (fools.empty()) fools.push_back("none");
         std::string fstr;
         for (size_t i = 0; i < fools.size(); ++i) {
@@ -598,10 +637,12 @@ std::string CmdlineParser::format(const strategy_t &s) {
             fstr += fools[i];
         }
         parts.push_back("--dpi-desync-fooling=" + fstr);
-
+    }
+    if (usesFake || s.quic_mode == QUIC_FAKE) {
         int reps = std::clamp(static_cast<int>(s.repeats), 1, 20);
         parts.push_back("--dpi-desync-repeats=" + std::to_string(reps));
-
+    }
+    if (usesFake) {
         if (s.tls_mod != 0) {
             std::vector<std::string> tm;
             if (s.tls_mod & TLS_MOD_RND) tm.push_back("rnd");
@@ -635,6 +676,7 @@ std::string CmdlineParser::format(const strategy_t &s) {
     std::string q = "fragment";
     if (s.quic_mode == QUIC_BLOCK) q = "block";
     else if (s.quic_mode == QUIC_PASS) q = "pass";
+    else if (s.quic_mode == QUIC_FAKE) q = "fake";
     parts.push_back("--quic=" + q);
 
     std::string out;

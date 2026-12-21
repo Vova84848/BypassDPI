@@ -81,6 +81,7 @@ private:
     Fn m_fn;
 };
 
+HINSTANCE g_hInst = nullptr;
 HWND g_hwnd = nullptr;
 std::unique_ptr<AppBackend> g_backend;
 
@@ -129,62 +130,27 @@ std::wstring webViewUserDataDir() {
     return L".\\WebView2Data";
 }
 
-HICON createStatusTrayIcon(bool active) {
-    const int W = 32, H = 32;
-    BITMAPV5HEADER bi{};
-    bi.bV5Size = sizeof(bi);
-    bi.bV5Width = W;
-    bi.bV5Height = -H;
-    bi.bV5Planes = 1;
-    bi.bV5BitCount = 32;
-    bi.bV5Compression = BI_BITFIELDS;
-    bi.bV5RedMask   = 0x00FF0000;
-    bi.bV5GreenMask = 0x0000FF00;
-    bi.bV5BlueMask  = 0x000000FF;
-    bi.bV5AlphaMask = 0xFF000000;
-
-    void *bits = nullptr;
-    HDC hdc = GetDC(nullptr);
-    HBITMAP hColor = CreateDIBSection(hdc, reinterpret_cast<BITMAPINFO*>(&bi), DIB_RGB_COLORS, &bits, nullptr, 0);
-    ReleaseDC(nullptr, hdc);
-    if (!hColor || !bits) return LoadIconW(nullptr, IDI_APPLICATION);
-
-    auto *px = static_cast<uint32_t*>(bits);
-    const float cx = 15.5f, cy = 15.5f;
-    const uint32_t bg = 0xFF0F1522u;
-    const uint32_t ring = active ? 0xFF34D399u : 0xFF4E6280u;
-    const uint32_t dot  = active ? 0xFF39FF88u : 0xFF6B7488u;
-
-    for (int y = 0; y < H; ++y) {
-        for (int x = 0; x < W; ++x) {
-            float dx = x - cx, dy = y - cy;
-            float r = sqrtf(dx * dx + dy * dy);
-            uint32_t c = 0x00000000u;
-            if (r <= 6.5f) c = dot;
-            else if (r <= 12.2f) c = bg;
-            else if (r <= 14.5f) c = ring;
-            px[y * W + x] = c;
-        }
-    }
-
-    HBITMAP hMask = CreateBitmap(W, H, 1, 1, nullptr);
-    ICONINFO ii{};
-    ii.fIcon = TRUE;
-    ii.hbmMask = hMask;
-    ii.hbmColor = hColor;
-    HICON hIcon = CreateIconIndirect(&ii);
-    DeleteObject(hColor);
-    DeleteObject(hMask);
-    return hIcon ? hIcon : LoadIconW(nullptr, IDI_APPLICATION);
+HICON loadStatusTrayIcon(bool bypassOn, bool tgOn) {
+    const UINT resId = bypassOn ? IDI_TRAY_ON : (tgOn ? IDI_TRAY_TG : IDI_TRAY_OFF);
+    int cx = GetSystemMetrics(SM_CXSMICON);
+    int cy = GetSystemMetrics(SM_CYSMICON);
+    if (cx <= 0) cx = 16;
+    if (cy <= 0) cy = 16;
+    HINSTANCE mod = g_hInst ? g_hInst : GetModuleHandleW(nullptr);
+    HICON hIcon = static_cast<HICON>(LoadImageW(
+        mod, MAKEINTRESOURCEW(resId), IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR));
+    if (hIcon) return hIcon;
+    HICON fallback = static_cast<HICON>(LoadImageW(
+        mod, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR));
+    return fallback ? fallback : LoadIconW(nullptr, IDI_APPLICATION);
 }
 
 void updateTrayIconVisuals() {
     if (!g_hwnd || !g_backend) return;
     bool bypassOn = g_backend->isBypassRunning();
     bool tgOn = g_backend->isTelegramRunning();
-    bool any = bypassOn || tgOn;
 
-    HICON newIcon = createStatusTrayIcon(any);
+    HICON newIcon = loadStatusTrayIcon(bypassOn, tgOn);
     if (g_trayIconHandle) DestroyIcon(g_trayIconHandle);
     g_trayIconHandle = newIcon;
 
@@ -424,14 +390,16 @@ void hideToTray(bool showBalloon) {
 
 void showFromTray() {
     if (!g_hwnd) return;
+    const bool wasHidden = (!IsWindowVisible(g_hwnd) || IsIconic(g_hwnd));
     KillTimer(g_hwnd, TIMER_UNLOAD_WEBVIEW);
     ShowWindow(g_hwnd, SW_SHOW);
     if (IsIconic(g_hwnd)) ShowWindow(g_hwnd, SW_RESTORE);
     SetForegroundWindow(g_hwnd);
     if (!g_wv && !g_wvCreating) {
         createWebView();
-    } else if (g_backend) {
-        g_backend->pushFullState();
+    } else if (wasHidden && g_backend) {
+        /* Обновляем статистику и логи без pushFullState(), чтобы не затирать несохранённый ввод в полях */
+        g_backend->pollTick();
     }
 }
 
@@ -637,12 +605,22 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
+    g_hInst = hInst;
     const bool startMinimized = (lpCmdLine && wcsstr(lpCmdLine, L"--minimized") != nullptr);
+
+    HICON hAppIconBig = static_cast<HICON>(LoadImageW(
+        hInst, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
+        GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR | LR_SHARED));
+    HICON hAppIconSm = static_cast<HICON>(LoadImageW(
+        hInst, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR | LR_SHARED));
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = WndProc;
     wc.hInstance = hInst;
+    wc.hIcon = hAppIconBig ? hAppIconBig : LoadIconW(nullptr, IDI_APPLICATION);
+    wc.hIconSm = hAppIconSm ? hAppIconSm : wc.hIcon;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = CreateSolidBrush(RGB(9, 11, 16));
     wc.lpszClassName = kWndClass;
@@ -662,6 +640,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
         CoUninitialize();
         return 1;
     }
+    if (hAppIconBig) SendMessageW(g_hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(hAppIconBig));
+    if (hAppIconSm) SendMessageW(g_hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(hAppIconSm));
 
     /* Windows 11 скруглённые углы + тёмная рамка + мягкая тень */
     BOOL dark = TRUE;
@@ -694,7 +674,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
     applyWindowTheme();
 
     /* Системный трей */
-    g_trayIconHandle = createStatusTrayIcon(false);
+    g_trayIconHandle = loadStatusTrayIcon(false, false);
     g_nid.cbSize = sizeof(g_nid);
     g_nid.hWnd = g_hwnd;
     g_nid.uID = 1;

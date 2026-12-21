@@ -443,7 +443,8 @@ static fooling_flags_t parse_lua_fooling(const char *s) {
     if (str_has_token_ci(s, "badseq")) f |= FOOL_BADSEQ;
     if (str_has_token_ci(s, "badsum")) f |= FOOL_BADSUM;
     if (str_has_token_ci(s, "datanoack")) f |= FOOL_DATANOACK;
-    if (str_has_token_ci(s, "badts")) f |= FOOL_BADTS;
+    if (str_has_token_ci(s, "badts") || str_has_token_ci(s, "ts")) f |= FOOL_BADTS;
+    if (str_has_token_ci(s, "md5sig") || str_has_token_ci(s, "tcp_md5") || str_has_token_ci(s, "md5")) f |= FOOL_MD5SIG;
     return (fooling_flags_t)f;
 }
 
@@ -624,22 +625,15 @@ void lua_engine_set_suspended(int suspended) {
     InterlockedExchange(&g_lua_suspended, suspended ? 1 : 0);
 }
 
-lua_action_t lua_engine_on_tls(const char *sni, const char *dst_ip,
-                               uint16_t src_port, uint16_t dst_port,
-                               uint32_t payload_len, int is_ipv6,
-                               const strategy_t *base_strat,
-                               strategy_t *out_strat) {
-    if (!base_strat || !out_strat) return LUA_ACT_FALLTHROUGH;
-    if (InterlockedCompareExchange(&g_lua_suspended, 0, 0) != 0) return LUA_ACT_FALLTHROUGH;
-    AcquireSRWLockExclusive(&g_lua_lock);
-    if (!g_L || !g_lua_has_tls_hook) {
-        ReleaseSRWLockExclusive(&g_lua_lock);
-        return LUA_ACT_FALLTHROUGH;
-    }
-
-    lua_State *L = g_L;
+static lua_action_t eval_tls_hook_on_state(lua_State *L, const char *sni, const char *dst_ip,
+                                           uint16_t src_port, uint16_t dst_port,
+                                           uint32_t payload_len, int is_ipv6,
+                                           const strategy_t *base_strat,
+                                           strategy_t *out_strat,
+                                           char *err_buf, size_t err_buf_len) {
     lua_action_t act = LUA_ACT_FALLTHROUGH;
     *out_strat = *base_strat;
+    if (err_buf && err_buf_len > 0) err_buf[0] = '\0';
 
     int top = lua_gettop(L);
     rawget_global(L, "on_tls_client_hello");
@@ -696,7 +690,13 @@ lua_action_t lua_engine_on_tls(const char *sni, const char *dst_ip,
                         rawget_field(L, opts_idx, "autottl");
                         if (lua_isinteger(L, -1)) {
                             lua_Integer v = lua_tointeger(L, -1);
-                            if (v >= 0 && v <= 30) out_strat->autottl_delta = (uint8_t)v;
+                            if (v >= 0 && v <= 30) {
+                                out_strat->autottl_delta = (uint8_t)v;
+                                if (v > 0 && (out_strat->autottl_min == 0 || out_strat->autottl_max < out_strat->autottl_min)) {
+                                    out_strat->autottl_min = 3;
+                                    out_strat->autottl_max = 20;
+                                }
+                            }
                         }
                         lua_pop(L, 1);
 
@@ -768,18 +768,93 @@ lua_action_t lua_engine_on_tls(const char *sni, const char *dst_ip,
                 lua_pop(L, 1); /* pop action */
             }
         } else {
-            static ULONGLONG s_last_err_tick = 0;
-            ULONGLONG now = GetTickCount64();
-            if (now - s_last_err_tick >= 2000ULL) {
-                s_last_err_tick = now;
-                const char *err = lua_tostring(L, -1);
-                LOG_W("[Lua] on_tls_client_hello error: %s", err ? err : "unknown");
+            const char *err = lua_tostring(L, -1);
+            if (err_buf && err_buf_len > 0) {
+                _snprintf_s(err_buf, err_buf_len, _TRUNCATE, "%s", err ? err : "Lua runtime error");
+            } else {
+                static ULONGLONG s_last_err_tick = 0;
+                ULONGLONG now = GetTickCount64();
+                if (now - s_last_err_tick >= 2000ULL) {
+                    s_last_err_tick = now;
+                    LOG_W("[Lua] on_tls_client_hello error: %s", err ? err : "unknown");
+                }
             }
         }
     }
     lua_settop(L, top);
+    return act;
+}
+
+lua_action_t lua_engine_on_tls(const char *sni, const char *dst_ip,
+                               uint16_t src_port, uint16_t dst_port,
+                               uint32_t payload_len, int is_ipv6,
+                               const strategy_t *base_strat,
+                               strategy_t *out_strat) {
+    if (!base_strat || !out_strat) return LUA_ACT_FALLTHROUGH;
+    if (InterlockedCompareExchange(&g_lua_suspended, 0, 0) != 0) return LUA_ACT_FALLTHROUGH;
+    AcquireSRWLockExclusive(&g_lua_lock);
+    if (!g_L || !g_lua_has_tls_hook) {
+        ReleaseSRWLockExclusive(&g_lua_lock);
+        return LUA_ACT_FALLTHROUGH;
+    }
+
+    lua_action_t act = eval_tls_hook_on_state(g_L, sni, dst_ip, src_port, dst_port,
+                                              payload_len, is_ipv6, base_strat, out_strat, NULL, 0);
     ReleaseSRWLockExclusive(&g_lua_lock);
     return act;
+}
+
+int lua_engine_dry_run_tls(const char *code, const char *sni,
+                           const strategy_t *base_strat,
+                           strategy_t *out_strat, lua_action_t *out_action,
+                           char *err_buf, size_t err_buf_len) {
+    if (err_buf && err_buf_len > 0) err_buf[0] = '\0';
+    if (out_action) *out_action = LUA_ACT_FALLTHROUGH;
+    if (!code || !base_strat || !out_strat) {
+        if (err_buf && err_buf_len > 0) _snprintf_s(err_buf, err_buf_len, _TRUNCATE, "Invalid dry-run arguments");
+        return 0;
+    }
+
+    lua_mem_budget_t *budget = NULL;
+    lua_State *L = create_sandboxed_state(&budget);
+    if (!L) {
+        if (err_buf && err_buf_len > 0) _snprintf_s(err_buf, err_buf_len, _TRUNCATE, "Failed to allocate Lua 5.4 VM");
+        return 0;
+    }
+
+    if (luaL_loadbufferx(L, code, strlen(code), "dry_run.lua", "t") != LUA_OK) {
+        const char *err = lua_tostring(L, -1);
+        if (err_buf && err_buf_len > 0) _snprintf_s(err_buf, err_buf_len, _TRUNCATE, "%s", err ? err : "Lua syntax error");
+        lua_close(L);
+        free(budget);
+        return 0;
+    }
+
+    budget->timed_out = 0;
+    lua_sethook(L, lua_timeout_hook, LUA_MASKCOUNT, 200000);
+    int rc = lua_pcall(L, 0, 0, 0);
+    lua_sethook(L, NULL, 0, 0);
+    budget->timed_out = 0;
+    if (rc != LUA_OK) {
+        const char *err = lua_tostring(L, -1);
+        if (err_buf && err_buf_len > 0) _snprintf_s(err_buf, err_buf_len, _TRUNCATE, "%s", err ? err : "Lua init error");
+        lua_close(L);
+        free(budget);
+        return 0;
+    }
+
+    char hook_err[256] = {0};
+    lua_action_t act = eval_tls_hook_on_state(L, sni ? sni : "", "1.1.1.1", 50000, 443, 450, 0,
+                                              base_strat, out_strat, hook_err, sizeof(hook_err));
+    lua_close(L);
+    free(budget);
+
+    if (hook_err[0] != '\0') {
+        if (err_buf && err_buf_len > 0) _snprintf_s(err_buf, err_buf_len, _TRUNCATE, "%s", hook_err);
+        return 0;
+    }
+    if (out_action) *out_action = act;
+    return 1;
 }
 
 lua_action_t lua_engine_on_udp(const char *dst_ip,

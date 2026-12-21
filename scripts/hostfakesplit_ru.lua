@@ -1,6 +1,6 @@
--- BypassDPI 3.0 — HostFakeSplit с ротацией «белых» российских доменов (zapret2-style)
+-- BypassDPI 3.2 — HostFakeSplit с ротацией проверенных приманок (Flowseal v2.0 / NAT-safe)
 
-local decoys = { "ya.ru", "vk.com", "ozon.ru", "gosuslugi.ru", "max.ru", "sberbank.ru" }
+local decoys = { "www.google.com", "ya.ru", "ozon.ru", "max.ru", "vk.com", "sferum.ru", "gosuslugi.ru" }
 local counter = 0
 
 dpi.log("hostfakesplit_ru.lua активен: ротация приманок " .. table.concat(decoys, ", "))
@@ -12,8 +12,8 @@ function on_tls_client_hello(ctx)
         fake_host = decoy,
         autottl = 2,
         ttl = 8,
-        repeats = 2,
-        fooling = "badseq,badts",
+        repeats = 3,
+        fooling = "md5sig,badts",
         tls_mod = "rnd,dupsid,rndsni"
     })
 end
