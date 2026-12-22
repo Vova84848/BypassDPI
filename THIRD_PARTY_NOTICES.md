@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-BypassDPI 3.0 dynamically links against or embeds the following third-party components:
+BypassDPI dynamically links against or embeds the following third-party components:
 
 ## 1. WinDivert 2.2.2
 - **Files:** `include/windivert.h`, `lib/x64/WinDivert.dll`, `lib/x64/WinDivert.lib`, `lib/x64/WinDivert64.sys`

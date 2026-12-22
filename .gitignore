@@ -1,5 +1,6 @@
 # Build directories
 build/
+build-*/
 out/
 cmake-build-debug/
 cmake-build-debug-visual-studio/
@@ -10,16 +11,26 @@ dist/
 target/
 fast_ports/bypassdpi_fast/target/
 
-# Archives & temporary files
+# Compiler, archives & temporary files
 *.zip
 *.7z
 *.log
 *.tmp
 *.pdb
 *.ilk
+*.obj
+*.res
+*.exp
+*.orig
+*.bak
 WebView2Data/
 
-# IDE metadata
+# Local reports
+AUDIT_REPORT/
+
+# OS & IDE metadata
+Thumbs.db
+.DS_Store
 .idea/
 .vs/
 .vscode/

@@ -1,0 +1,48 @@
+name: "🌐 Отчёт по провайдеру / Стратегия"
+description: "Поделиться рабочей стратегией для твоего провайдера или сообщить, какие сайты не пробиваются"
+title: "[ISP]: "
+labels: ["isp-report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо за тест! Такие отчёты помогают подбирать лучшие стратегии по умолчанию для разных провайдеров и регионов.
+  - type: input
+    id: isp
+    attributes:
+      label: Провайдер и регион
+      placeholder: "например, Ростелеком (Москва) / МТС (СПб) / Дом.ру / Билайн / МегаФон"
+    validations:
+      required: true
+  - type: dropdown
+    id: connection
+    attributes:
+      label: Тип подключения
+      options:
+        - Домашний интернет (кабель / Wi-Fi)
+        - Мобильный интернет / раздача с телефона
+        - Корпоративная / университетская сеть
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Версия BypassDPI
+      placeholder: "например, v3.2.2"
+    validations:
+      required: true
+  - type: input
+    id: strategy
+    attributes:
+      label: Какая стратегия / пресет сработали лучше всего?
+      placeholder: "например, QUIC/HTTP3 + Fake TLS / Автоподбор 4.0 Комбо-профиль / Fake + Multidisorder"
+    validations:
+      required: true
+  - type: textarea
+    id: results
+    attributes:
+      label: Результаты (YouTube, Discord, Telegram, QUIC, DoH)
+      description: Можно просто перетащить сюда скриншот таблицы «Автоподбор».
+      placeholder: "YouTube: работает (4K / QUIC)\nDiscord: работает + голос\nTelegram: работает на ПК и телефоне по Wi-Fi\nСистемный DoH: Cloudflare / не требовался"
+    validations:
+      required: true

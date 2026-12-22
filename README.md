@@ -1,6 +1,8 @@
 <div align="center">
 
-# BypassDPI 3.2
+<img src="docs/logo.png" alt="BypassDPI Logo" width="88" height="88" />
+
+# BypassDPI
 
 **Сверхлёгкое Windows-приложение для обхода DPI, QUIC/HTTP3, DNS-блокировок и Telegram без VPN**
 
@@ -9,11 +11,11 @@
 [![Downloads](https://img.shields.io/github/downloads/Vova84848/BypassDPI/total?color=06b6d4&label=Downloads)](https://github.com/Vova84848/BypassDPI/releases)
 [![Windows x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6?logo=windows)](https://github.com/Vova84848/BypassDPI/releases/latest)
 [![Telegram](https://img.shields.io/badge/Telegram-@hex__0x00x-26A5E4?logo=telegram)](https://t.me/hex_0x00x)
-[![License](https://img.shields.io/github/license/Vova84848/BypassDPI?color=64748b)](LICENSE)
+[![License: MIT](https://img.shields.io/github/license/Vova84848/BypassDPI?color=64748b)](LICENSE)
 
-[**⬇ Скачать последний релиз (.zip)**](https://github.com/Vova84848/BypassDPI/releases/latest) · [**🐞 Сообщить о баге**](https://github.com/Vova84848/BypassDPI/issues/new/choose) · [**✈ Telegram-канал автора**](https://t.me/hex_0x00x)
+[**⬇ Скачать последний релиз (.zip)**](https://github.com/Vova84848/BypassDPI/releases/latest) · [**🌐 Отчёт по провайдеру**](https://github.com/Vova84848/BypassDPI/issues/new?template=isp_report.yml) · [**🐞 Сообщить о баге**](https://github.com/Vova84848/BypassDPI/issues/new?template=bug_report.yml) · [**✈ Telegram-канал**](https://t.me/hex_0x00x)
 
-[Русский](#русский) | [English](#english)
+[Интерфейс](#интерфейс) · [Преимущества](#чем-bypassdpi-лучше-bat-сборок) · [Быстрый старт](#русский) · [Архитектура](#архитектура) · [Безопасность](#безопасность-антивирусы-и-virustotal) · [Changelog](CHANGELOG.md) · [English](#english)
 
 </div>
 
@@ -61,15 +63,7 @@
 
 ---
 
-## Безопасность, антивирусы и VirusTotal
-
-- **100% прозрачная сборка:** каждый релизный `.zip` собирается **автоматически на серверах GitHub Actions** (`windows-latest`, MSVC x64 + Control Flow Guard `/guard:cf` + Rust) напрямую из этого открытого репозитория, без ручных правок на личном ПК.
-- **Проверка целостности:** к каждому релизу прилагаются `SHA256SUMS.txt` и прямые ссылки на **VirusTotal** для архива и `BypassDPI.exe`. Встроенное автообновление проверяет `SHA-256` перед распаковкой и удаляет файл при любом расхождении.
-- **Почему 2–4 антивируса могут срабатывать на архив?** Внутри лежит официальный подписанный драйвер перехвата пакетов **`WinDivert64.sys`** (его используют все DPI-утилиты — `zapret`, `GoodbyeDPI` и др.). Некоторые антивирусы помечают любой инструмент с WinDivert как `HackTool` / `PUA` — это ложное срабатывание. Вы всегда можете сверить хеш в `SHA256SUMS.txt` или собрать проект самостоятельно за 1 минуту (инструкция ниже).
-
----
-
-<a name="русский"></a>
+<a id="русский"></a>
 ## Быстрый старт за 15 секунд (скачал и запустил)
 
 > **Ничего устанавливать не нужно!**
@@ -88,47 +82,63 @@
 
 ---
 
+## Архитектура
+
+```mermaid
+flowchart LR
+  UI["Win32 + Edge WebView2 UI<br/>~5 MB RAM в трее · 6 тем"]
+  SVC["Windows Service<br/>BypassDPI.exe --service"]
+  CORE["C11 Core Engine<br/>WinDivert + TLS/QUIC + DoH"]
+  LUA["Lua 5.4.7 Sandbox<br/>scripts/*.lua + auto_combo.lua"]
+  RUST["Rust FFI (bypassdpi_fast.dll)<br/>Hot-path + Telegram WS/SOCKS5"]
+
+  UI <--> CORE
+  SVC <--> CORE
+  CORE <--> LUA
+  CORE <--> RUST
+```
+
+- **`core/` (чистый C11):** пакетный движок WinDivert, парсер TLS ClientHello / QUIC v1–v2 Initial (CNG AES-128-GCM + HP), 1-клик системный DoH (NRPT/DNS), изолированный Lua 5.4.7.
+- **`ui_web/` (C++17 + Win32 + Edge WebView2):** нативное окно без Qt6 (~1.5 МБ архив), выгрузка WebView2 в трее, автообновление с проверкой `SHA-256`, нативная служба Windows.
+- **`fast_ports/bypassdpi_fast/` (Rust `cdylib`):** ускоритель горячих путей и асинхронный Telegram WebSocket / SOCKS5 прокси (TCP + UDP ASSOCIATE для звонков + раздача по домашнему Wi-Fi).
+
+---
+
+## Безопасность, антивирусы и VirusTotal
+
+- **100% прозрачная сборка:** каждый релизный `.zip` собирается **автоматически на серверах GitHub Actions** (`windows-latest`, MSVC x64 + Control Flow Guard `/guard:cf` + Rust) напрямую из этого открытого репозитория, без ручных правок на личном ПК.
+- **Проверка целостности:** к каждому релизу прилагаются `SHA256SUMS.txt` и прямые ссылки на **VirusTotal** для архива и `BypassDPI.exe`. Встроенное автообновление проверяет `SHA-256` перед распаковкой и удаляет файл при любом расхождении.
+- **Почему 2–4 антивируса могут срабатывать на архив?** Внутри лежит официальный подписанный драйвер перехвата пакетов **`WinDivert64.sys`** (его используют все DPI-утилиты — `zapret`, `GoodbyeDPI` и др.). Некоторые антивирусы помечают любой инструмент с WinDivert как `HackTool` / `PUA` — это стандартное ложное срабатывание. Подробнее: [**SECURITY.md**](SECURITY.md).
+
+---
+
 ## Что нового в v3.2.2
 
 - **📱 Починена раздача Telegram-прокси на телефон по Wi-Fi (iPhone / Android):**
-  - Исправлена блокировка Windows Firewall на домашних Wi-Fi сетях с профилем **`Public` (Общественная сеть)** — правила теперь создаются с `profile=any remoteip=LocalSubnet` (телефон подключается сразу из домашней подсети, порт не открывается в интернет).
-  - Исправлено UDP-правило брандмауэра для голосовых звонков Telegram (`SOCKS5 UDP ASSOCIATE` на динамическом порту).
-  - Исправлено отображение `Server / Port / User / Pass` в 4 аккуратные строки + добавлена подсказка про единый Wi-Fi роутер.
-- **📦 Прозрачные релизы с VirusTotal:**
-  - GitHub Actions теперь автоматически вычисляет `SHA-256` и для архива, и для `BypassDPI.exe`, и добавляет прямые ссылки на **VirusTotal** в описание каждого релиза.
+  - Исправлена блокировка Windows Firewall на домашних Wi-Fi сетях с профилем **`Public` (Общественная сеть)** — правила теперь создаются с `profile=any remoteip=LocalSubnet` (доступ только из локальной подсети, порт не открывается в интернет).
+  - Исправлено UDP-правило брандмауэра для голосовых звонков Telegram (`SOCKS5 UDP ASSOCIATE`).
+  - Исправлено отображение `Server / Port / User / Pass` в 4 аккуратные строки + подсказка про единый Wi-Fi роутер.
+- **📦 Прозрачные релизы с VirusTotal:** автоматический `SHA-256` для архива и `BypassDPI.exe` + прямые ссылки на VirusTotal в каждом релизе.
 
-## Что нового в v3.2.1
+<details>
+<summary><b>Предыдущие релизы (v3.2.1, v3.2.0 и ранее)</b> — полная история в <a href="CHANGELOG.md">CHANGELOG.md</a></summary>
 
-- **🌐 Нативный обход QUIC / HTTP3 (RFC 9000 / RFC 9001 / RFC 9369):**
-  - Новый режим `--quic=fake` (пресет **QUIC/HTTP3 + Fake TLS**) с криптографически валидными QUIC v1/v2 1200B Initial-фейками (CNG AES-128-GCM + HP), SNI-фильтрацией по hostlist, поддержкой AutoTTL и IPv6.
-  - Исправлен полный пакет P0/P1 багов TCP/QUIC/UDP (IPv6 hop cache, `FOOL_MD5SIG`, TCP segmentation, `wssize_scale`, `pad=0` для Discord Voice/STUN/SRTP).
-- **🎨 Обновлённый интерфейс и иконки:**
-  - Новая фирменная иконка приложения и 3 чётких состояния иконки в трее (обход ВКЛ / Telegram / ВЫКЛ).
-  - Кнопка проверки и установки обновлений прямо в заголовке окна.
-  - Объединённый экран **«Статистика и логи»** с компактной KPI-полосой и живым журналом с фильтрами (`Все` / `OK` / `WARN` / `ERR`), поиском и копированием.
-  - Компактные читаемые названия всех 17 пресетов и 29 стратегий Автоподбора.
-- **🛠 Исправления стабильности (BUG-01..BUG-09):**
-  - `reset_settings` больше не удаляет бэкап системного DNS (`doh_backup`), тему и системные флаги.
-  - Надёжный self-updater (ждёт фактического выхода PID перед заменой файлов и проверяет `errorlevel`).
-  - Мгновенное обновление UI после быстрого Автоподбора и загрузки списков, корректные красные тосты ошибок, сохранение несохранённого ввода при клике по трею.
+- **v3.2.1:** нативный обход QUIC/HTTP3 (`--quic=fake`, RFC 9000/9001/9369), исправления P0/P1 TCP/QUIC/UDP, фирменные иконки, кнопка обновления в шапке, объединённый экран «Статистика и логи», 9 фиксов стабильности (`BUG-01..BUG-09`).
+- **v3.2.0:** Системный DoH в 1 клик + бэкап/откат, Умный Автоподбор 4.0 (Комбо-профиль `auto_combo.lua`), служба Windows `--service`, автообновление с проверкой `SHA-256`, GitHub Actions CI/CD.
+- **v3.0–v3.1:** переход на Zero-Qt (`Win32 + WebView2`), 6 тем, Lua 5.4.7, умное определение Telegram/AyuGram/64Gram/Kotatogram.
 
-## Что нового в v3.2
+</details>
 
-- **🛡 Системный DNS-over-HTTPS (DoH) в 1 клик** + бэкап и откат исходного DNS.
-- **✨ Умный Автоподбор 4.0 (Комбо-профиль):** автогенерация `scripts/auto_combo.lua` под разные сервисы.
-- **⚙ Режим службы Windows (`BypassDPI.exe --service`)** — тихий старт без UAC (~4 МБ RAM).
-- **⬆ Автообновление из GitHub Releases + проверка SHA-256 (`BCrypt`)**.
-- **🤖 GitHub Actions CI/CD:** воспроизводимая сборка релизов, CTest и Rust `--locked` тесты.
-
-### Нашёл баг или хочешь помочь с тестом на своём провайдере?
-- Открывай [**GitHub Issue**](https://github.com/Vova84848/BypassDPI/issues/new?template=bug_report.yml) — укажи своего провайдера и приложи скриншот **«Автоподбора»** или текст из **«Статистика и логи»**.
-- Новости релизов, бета-тесты и обратная связь в Telegram: [**@hex_0x00x**](https://t.me/hex_0x00x).
+### Обратная связь и помощь проекту
+- Поделись рабочей стратегией для своего провайдера: [**ISP Report**](https://github.com/Vova84848/BypassDPI/issues/new?template=isp_report.yml)
+- Сообщи о баге: [**GitHub Issue**](https://github.com/Vova84848/BypassDPI/issues/new?template=bug_report.yml)
+- Новости релизов, бета-тесты и обратная связь в Telegram: [**@hex_0x00x**](https://t.me/hex_0x00x)
 
 ---
 
 ## Сборка из исходников (для разработчиков)
 
-Qt 6 **не требуется**! Нужны: Visual Studio 2022 Build Tools (MSVC x64), CMake, Ninja и Rust/Cargo. WebView2 SDK, Lua 5.4.7 и `nlohmann/json` уже находятся в `third_party/`.
+Qt 6 **не требуется**! Нужны: Visual Studio 2022 Build Tools (MSVC x64), CMake, Ninja и Rust/Cargo. WebView2 SDK, Lua 5.4.7 и `nlohmann/json` уже находятся в `third_party/`. Подробнее — в [**CONTRIBUTING.md**](CONTRIBUTING.md).
 
 ```powershell
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -139,7 +149,7 @@ cpack --config build/CPackConfig.cmake -B dist
 
 ---
 
-<a name="english"></a>
+<a id="english"></a>
 ## Quick Start (15 Seconds, Portable)
 
 > **Self-contained portable bundle (~1.5 MB zip, zero Qt DLLs), automatically built & tested on GitHub Actions!**
@@ -151,12 +161,12 @@ cpack --config build/CPackConfig.cmake -B dist
 5. Open the **Telegram** tab for 1-click Telegram WS Proxy (auto-detects Telegram Desktop, AyuGram, 64Gram, Kotatogram) + Wi-Fi QR sharing to iPhone/Android (works on both Private & Public Windows Wi-Fi profiles via `LocalSubnet` firewall rules).
 6. Optional: open **Diagnostics → Windows Service → Install & Start Service** to run silently at boot without UAC prompts.
 
-## Security & VirusTotal Transparency
-- Every release archive is built **reproducibly on GitHub Actions** directly from this open-source repository with `/guard:cf` (Control Flow Guard) and verified via `ctest` + Rust unit tests.
-- Release notes include `SHA256SUMS.txt` and direct **VirusTotal** links for both the `.zip` archive and `BypassDPI.exe`.
-- Note: 2–4 antivirus engines may flag `WinDivert64.sys` (the signed packet-filtering driver used by zapret / GoodbyeDPI) as `PUA/HackTool` — this is a standard false positive for DPI bypass tools.
+### Security & VirusTotal Transparency
+- Every release archive is built **reproducibly on GitHub Actions** directly from this open-source repository with `/guard:cf` (Control Flow Guard) and verified via `ctest` + Rust `--locked` unit tests.
+- Release notes include `SHA256SUMS.txt` and direct **VirusTotal** links for both the `.zip` archive and `BypassDPI.exe`. See [**SECURITY.md**](SECURITY.md).
+- Note: 2–4 antivirus engines may flag `WinDivert64.sys` (the signed packet-filtering driver used by `zapret` / `GoodbyeDPI`) as `PUA/HackTool` — this is a standard false positive for DPI bypass tools.
 
-## Building from Source
+### Building from Source
 
 ```powershell
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -164,3 +174,9 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 cpack --config build/CPackConfig.cmake -B dist
 ```
+
+---
+
+## License
+
+Licensed under the [**MIT License**](LICENSE). Third-party component notices (`WinDivert 2.2.2`, `Lua 5.4.7`, `Microsoft Edge WebView2 SDK`, `nlohmann/json`, and Rust crates) are listed in [**THIRD_PARTY_NOTICES.md**](THIRD_PARTY_NOTICES.md).

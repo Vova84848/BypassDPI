@@ -1,0 +1,24 @@
+# Normalize line endings across Windows & Linux/CI
+* text=auto eol=lf
+
+# Windows batch scripts require CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary assets and native libraries
+*.ico binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.dll binary
+*.lib binary
+*.sys binary
+*.exe binary
+*.zip binary
+
+# GitHub Linguist: exclude vendored dependencies and docs from language stats
+third_party/** linguist-vendored
+lib/** linguist-vendored
+include/windivert.h linguist-vendored
+docs/** linguist-documentation
