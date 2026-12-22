@@ -465,6 +465,20 @@ body.active-glow::before{opacity:1;transform:scale(1.18)}
 .adv-fold summary::after{content:"▾";color:var(--muted);transition:transform .18s}
 .adv-fold[open] summary::after{transform:rotate(180deg)}
 .adv-fold[open] summary{margin-bottom:12px}
+.adv-fold:not([open]) > :not(summary){display:none}
+
+.pro-hero-bar{flex-wrap:wrap;gap:10px}
+.pro-stats-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1 1 250px;justify-content:flex-end}
+.pro-stats-row .mini-card{flex:1 1 82px;min-width:80px;padding:10px 12px}
+.pro-stats-row .mini-val{font-size:16px}
+.pro-split{flex:1;min-height:0;align-items:stretch;gap:14px}
+@media (max-width:900px){
+  .sidebar{width:176px;min-width:176px;padding:10px 8px}
+  .content{padding:12px 14px}
+  .page.fill{overflow-y:auto;height:auto;flex:1 0 auto}
+  .pro-split{flex-direction:column}
+  .pro-stats-row{justify-content:flex-start}
+}
 
 .doh-grid{display:grid;grid-template-columns:1fr 1fr;gap:9px}
 .doh-item{
@@ -747,7 +761,7 @@ th.th-blocked::after{content:"";display:inline-block;width:6px;height:6px;border
       </svg>
       <div class="dot" id="topDot"></div>
       <span class="brand">BypassDPI</span>
-      <span class="badge">v3.2.2</span>
+      <span class="badge">v3.2.3</span>
     </div>
     <button class="tb-pill" id="updateTopBtn" style="display:none;border-color:var(--accent-bd);color:var(--accent)"></button>
     <button class="tb-pill" id="themeBtn" title="Style / Theme">
@@ -1069,21 +1083,21 @@ th.th-blocked::after{content:"";display:inline-block;width:6px;height:6px;border
         </div>
 
         <div id="dashPro" class="col" style="display:none;flex:1;min-height:0;gap:14px">
-          <div class="card row-between">
-            <div class="row" style="gap:16px">
+          <div class="card row-between pro-hero-bar">
+            <div class="row" style="gap:14px">
               <button class="orb sm" id="proOrb"><svg viewBox="0 0 24 24"><path d="M12 2v10M18.4 6.6a9 9 0 1 1-12.8 0"/></svg></button>
               <div class="col" style="gap:6px">
                 <div style="font-size:16px;font-weight:800" id="proStatus"></div>
-                <button class="btn sm" id="proToggleBtn" style="min-width:170px"></button>
+                <button class="btn sm" id="proToggleBtn" style="min-width:150px"></button>
               </div>
             </div>
-            <div class="row">
-              <div class="mini-card" style="min-width:116px"><div class="mini-lbl" data-i="m_packets"></div><div class="mini-val" id="pPkts">0</div></div>
-              <div class="mini-card" style="min-width:116px"><div class="mini-lbl" data-i="m_bypassed"></div><div class="mini-val" id="pMod">0</div></div>
-              <div class="mini-card" style="min-width:116px"><div class="mini-lbl" data-i="m_traffic"></div><div class="mini-val" id="pBytes">0 B</div></div>
+            <div class="pro-stats-row">
+              <div class="mini-card"><div class="mini-lbl" data-i="m_packets"></div><div class="mini-val" id="pPkts">0</div></div>
+              <div class="mini-card"><div class="mini-lbl" data-i="m_bypassed"></div><div class="mini-val" id="pMod">0</div></div>
+              <div class="mini-card"><div class="mini-lbl" data-i="m_traffic"></div><div class="mini-val" id="pBytes">0 B</div></div>
             </div>
           </div>
-          <div class="row" style="flex:1;min-height:0;align-items:stretch;gap:14px">
+          <div class="row pro-split">
             <div class="card col" style="flex:1;min-height:0">
               <div class="card-title"><span data-i="c_profile"></span><span class="help-q" data-tip="profile">?</span></div>
               <select id="presetCombo"></select>
@@ -1342,6 +1356,7 @@ th.th-blocked::after{content:"";display:inline-block;width:6px;height:6px;border
             <div class="row-between" style="flex-wrap:wrap;gap:8px">
               <div id="luaStatus" style="font-size:12px;font-weight:700;color:var(--dim)"></div>
               <div class="row" style="gap:8px">
+                <button class="btn sm" id="luaSaveDraftBtn" data-i="lua_save_draft"></button>
                 <button class="btn sm" id="luaSaveBtn" data-i="lua_save"></button>
                 <button class="btn sm emerald" id="luaApplyBtn" data-i="lua_apply"></button>
               </div>
@@ -1389,6 +1404,7 @@ th.th-blocked::after{content:"";display:inline-block;width:6px;height:6px;border
               <div class="row" style="gap:8px;flex-wrap:wrap">
                 <span class="badge" id="dohLiveStatus">DNS: —</span>
                 <button class="btn sm danger" id="dohRestoreBtn" data-i="doh_restore"></button>
+                <button class="btn sm" id="dohDhcpBtn" data-i="doh_dhcp_reset_btn"></button>
               </div>
             </div>
             <div id="dohList" class="doh-grid"></div>
@@ -1421,7 +1437,7 @@ th.th-blocked::after{content:"";display:inline-block;width:6px;height:6px;border
           <div class="mini-card col" style="gap:8px">
             <div class="row-between" style="flex-wrap:wrap;gap:8px">
               <strong style="font-size:12px" data-i="upd_title"></strong>
-              <span class="badge" id="updStatusTxt">v3.2.2</span>
+              <span class="badge" id="updStatusTxt">v3.2.3</span>
             </div>
             <div class="row" style="flex-wrap:wrap;gap:8px">
               <button class="btn sm" id="updCheckBtn" data-i="upd_check"></button>
@@ -1467,7 +1483,7 @@ const I18N = {
     q_auto:"⚡ Автоподбор", q_tg_off:"✈ Telegram", q_tg_on:"✈ Telegram ✓",
     q_doh_off:"🛡 Системный DoH", q_doh_on:"🛡 DoH",
     doh_sys_title:"Системный DNS (DoH)",
-    doh_enable:"Вкл", doh_active:"Активен ✓", doh_restore:"Сбросить DNS",
+    doh_enable:"Вкл", doh_active:"Активен ✓", doh_restore:"Вернуть исходный DNS", doh_dhcp_reset_btn:"Сбросить на DHCP (авто)",
     st_tab_params:"Стратегия", st_tab_lists:"Списки", st_tab_lua:"Lua 5.4", st_tab_theme:"Оформление",
     st_adv_fold:"Тонкие параметры (Split, SeqOvl, WSSize, UDPLen, Syndata)",
     dg_tab_health:"Проверка", dg_tab_doh:"Системный DoH", dg_tab_svc:"Служба Windows",
@@ -1504,7 +1520,7 @@ const I18N = {
     p_circular:"Умный Circular Auto-Bypass (сам меняет стратегию по домену при RST/ретрансмите)",
     p_wgobfs:"Маскировка WireGuard / VPN UDP-рукопожатий (wgobfs)",
     set_lua:"ВСТРОЕННЫЕ LUA 5.4 СКРИПТЫ (ZAPRET2 HOOKS)", lua_folder:"📂 Папка scripts/",
-    lua_apply:"⚡ Применить Lua-скрипт на лету", lua_save:"💾 Сохранить .lua", lua_off:"Выкл (стандартный C/Rust-движок)",
+    lua_apply:"⚡ Применить Lua-скрипт на лету", lua_save:"💾 Сохранить .lua", lua_save_draft:"📝 Черновик", lua_off:"Выкл (стандартный C/Rust-движок)",
     lua_hint:"Песочница Lua 5.4 встроена прямо в BypassDPI.exe (4 МБ лимит RAM, без os/io/байткода). Хуки: on_tls_client_hello(ctx) и on_udp_packet(ctx).",
     save:"Сохранить и применить", reset:"Сбросить по умолчанию",
     diag_title:"СИСТЕМНАЯ ДИАГНОСТИКА", diag_rerun:"Повторить проверку",
@@ -1528,7 +1544,7 @@ const I18N = {
     q_auto:"⚡ Auto-Test", q_tg_off:"✈ Telegram", q_tg_on:"✈ Telegram ✓",
     q_doh_off:"🛡 System DoH", q_doh_on:"🛡 DoH",
     doh_sys_title:"System DNS (DoH)",
-    doh_enable:"Enable", doh_active:"Active ✓", doh_restore:"Restore DNS",
+    doh_enable:"Enable", doh_active:"Active ✓", doh_restore:"Restore saved DNS", doh_dhcp_reset_btn:"Reset to DHCP (auto)",
     st_tab_params:"Strategy", st_tab_lists:"Lists", st_tab_lua:"Lua 5.4", st_tab_theme:"Themes",
     st_adv_fold:"Advanced tuning (Split, SeqOvl, WSSize, UDPLen, Syndata)",
     dg_tab_health:"Health", dg_tab_doh:"System DoH", dg_tab_svc:"Windows Service",
@@ -1565,7 +1581,7 @@ const I18N = {
     p_circular:"Smart Circular Auto-Bypass (auto-switches strategy per domain on RST/retransmit)",
     p_wgobfs:"WireGuard / VPN UDP handshake obfuscation (wgobfs)",
     set_lua:"EMBEDDED LUA 5.4 SCRIPTS (ZAPRET2 HOOKS)", lua_folder:"📂 Open scripts/",
-    lua_apply:"⚡ Apply Lua Script Live", lua_save:"💾 Save .lua", lua_off:"Off (built-in C/Rust engine)",
+    lua_apply:"⚡ Apply Lua Script Live", lua_save:"💾 Save .lua", lua_save_draft:"📝 Save draft", lua_off:"Off (built-in C/Rust engine)",
     lua_hint:"Sandboxed Lua 5.4 VM embedded inside BypassDPI.exe (4 MB RAM cap, no os/io/bytecode). Hooks: on_tls_client_hello(ctx) & on_udp_packet(ctx).",
     save:"Save & Apply", reset:"Reset to defaults",
     diag_title:"SYSTEM DIAGNOSTICS", diag_rerun:"Re-run Diagnostics",
@@ -1814,7 +1830,8 @@ const HELP_TIPS = {
 let S = {
   lang:"ru", theme:"obsidian", pro:false, eng:false, tg:false, autoRun:false, luaActive:false,
   presets:[], cands:[], scripts:[], cfg:{}, bestRow:-1, diagLoaded:false,
-  logLevel:-1, logQuery:"", logEntries:[]
+  logLevel:-1, logQuery:"", logEntries:[],
+  synced:{}, luaPendingPath:null, luaLoadError:false, quickApplying:null
 };
 
 const $ = id => document.getElementById(id);
@@ -2013,7 +2030,16 @@ function makeQrSvg(text) {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 -2 ${sz+4} ${sz+4}" width="150" height="150" fill="#090B10">${rects}</svg>`;
 }
 
+function renderListsSummaryText(){
+  if (!S.listsSummary) return;
+  const ls = S.listsSummary;
+  $("listsSummary").textContent = S.lang==="ru"
+    ? `Домены: ${ls.user_domains} базовых + ${ls.ext_domains} внешних  •  IP-подсети: ${ls.user_ips} базовых + ${ls.ext_ips} внешних`
+    : `Domains: ${ls.user_domains} built-in + ${ls.ext_domains} external  •  IP subnets: ${ls.user_ips} built-in + ${ls.ext_ips} external`;
+}
+
 function applyTranslations(){
+  document.documentElement.lang = S.lang;
   document.querySelectorAll("[data-i]").forEach(el => { el.textContent = tr(el.dataset.i); });
   $("modeBtn").textContent = S.pro ? tr("mode_pro") : tr("mode_simple");
   $("modeBtn").className = "mode-pill" + (S.pro ? " pro" : "");
@@ -2026,6 +2052,27 @@ function applyTranslations(){
   $("tgConnectBtn").textContent = tr("tg_connect");
   const lfi = $("logFilterInput");
   if (lfi) lfi.placeholder = tr("log_search");
+
+  /* Codex-21: переводим динамически созданные заголовки/строки таблицы AutoTest, списков и комбобоксов */
+  const thRow = $("autoTable") && $("autoTable").tHead && $("autoTable").tHead.rows[0];
+  if (thRow && thRow.cells.length >= 3) {
+    thRow.cells[0].textContent = S.lang==="ru" ? "Стратегия" : "Strategy";
+    thRow.cells[1].textContent = S.lang==="ru" ? "Пробито / Итог" : "Unblocked / Score";
+    thRow.cells[2].textContent = S.lang==="ru" ? "Пинг" : "Ping";
+  }
+  const bRow = $("autoBaselineRow");
+  if (bRow && bRow.cells[0]) {
+    bRow.cells[0].textContent = S.lang==="ru" ? "📊 Без обхода (Baseline)" : "📊 Without bypass (Baseline)";
+  }
+  const lc = $("luaCombo");
+  if (lc && lc.options.length > 0 && lc.options[0].value === "") {
+    lc.options[0].textContent = tr("lua_off");
+  }
+  const pc = $("presetCombo");
+  if (pc && S.presets.length && pc.options.length > S.presets.length) {
+    pc.options[S.presets.length].textContent = S.lang==="ru" ? "Свой профиль (cmdline)" : "Custom (cmdline)";
+  }
+  renderListsSummaryText();
   renderThemeGrids();
   renderLiveVisuals();
 }
@@ -2077,8 +2124,12 @@ function renderLiveVisuals(){
 
   const lock = S.autoRun;
   ["heroOrb","proOrb","proToggleBtn","quickAutoBtn","presetCombo","cmdlineInput","applyCmdBtn","importProfBtn",
-   "saveSetBtn","resetSetBtn","luaCombo","luaApplyBtn","luaSaveBtn","importListBtn","clearListsBtn"].forEach(id => {
+   "saveSetBtn","resetSetBtn","luaCombo","importListBtn","clearListsBtn"].forEach(id => {
     const el = $(id); if (el) el.disabled = lock;
+  });
+  const luaLocked = lock || S.luaPendingPath !== null || S.luaLoadError;
+  ["luaApplyBtn","luaSaveBtn","luaSaveDraftBtn"].forEach(id => {
+    const el = $(id); if (el) el.disabled = luaLocked;
   });
   document.querySelectorAll("[data-dl]").forEach(b => b.disabled = lock);
   $("autoRunBtn").disabled = lock;
@@ -2115,7 +2166,7 @@ function renderServiceUi(){
 }
 
 function renderUpdateUi(){
-  const u = S.upd || { available:false, current_version:"3.2.2", latest_version:"", busy:false, status:"" };
+  const u = S.upd || { available:false, current_version:"3.2.3", latest_version:"", busy:false, status:"" };
   const topBtn = $("updateTopBtn");
   const updIconBtn = $("btnUpdate");
   const instBtn = $("updInstallBtn");
@@ -2163,20 +2214,22 @@ function renderUpdateUi(){
       st.textContent = (S.lang==="ru" ? "Доступна " : "Available: ") + u.latest_version;
       st.style.color = "var(--ok)";
     } else if (u.status === "up_to_date") {
-      st.textContent = (S.lang==="ru" ? "Актуальная: v" : "Up to date: v") + (u.current_version || "3.2.2");
+      st.textContent = (S.lang==="ru" ? "Актуальная: v" : "Up to date: v") + (u.current_version || "3.2.3");
       st.style.color = "var(--ok)";
     } else {
-      st.textContent = "v" + (u.current_version || "3.2.2");
+      st.textContent = "v" + (u.current_version || "3.2.3");
       st.style.color = "var(--muted)";
     }
   }
 }
 
 function renderDohUi(){
-  const d = S.doh || { active_id:"", last_id:"cloudflare", busy:false, has_backup:false, adapter_name:"", current_dns:"" };
+  const d = S.doh || { active_id:"", last_id:"cloudflare", mode:"", busy:false, has_backup:false, adapter_name:"", current_dns:"" };
   const activeSpec = DOH_SERVERS.find(x => x[0] === d.active_id);
   const lastSpec = DOH_SERVERS.find(x => x[0] === (d.last_id || "cloudflare")) || DOH_SERVERS[0];
   const shortName = spec => spec ? spec[1].split(" ")[0] : "1.1.1.1";
+  const isPlain = activeSpec && d.mode === "plain_fallback";
+  const isPartial = activeSpec && d.mode === "partial";
 
   const qb = $("quickDohBtn");
   if (qb) {
@@ -2184,6 +2237,14 @@ function renderDohUi(){
     if (d.busy) {
       qb.textContent = S.lang==="ru" ? "⏳ Применяем DoH..." : "⏳ Applying DoH...";
       qb.className = "btn";
+    } else if (isPlain) {
+      qb.textContent = (S.lang==="ru" ? `⚠ DNS без DoH: ${shortName(activeSpec)}` : `⚠ Plain DNS (no DoH): ${shortName(activeSpec)}`);
+      qb.className = "btn danger";
+      qb.title = S.lang==="ru" ? "Шифрование DoH не включилось — работает обычный DNS. Нажми для отката." : "DoH encryption failed — plain DNS active. Click to restore.";
+    } else if (isPartial) {
+      qb.textContent = `${tr("q_doh_on")}: ${shortName(activeSpec)} ⚠`;
+      qb.className = "btn";
+      qb.title = S.lang==="ru" ? "DoH включён частично — проверь вкладку Диагностика" : "DoH partially enabled — check Diagnostics";
     } else if (activeSpec) {
       qb.textContent = `${tr("q_doh_on")}: ${shortName(activeSpec)} ✓`;
       qb.className = "btn emerald";
@@ -2201,6 +2262,12 @@ function renderDohUi(){
     if (d.busy) {
       pb.textContent = S.lang==="ru" ? "⏳ DoH..." : "⏳ DoH...";
       pb.className = "btn sm";
+    } else if (isPlain) {
+      pb.textContent = (S.lang==="ru" ? `⚠ DNS без DoH: ${activeSpec[1]}` : `⚠ Plain DNS: ${activeSpec[1]}`);
+      pb.className = "btn sm danger";
+    } else if (isPartial) {
+      pb.textContent = `⚠ DoH: ${activeSpec[1]}`;
+      pb.className = "btn sm";
     } else if (activeSpec) {
       pb.textContent = `🛡 DoH: ${activeSpec[1]} ✓`;
       pb.className = "btn sm emerald";
@@ -2210,8 +2277,8 @@ function renderDohUi(){
     }
   }
   if (pr) {
-    pr.style.display = (activeSpec || d.has_backup) ? "" : "none";
-    pr.disabled = !!d.busy;
+    pr.style.display = d.has_backup ? "" : "none";
+    pr.disabled = !!d.busy || !d.has_backup;
   }
 
   const st = $("dohLiveStatus");
@@ -2219,8 +2286,16 @@ function renderDohUi(){
     if (d.busy) {
       st.textContent = S.lang==="ru" ? "Применяем настройки DNS..." : "Applying DNS settings...";
       st.style.color = "var(--warn)";
+    } else if (isPlain) {
+      st.textContent = (S.lang==="ru" ? "⚠ Только обычный DNS (DoH не применился): " : "⚠ Plain DNS only (DoH failed): ") + activeSpec[1] +
+        (d.adapter_name ? ` (${d.adapter_name})` : "");
+      st.style.color = "var(--err)";
+    } else if (isPartial) {
+      st.textContent = (S.lang==="ru" ? "⚠ Частичный DoH: " : "⚠ Partial DoH: ") + activeSpec[1] +
+        (d.adapter_name ? ` (${d.adapter_name})` : "");
+      st.style.color = "var(--warn)";
     } else if (activeSpec) {
-      st.textContent = (S.lang==="ru" ? "✓ Активен: " : "✓ Active: ") + activeSpec[1] +
+      st.textContent = (S.lang==="ru" ? "✓ Активен (DoH): " : "✓ Active (DoH): ") + activeSpec[1] +
         (d.adapter_name ? ` (${d.adapter_name})` : "");
       st.style.color = "var(--ok)";
     } else {
@@ -2231,16 +2306,30 @@ function renderDohUi(){
   }
   const rb = $("dohRestoreBtn");
   if (rb) {
-    rb.disabled = !!d.busy;
-    rb.style.opacity = (activeSpec || d.has_backup) ? "1" : "0.72";
+    rb.disabled = !!d.busy || !d.has_backup;
+    rb.title = d.has_backup
+      ? (S.lang==="ru" ? "Восстановить сохранённые настройки DNS адаптеров" : "Restore backed-up adapter DNS settings")
+      : (S.lang==="ru" ? "Нет сохранённого бэкапа DNS (для сброса используй DHCP)" : "No saved DNS backup (use Reset to DHCP instead)");
+  }
+  const db = $("dohDhcpBtn");
+  if (db) {
+    db.disabled = !!d.busy;
   }
 
   document.querySelectorAll("[data-doh-apply]").forEach(btn => {
     const pid = btn.dataset.dohApply;
     const isAct = (pid === d.active_id);
     btn.disabled = !!d.busy;
-    btn.textContent = isAct ? tr("doh_active") : tr("doh_enable");
-    btn.className = "btn sm " + (isAct ? "emerald" : "");
+    if (isAct && isPlain) {
+      btn.textContent = S.lang==="ru" ? "DNS ⚠" : "DNS ⚠";
+      btn.className = "btn sm danger";
+    } else if (isAct && isPartial) {
+      btn.textContent = S.lang==="ru" ? "DoH ⚠" : "DoH ⚠";
+      btn.className = "btn sm";
+    } else {
+      btn.textContent = isAct ? tr("doh_active") : tr("doh_enable");
+      btn.className = "btn sm " + (isAct ? "emerald" : "");
+    }
   });
 }
 
@@ -2389,7 +2478,27 @@ function rebuildAutoTestTable(hosts){
   });
 }
 
+function setInputIfClean(el, key, val, force){
+  const strVal = String(val ?? "");
+  const isDirty = !force && (key in S.synced) && (el.value !== S.synced[key]);
+  if (!isDirty) {
+    el.value = strVal;
+    S.synced[key] = strVal;
+  }
+}
+
+function setCheckIfClean(el, key, val, force){
+  const bVal = !!val;
+  const isDirty = !force && (key in S.synced) && (el.checked !== S.synced[key]);
+  if (!isDirty) {
+    el.checked = bVal;
+    S.synced[key] = bVal;
+  }
+}
+
 function populateFromInit(d){
+  const force = !!d.force_reset;
+  if (force) S.synced = {};
   S.lang = d.lang || "ru";
   S.theme = d.theme || "obsidian";
   S.pro = !!d.pro_mode;
@@ -2419,37 +2528,35 @@ function populateFromInit(d){
   $("heroModePill").title = d.cmdline || "";
   const acb = $("autoCountBadge");
   if (acb && S.cands.length) acb.textContent = String(S.cands.length);
-  $("cmdlineInput").value = d.cmdline || "";
+  setInputIfClean($("cmdlineInput"), "cmdline", d.cmdline || "", force);
   $("dashAllDom").checked = !!S.cfg.all_domains;
 
-  $("sTtl").value = S.cfg.fake_ttl ?? 8;
-  $("sAutoTtl").value = S.cfg.auto_ttl_delta ?? 2;
-  $("sSplit").value = S.cfg.split_pos ?? 0;
-  $("sRep").value = S.cfg.repeats ?? 3;
-  $("sFrags").value = S.cfg.fragment_count ?? 16;
-  $("sSeqovl").value = S.cfg.seqovl ?? 0;
-  $("sWssize").value = S.cfg.wssize ?? 0;
-  $("sUdplen").value = S.cfg.udplen_inc ?? 0;
-  $("sFool").value = String(S.cfg.fooling_mode ?? 0);
-  $("sQuic").value = String(S.cfg.quic_mode ?? 1);
-  $("sFakeHost").value = S.cfg.fake_host || "";
-  $("sAllDom").checked = !!S.cfg.all_domains;
-  $("sSyndata").checked = !!S.cfg.syndata_on_syn;
-  $("sSmartTls").checked = !!S.cfg.smart_tls_fake;
-  $("sCircular").checked = !!S.cfg.auto_circular;
-  $("sWgobfs").checked = !!S.cfg.wgobfs;
-  $("hostlistEdit").value = S.cfg.hostlist || "";
-  $("ipRangesEdit").value = S.cfg.ip_ranges || "";
+  setInputIfClean($("sTtl"), "fake_ttl", S.cfg.fake_ttl ?? 8, force);
+  setInputIfClean($("sAutoTtl"), "auto_ttl_delta", S.cfg.auto_ttl_delta ?? 2, force);
+  setInputIfClean($("sSplit"), "split_pos", S.cfg.split_pos ?? 0, force);
+  setInputIfClean($("sRep"), "repeats", S.cfg.repeats ?? 3, force);
+  setInputIfClean($("sFrags"), "fragment_count", S.cfg.fragment_count ?? 16, force);
+  setInputIfClean($("sSeqovl"), "seqovl", S.cfg.seqovl ?? 0, force);
+  setInputIfClean($("sWssize"), "wssize", S.cfg.wssize ?? 0, force);
+  setInputIfClean($("sUdplen"), "udplen_inc", S.cfg.udplen_inc ?? 0, force);
+  setInputIfClean($("sFool"), "fooling_mode", S.cfg.fooling_mode ?? 0, force);
+  setInputIfClean($("sQuic"), "quic_mode", S.cfg.quic_mode ?? 1, force);
+  setInputIfClean($("sFakeHost"), "fake_host", S.cfg.fake_host || "", force);
+  setCheckIfClean($("sAllDom"), "all_domains", !!S.cfg.all_domains, force);
+  setCheckIfClean($("sSyndata"), "syndata_on_syn", !!S.cfg.syndata_on_syn, force);
+  setCheckIfClean($("sSmartTls"), "smart_tls_fake", !!S.cfg.smart_tls_fake, force);
+  setCheckIfClean($("sCircular"), "auto_circular", !!S.cfg.auto_circular, force);
+  setCheckIfClean($("sWgobfs"), "wgobfs", !!S.cfg.wgobfs, force);
+  setInputIfClean($("hostlistEdit"), "hostlist", S.cfg.hostlist || "", force);
+  setInputIfClean($("ipRangesEdit"), "ip_ranges", S.cfg.ip_ranges || "", force);
 
   if (d.lists_summary) {
     S.listsSummary = d.lists_summary;
-    const ls = d.lists_summary;
-    $("listsSummary").textContent = S.lang==="ru"
-      ? `Домены: ${ls.user_domains} базовых + ${ls.ext_domains} внешних  •  IP-подсети: ${ls.user_ips} базовых + ${ls.ext_ips} внешних`
-      : `Domains: ${ls.user_domains} built-in + ${ls.ext_domains} external  •  IP subnets: ${ls.user_ips} built-in + ${ls.ext_ips} external`;
+    renderListsSummaryText();
   }
 
   const lc = $("luaCombo");
+  const prevLuaVal = lc.value;
   lc.textContent = "";
   const offOpt = document.createElement("option"); offOpt.value = ""; offOpt.textContent = tr("lua_off"); lc.appendChild(offOpt);
   S.scripts.forEach(sc => {
@@ -2459,10 +2566,21 @@ function populateFromInit(d){
     for (const o of lc.options) {
       if (o.value === d.active_lua_script || o.dataset.name === d.active_lua_script) { lc.value = o.value; break; }
     }
+  } else if (!force && prevLuaVal) {
+    for (const o of lc.options) {
+      if (o.value === prevLuaVal) { lc.value = o.value; break; }
+    }
   }
-  if (d.lua_code) $("luaEditor").value = d.lua_code;
-  else if (!$("luaEditor").value.trim()) {
-    $("luaEditor").value = "-- BypassDPI 3.2 Sandboxed Lua 5.4 Hook\n-- function on_tls_client_hello(ctx)\n--   if dpi.match_domain(ctx.sni, \"youtube.com\") then\n--     return dpi.run(\"hostfakesplit\", { fake_host=\"ya.ru\", fooling=\"badseq,badts\" })\n--   end\n--   return dpi.pass()\n-- end\n";
+  const luaDirty = !force && ("lua_code" in S.synced) && ($("luaEditor").value !== S.synced.lua_code);
+  if (!luaDirty) {
+    if (d.lua_code) {
+      $("luaEditor").value = d.lua_code;
+      S.synced.lua_code = d.lua_code;
+    } else if (!$("luaEditor").value.trim() || force) {
+      const defLua = "-- BypassDPI 3.2 Sandboxed Lua 5.4 Hook\n-- function on_tls_client_hello(ctx)\n--   if dpi.match_domain(ctx.sni, \"youtube.com\") then\n--     return dpi.run(\"hostfakesplit\", { fake_host=\"ya.ru\", fooling=\"badseq,badts\" })\n--   end\n--   return dpi.pass()\n-- end\n";
+      $("luaEditor").value = defLua;
+      S.synced.lua_code = defLua;
+    }
   }
   $("luaStatus").textContent = S.luaActive
     ? (S.lang==="ru" ? "Lua 5.4 хук активен (sandboxed)" : "Lua 5.4 hook active (sandboxed)")
@@ -2471,13 +2589,17 @@ function populateFromInit(d){
 
   $("tgLanChk").checked = !!S.cfg.tg_allow_lan;
   $("tgLanBody").style.display = S.cfg.tg_allow_lan ? "flex" : "none";
-  $("tgPortSpin").value = S.cfg.tg_port || 1080;
-  $("tgWorkerEdit").value = S.cfg.tg_custom_domain || "";
+  setInputIfClean($("tgPortSpin"), "tg_port", S.cfg.tg_port || 1080, force);
+  setInputIfClean($("tgWorkerEdit"), "tg_custom_domain", S.cfg.tg_custom_domain || "", force);
   $("tgLanInfo").textContent = `Server: ${S.cfg.tg_lan_ip || "127.0.0.1"}\nPort: ${S.cfg.tg_port || 1080}\nUser: ${S.cfg.tg_lan_user || "tg"}\nPass: ${S.cfg.tg_lan_pass || ""}`;
   if (S.cfg.tg_lan_uri) $("tgQrBox").innerHTML = makeQrSvg(S.cfg.tg_lan_uri);
 
   $("autoSuite").value = String(S.cfg.autotest_suite ?? 1);
-  if (!$("autoHosts").value.trim()) $("autoHosts").value = S.cfg.autotest_hosts || SUITES[1];
+  if (!$("autoHosts").value.trim() || force) {
+    const ah = S.cfg.autotest_hosts || SUITES[1];
+    $("autoHosts").value = ah;
+    S.synced.autotest_hosts = ah;
+  }
   const hosts = $("autoHosts").value.split(/[,\s]+/).filter(Boolean);
   if ($("autoTable").querySelector("tbody").children.length === 0) rebuildAutoTestTable(hosts);
 
@@ -2617,6 +2739,7 @@ $("quickDohBtn").onclick = () => post({ cmd: "doh_toggle_quick" });
 $("proDohBtn").onclick = () => post({ cmd: "doh_toggle_quick" });
 $("proDohRestoreBtn").onclick = () => post({ cmd: "doh_restore" });
 $("dohRestoreBtn").onclick = () => post({ cmd: "doh_restore" });
+$("dohDhcpBtn").onclick = () => post({ cmd: "doh_reset_dhcp" });
 $("quickAutoBtn").onclick = () => {
   switchPage("autotest");
   const hostsStr = $("autoHosts").value.trim() || SUITES[1];
@@ -2635,7 +2758,10 @@ $("presetCombo").onchange = () => {
   if (idx < S.presets.length) post({ cmd: "set_preset", index: idx });
 };
 $("dashAllDom").onchange = () => post({ cmd: "set_all_domains", value: $("dashAllDom").checked });
-$("applyCmdBtn").onclick = () => post({ cmd: "apply_cmdline", cmdline: $("cmdlineInput").value.trim(), start: false });
+$("applyCmdBtn").onclick = () => {
+  S.synced.cmdline = $("cmdlineInput").value.trim();
+  post({ cmd: "apply_cmdline", cmdline: S.synced.cmdline, start: false });
+};
 $("copyCmdBtn").onclick = () => copyText($("cmdlineInput").value.trim(), tr("copied"));
 $("importProfBtn").onclick = () => post({ cmd: "import_profile" });
 $("exportProfBtn").onclick = () => post({ cmd: "export_profile" });
@@ -2645,7 +2771,11 @@ $("tgConnectBtn").onclick = () => post({ cmd: "tg_connect_uri" });
 $("tgCopyBtn").onclick = () => copyText(S.cfg.tg_local_uri || "", tr("copied"));
 $("tgCopyLanBtn").onclick = () => copyText(S.cfg.tg_lan_uri || "", tr("copied"));
 $("tgLanChk").onchange = () => post({ cmd: "tg_set_lan", lan: $("tgLanChk").checked });
-$("tgApplyProBtn").onclick = () => post({ cmd: "tg_apply_pro", port: parseInt($("tgPortSpin").value,10)||1080, worker: $("tgWorkerEdit").value.trim() });
+$("tgApplyProBtn").onclick = () => {
+  S.synced.tg_port = String(parseInt($("tgPortSpin").value,10)||1080);
+  S.synced.tg_custom_domain = $("tgWorkerEdit").value.trim();
+  post({ cmd: "tg_apply_pro", port: parseInt($("tgPortSpin").value,10)||1080, worker: $("tgWorkerEdit").value.trim() });
+};
 $("tgTestDcsBtn").onclick = () => {
   $("tgTestDcsBtn").disabled = true;
   document.querySelectorAll("#tgDcPills .dc-pill").forEach((p, i) => { p.className = "dc-pill"; p.textContent = `DC${i+1}: ...`; });
@@ -2704,20 +2834,48 @@ document.querySelectorAll("[data-dl]").forEach(b => b.onclick = () => post({ cmd
 $("importListBtn").onclick = () => post({ cmd: "import_list_file" });
 $("clearListsBtn").onclick = () => post({ cmd: "clear_lists" });
 
-$("luaCombo").onchange = () => post({ cmd: "lua_read", path: $("luaCombo").value });
+$("luaCombo").onchange = () => {
+  const path = $("luaCombo").value;
+  S.luaLoadError = false;
+  if (path) {
+    /* Codex-06: очищаем редактор и блокируем запись до прихода lua_loaded для выбранного файла */
+    $("luaEditor").value = "";
+    S.synced.lua_code = "";
+    S.luaPendingPath = path;
+    $("luaStatus").style.color = "var(--dim)";
+    $("luaStatus").textContent = S.lang==="ru" ? "Загружаем файл..." : "Loading file...";
+  } else {
+    S.luaPendingPath = null;
+  }
+  renderLiveVisuals();
+  post({ cmd: "lua_read", path });
+};
 $("luaApplyBtn").onclick = () => {
+  if (S.luaPendingPath !== null || S.luaLoadError) return;
   const opt = $("luaCombo").selectedOptions[0];
   const name = (opt && opt.dataset.name) ? opt.dataset.name : "inline.lua";
   post({ cmd: "lua_apply", code: $("luaEditor").value, name });
 };
 $("luaSaveBtn").onclick = () => {
+  if (S.luaPendingPath !== null || S.luaLoadError) return;
   const opt = $("luaCombo").selectedOptions[0];
   const name = (opt && opt.dataset.name) ? opt.dataset.name : "custom_bypass.lua";
+  S.synced.lua_code = $("luaEditor").value;
   post({ cmd: "lua_save", code: $("luaEditor").value, name });
+};
+$("luaSaveDraftBtn").onclick = () => {
+  if (S.luaPendingPath !== null || S.luaLoadError) return;
+  const opt = $("luaCombo").selectedOptions[0];
+  const name = (opt && opt.dataset.name) ? opt.dataset.name : "custom_bypass.lua";
+  post({ cmd: "lua_save", code: $("luaEditor").value, name, draft: true });
 };
 $("luaFolderBtn").onclick = () => post({ cmd: "lua_open_folder" });
 
 $("saveSetBtn").onclick = () => {
+  /* Сбрасываем dirty-маркеры сохраняемых полей Settings — ответный init синхронизирует сохранённое состояние */
+  ["fake_ttl","auto_ttl_delta","split_pos","repeats","fragment_count","seqovl","wssize","udplen_inc",
+   "fooling_mode","quic_mode","fake_host","all_domains","syndata_on_syn","smart_tls_fake",
+   "auto_circular","wgobfs","hostlist","ip_ranges"].forEach(k => delete S.synced[k]);
   post({
     cmd: "save_settings",
     fake_ttl: parseInt($("sTtl").value,10)||8,
@@ -2751,7 +2909,24 @@ if (window.chrome && window.chrome.webview) {
     const d = typeof ev.data === "string" ? JSON.parse(ev.data) : ev.data;
     switch (d.type) {
       case "init": populateFromInit(d); break;
-      case "engine_state": S.eng = !!d.running; renderLiveVisuals(); break;
+      case "engine_state":
+        S.eng = !!d.running;
+        if (S.eng && (d.started_profile || S.quickApplying)) {
+          const pname = d.started_profile || (typeof S.quickApplying === "string" ? S.quickApplying : "");
+          if (pname) showToast((S.lang==="ru" ? "Включён режим: " : "Enabled: ") + pname);
+          S.quickApplying = null;
+        } else if (!S.eng && (d.start_error || S.quickApplying)) {
+          const errMap = {
+            not_admin: S.lang==="ru" ? "Запусти BypassDPI от имени Администратора" : "Run BypassDPI as Administrator",
+            windivert_open: S.lang==="ru" ? "Не удалось открыть драйвер WinDivert" : "Failed to open WinDivert driver",
+            engine_busy: S.lang==="ru" ? "Движок занят — повторите через секунду" : "Engine busy — retry shortly"
+          };
+          const errTxt = errMap[d.start_error] || (S.lang==="ru" ? "Не удалось включить защиту" : "Failed to enable protection");
+          showToast(errTxt, true);
+          S.quickApplying = null;
+        }
+        renderLiveVisuals();
+        break;
       case "tg_state":
         S.tg = !!d.running;
         if (d.error) showToast(d.error, true);
@@ -2789,15 +2964,36 @@ if (window.chrome && window.chrome.webview) {
       case "logs": appendLogItems(d.items || [], false); break;
       case "logs_replay": appendLogItems(d.items || [], true); break;
       case "lua_loaded":
-        if (d.code) $("luaEditor").value = d.code;
+        /* Codex-06: игнорируем устаревший ответ; всегда очищаем редактор даже для пустого файла; блокируем запись при ошибке чтения */
+        if (S.luaPendingPath !== null && d.path !== S.luaPendingPath) break;
+        S.luaPendingPath = null;
         S.luaActive = !!d.active;
-        $("luaStatus").textContent = d.path ? (S.lang==="ru" ? "Открыт файл — нажми «Применить»" : "Loaded — click Apply") : (S.lang==="ru"?"Lua отключён":"Lua disabled");
+        if (d.ok === false) {
+          S.luaLoadError = true;
+          $("luaEditor").value = "";
+          S.synced.lua_code = "";
+          $("luaStatus").style.color = "var(--err)";
+          $("luaStatus").textContent = (S.lang==="ru" ? "Ошибка чтения файла: " : "Read error: ") + (d.error || d.path || "");
+        } else {
+          S.luaLoadError = false;
+          const txt = (typeof d.code === "string") ? d.code : "";
+          $("luaEditor").value = txt;
+          S.synced.lua_code = txt;
+          $("luaStatus").style.color = S.luaActive ? "var(--ok)" : "var(--dim)";
+          $("luaStatus").textContent = d.path
+            ? (txt ? (S.lang==="ru" ? "Открыт файл — нажми «Применить»" : "Loaded — click Apply")
+                   : (S.lang==="ru" ? "Открыт пустой файл" : "Empty file loaded"))
+            : (S.lang==="ru" ? "Lua отключён" : "Lua disabled");
+        }
+        renderLiveVisuals();
         break;
       case "lua_status":
         S.luaActive = !!d.active;
-        $("luaStatus").style.color = d.ok ? (d.active ? "var(--ok)" : "var(--dim)") : "var(--err)";
+        $("luaStatus").style.color = d.ok ? (d.draft ? "var(--sky)" : (d.active ? "var(--ok)" : "var(--dim)")) : "var(--err)";
         $("luaStatus").textContent = d.ok
-          ? (d.active ? (S.lang==="ru"?`Lua 5.4 «${d.msg}» активен на лету!`:`Lua 5.4 «${d.msg}» active live!`) : (S.lang==="ru"?"Lua выгружен":"Lua unloaded"))
+          ? (d.draft
+              ? (S.lang==="ru" ? `Черновик сохранён: ${d.msg}` : `Draft saved: ${d.msg}`)
+              : (d.active ? (S.lang==="ru"?`Lua 5.4 «${d.msg}» активен на лету!`:`Lua 5.4 «${d.msg}» active live!`) : (S.lang==="ru"?"Lua выгружен":"Lua unloaded")))
           : ("Lua error: " + d.msg);
         break;
       case "list_progress":
@@ -2944,10 +3140,11 @@ if (window.chrome && window.chrome.webview) {
           const blkTxt = (d.blocked_total || 0) > 0 ? `+${d.best_unblocked}/${d.blocked_total} · ` : "";
           $("autoStatus").textContent = (S.lang==="ru"?"Готово за ":"Done in ") + `${d.elapsed_sec||0}s`;
           $("autoLeader").textContent = (S.lang==="ru"?"🏆 Лучшая: ":"🏆 Best: ") + `${d.best_name} (${blkTxt}${d.best_passed}/${d.best_total})`;
-          if (d.quick && !d.cancelled) {
+          if (d.quick && !d.cancelled && !d.replayed) {
             if (d.best_name) $("heroModePill").textContent = d.best_name;
+            S.quickApplying = d.best_name || true;
             switchPage("dash");
-            showToast((S.lang==="ru"?"Включён режим: ":"Enabled: ") + d.best_name);
+            showToast((S.lang==="ru"?"Применяем стратегию: ":"Applying strategy: ") + (d.best_name || ""));
           }
         } else {
           $("autoStatus").textContent = d.cancelled ? (S.lang==="ru"?"Остановлено":"Stopped") : (S.lang==="ru"?"Рабочая стратегия не найдена":"No working strategy found");
@@ -2989,11 +3186,18 @@ if (window.chrome && window.chrome.webview) {
         break;
       case "toast":
         showToast(d.msg === "saved" ? (S.lang==="ru"?"Настройки сохранены и применены":"Settings saved") :
+                  d.msg === "save_err" ? (S.lang==="ru"?"Не удалось сохранить config.json — изменения не применены":"Failed to save config.json — changes not applied") :
+                  d.msg === "list_clear_err" ? (S.lang==="ru"?"Не удалось удалить один из файлов внешних списков":"Failed to delete one or more external list files") :
                   d.msg === "imported" ? (S.lang==="ru"?"Профиль импортирован":"Profile imported") :
                   d.msg === "exported" ? (S.lang==="ru"?"Профиль экспортирован":"Profile exported") :
                   d.msg === "tg_not_found" ? (S.lang==="ru"?"Telegram не найден — ссылка прокси скопирована в буфер":"Telegram not found — proxy link copied to clipboard") :
                   d.msg === "doh_enabled" ? (S.lang==="ru"?"Системный DoH включён — кэш DNS очищен ✓":"System DoH enabled — DNS cache flushed ✓") :
+                  d.msg === "doh_plain_fallback" ? (S.lang==="ru"?"⚠ Шифрование DoH не включилось — применён обычный DNS без шифрования":"⚠ DoH encryption failed — plain unencrypted DNS applied") :
+                  d.msg === "doh_partial" ? (S.lang==="ru"?"⚠ DoH включён частично (не все серверы/адаптеры настроены)":"⚠ DoH partially enabled (not all servers/adapters configured)") :
                   d.msg === "doh_restored" ? (S.lang==="ru"?"Исходные настройки DNS восстановлены ✓":"Original DNS settings restored ✓") :
+                  d.msg === "doh_restore_partial" ? (S.lang==="ru"?"⚠ DNS восстановлен частично — бэкап оставшихся адаптеров сохранён":"⚠ DNS partially restored — backup for remaining adapters kept") :
+                  d.msg === "doh_no_backup" ? (S.lang==="ru"?"Нет сохранённого бэкапа DNS — настройки адаптеров не изменены":"No saved DNS backup — adapter DNS settings left untouched") :
+                  d.msg === "doh_dhcp_reset" ? (S.lang==="ru"?"DNS адаптеров сброшен на DHCP (авто) ✓":"Adapter DNS reset to DHCP (auto) ✓") :
                   d.msg === "doh_no_adapter" ? (S.lang==="ru"?"Активный Wi-Fi/Ethernet адаптер не найден":"No active Wi-Fi/Ethernet adapter found") :
                   d.msg === "doh_err" ? (S.lang==="ru"?"Не удалось применить DNS (нужны права администратора)":"Failed to apply DNS (Administrator rights required)") :
                   d.msg === "combo_applied" ? (S.lang==="ru"?"✨ Комбо-профиль сохранён в scripts/auto_combo.lua и включён ✓":"✨ Combo Profile saved to scripts/auto_combo.lua & enabled ✓") :

@@ -141,10 +141,13 @@ static void test_web_cmdline_presets_and_fuzz() {
     }
     WB_ASSERT(quicFakeCands >= 1);
 
-    /* Probe error classification & Lua suspend sanity */
+    /* Probe error classification, bounded DNS timeout (Codex-13), & Lua suspend sanity */
     host_probe_result_t pr{};
+    ULONGLONG dnsT0 = GetTickCount64();
     WB_ASSERT(engine_test_host_https_ex("nonexistent.invalid.bypassdpi.test", 1500, &pr) == 0);
-    WB_ASSERT(pr.ok == 0 && pr.status == PROBE_ERR_DNS);
+    ULONGLONG dnsElapsed = GetTickCount64() - dnsT0;
+    WB_ASSERT(pr.ok == 0 && (pr.status == PROBE_ERR_DNS || pr.status == PROBE_ERR_TIMEOUT));
+    WB_ASSERT(dnsElapsed < 3000u);
     engine_lua_set_suspended(1);
     engine_lua_set_suspended(0);
 
@@ -206,6 +209,7 @@ static void test_web_backend_chaos_json_and_flood() {
         WB_ASSERT(engine_lua_is_active() == 0);
 
         /* 3. 4-thread 4,000-line log flood + concurrent pollTick */
+        logger_set_stdout_enabled(0);
         std::vector<std::thread> ths;
         for (int t = 0; t < 4; ++t) {
             ths.emplace_back([t]() {
@@ -215,6 +219,7 @@ static void test_web_backend_chaos_json_and_flood() {
         for (int i = 0; i < 5; ++i) { backend.pollTick(); Sleep(15); }
         for (auto &t : ths) t.join();
         backend.flushLogs();
+        logger_set_stdout_enabled(1);
 
         /* 4. Rapid AutoTest start + immediate cancel */
         backend.handleMessage(R"({"cmd":"autotest_start","hosts":"example.com","suite":0,"quick":false})");
@@ -547,7 +552,7 @@ static void test_web_backend_p3_config_and_sanitization() {
 
                 /* 3. Valid ping + get_status + set_preset + get_logs */
                 json ping = pipeRpc(json({{"token", token}, {"cmd", "ping"}}).dump());
-                WB_ASSERT(ping["ok"].get<bool>() == true && ping["version"] == "3.2.2");
+                WB_ASSERT(ping["ok"].get<bool>() == true && ping["version"] == AppBackend::appVersionString());
 
                 json st = pipeRpc(json({{"token", token}, {"cmd", "get_status"}}).dump());
                 WB_ASSERT(st["ok"].get<bool>() == true && st.contains("stats") && st.contains("doh"));
@@ -695,6 +700,484 @@ static void test_web_backend_bugfix_regressions() {
     }
 }
 
+static void writeMinimalZip(const std::wstring &path, const std::string &entryName, uint16_t verMade, uint32_t extAttr) {
+    /* Valid minimal ZIP (Local File Header + Central Directory + EOCD, 0-byte stored entry) */
+    std::vector<uint8_t> z;
+    auto pushU16 = [&](uint16_t v) { z.push_back(v & 0xFF); z.push_back((v >> 8) & 0xFF); };
+    auto pushU32 = [&](uint32_t v) {
+        z.push_back(v & 0xFF); z.push_back((v >> 8) & 0xFF);
+        z.push_back((v >> 16) & 0xFF); z.push_back((v >> 24) & 0xFF);
+    };
+    const uint16_t nlen = static_cast<uint16_t>(entryName.size());
+    /* Local file header (30 + nlen) */
+    pushU32(0x04034B50u); pushU16(20); pushU16(0); pushU16(0); pushU16(0); pushU16(0);
+    pushU32(0); pushU32(0); pushU32(0); pushU16(nlen); pushU16(0);
+    z.insert(z.end(), entryName.begin(), entryName.end());
+    const uint32_t cdOff = static_cast<uint32_t>(z.size());
+    /* Central directory header (46 + nlen) */
+    pushU32(0x02014B50u); pushU16(verMade); pushU16(20); pushU16(0); pushU16(0);
+    pushU16(0); pushU16(0); pushU32(0); pushU32(0); pushU32(0);
+    pushU16(nlen); pushU16(0); pushU16(0); pushU16(0); pushU16(0);
+    pushU32(extAttr); pushU32(0);
+    z.insert(z.end(), entryName.begin(), entryName.end());
+    const uint32_t cdSize = static_cast<uint32_t>(z.size()) - cdOff;
+    /* EOCD (22 bytes) */
+    pushU32(0x06054B50u); pushU16(0); pushU16(0); pushU16(1); pushU16(1);
+    pushU32(cdSize); pushU32(cdOff); pushU16(0);
+
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    WB_ASSERT(h != INVALID_HANDLE_VALUE);
+    DWORD wr = 0;
+    WB_ASSERT(WriteFile(h, z.data(), static_cast<DWORD>(z.size()), &wr, nullptr) && wr == z.size());
+    CloseHandle(h);
+}
+
+static void test_web_backend_deep_audit_regressions() {
+    /* 1. AUDIT-10: strict release download URL allowlist rejects traversal/query/fragment/encoding */
+    WB_ASSERT(!AppBackend::isAllowedReleaseDownloadUrl("https://github.com/Vova84848/BypassDPI/releases/download/../../evil/a.zip"));
+    WB_ASSERT(!AppBackend::isAllowedReleaseDownloadUrl("https://github.com/Vova84848/BypassDPI/releases/download/v3.3/%2e%2e/a.zip"));
+    WB_ASSERT(!AppBackend::isAllowedReleaseDownloadUrl("https://github.com/Vova84848/BypassDPI/releases/download/v3.3/a.zip?x=1"));
+    WB_ASSERT(!AppBackend::isAllowedReleaseDownloadUrl("https://github.com/Vova84848/BypassDPI/releases/download/v3.3/a.zip#frag"));
+    WB_ASSERT(!AppBackend::isAllowedReleaseDownloadUrl("https://github.com/Vova84848/BypassDPI/releases/download/v3.3\\a.zip"));
+
+    /* 2. AUDIT-10: extractExpectedSha256 binds hash strictly to assetName line */
+    const std::string h1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const std::string h2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    std::string body = "- BypassDPI.exe: `" + h1 + "`\n- BypassDPI-v3.3.0-win64.zip: `" + h2 + "`\n";
+    WB_ASSERT(AppBackend::extractExpectedSha256("", body, "BypassDPI-v3.3.0-win64.zip") == h2);
+    WB_ASSERT(AppBackend::extractExpectedSha256("", "- BypassDPI.exe: `" + h1 + "`", "BypassDPI-v3.3.0-win64.zip").empty());
+
+    /* 3. AUDIT-10: Zip Slip & symlink validator */
+    {
+        std::wstring zPath = AppBackend::appDataDirW() + L"\\audit_test.zip";
+        writeMinimalZip(zPath, "BypassDPI-v3.3.0-win64/BypassDPI.exe", 0, 0);
+        WB_ASSERT(AppBackend::validateZipEntriesNoTraversal(zPath));
+
+        writeMinimalZip(zPath, "../../Windows/System32/evil.dll", 0, 0);
+        WB_ASSERT(!AppBackend::validateZipEntriesNoTraversal(zPath));
+
+        writeMinimalZip(zPath, "/abs/path/evil.dll", 0, 0);
+        WB_ASSERT(!AppBackend::validateZipEntriesNoTraversal(zPath));
+
+        writeMinimalZip(zPath, "dir\\file.exe:ads", 0, 0);
+        WB_ASSERT(!AppBackend::validateZipEntriesNoTraversal(zPath));
+
+        /* Unix symlink (verMade high byte = 3, mode = 0120777) must be rejected */
+        writeMinimalZip(zPath, "BypassDPI.exe", (3u << 8) | 20u, (0120777u << 16));
+        WB_ASSERT(!AppBackend::validateZipEntriesNoTraversal(zPath));
+        DeleteFileW(zPath.c_str());
+    }
+
+    /* 4. AUDIT-21: transactional save_settings ignores wrong-type fields without corrupting state */
+    {
+        json lastInit;
+        AppBackend b([&](std::string msg) {
+            json p = json::parse(msg);
+            if (p.value("type", "") == "init") lastInit = p;
+        });
+        b.handleMessage(R"({"cmd":"set_preset","index":0})");
+        b.handleMessage(R"({"cmd":"save_settings","fake_ttl":13,"hostlist":"keep.example.org"})");
+        WB_ASSERT(lastInit["cfg"]["fake_ttl"].get<int>() == 13);
+        WB_ASSERT(lastInit["cfg"]["hostlist"].get<std::string>() == "keep.example.org");
+        /* Send malformed types — must NOT throw or overwrite valid fields */
+        b.handleMessage(R"({"cmd":"save_settings","fake_ttl":"not_a_number","hostlist":99999,"all_domains":"yes"})");
+        WB_ASSERT(lastInit["cfg"]["fake_ttl"].get<int>() == 13);
+        WB_ASSERT(lastInit["cfg"]["hostlist"].get<std::string>() == "keep.example.org");
+    }
+}
+
+static std::string readRawTestFile(const std::wstring &path) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return {};
+    LARGE_INTEGER sz{};
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart <= 0) { CloseHandle(h); return {}; }
+    std::string out(static_cast<size_t>(sz.QuadPart), '\0');
+    DWORD rd = 0;
+    ReadFile(h, out.data(), static_cast<DWORD>(sz.QuadPart), &rd, nullptr);
+    CloseHandle(h);
+    out.resize(rd);
+    return out;
+}
+
+static void writeRawTestFile(const std::wstring &path, const std::string &data) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    WB_ASSERT(h != INVALID_HANDLE_VALUE);
+    DWORD wr = 0;
+    if (!data.empty()) WB_ASSERT(WriteFile(h, data.data(), static_cast<DWORD>(data.size()), &wr, nullptr) && wr == data.size());
+    CloseHandle(h);
+}
+
+static void test_web_backend_codex23_regressions() {
+    /* Helper to reset test hooks on scope exit */
+    struct HookGuard {
+        ~HookGuard() {
+            AppBackend::setTestProcessHook(nullptr);
+            AppBackend::setTestAdaptersHook(nullptr);
+        }
+    } guard;
+
+    const std::wstring cfgPath = AppBackend::appDataDirW() + L"\\config.json";
+    const std::wstring cfgTmpDir = cfgPath + L".tmp";
+    DeleteFileW(cfgPath.c_str());
+
+    /* 01: Blocked config.json.tmp MUST fail save_settings (rollback in-memory) AND abort doh_apply BEFORE any netsh call */
+    {
+        std::vector<json> evs;
+        std::vector<std::wstring> calls;
+        AppBackend::setTestAdaptersHook([]() {
+            return std::vector<AppBackend::TestAdapterSpec>{
+                { 12, "{GUID-12}", "Ethernet", "10.0.0.53, 10.0.0.54", true, "10.0.0.53,10.0.0.54" }
+            };
+        });
+        AppBackend::setTestProcessHook([&](const std::wstring &, const std::wstring &args) -> DWORD {
+            calls.push_back(args);
+            return 0;
+        });
+
+        AppBackend b([&](std::string msg) { evs.push_back(json::parse(msg)); });
+        b.handleMessage(R"({"cmd":"save_settings","fake_ttl":9,"hostlist":"before.example"})");
+        evs.clear();
+        calls.clear();
+
+        /* Block atomicWriteFileUtf8 by creating config.json.tmp as a directory */
+        WB_ASSERT(CreateDirectoryW(cfgTmpDir.c_str(), nullptr) || GetLastError() == ERROR_ALREADY_EXISTS);
+        b.handleMessage(R"({"cmd":"save_settings","fake_ttl":21,"hostlist":"unsaved.example"})");
+        bool sawSaveErr = false, sawSavedOk = false;
+        json lastInit;
+        for (const auto &e : evs) {
+            if (e.value("type", "") == "toast") {
+                if (e.value("msg", "") == "save_err") sawSaveErr = true;
+                if (e.value("msg", "") == "saved") sawSavedOk = true;
+            }
+            if (e.value("type", "") == "init") lastInit = e;
+        }
+        WB_ASSERT(sawSaveErr && !sawSavedOk);
+        WB_ASSERT(lastInit["cfg"]["fake_ttl"].get<int>() == 9);
+        WB_ASSERT(lastInit["cfg"]["hostlist"].get<std::string>() == "before.example");
+
+        evs.clear();
+        b.handleMessage(R"({"cmd":"doh_apply","provider":"cloudflare"})");
+        b.waitBackgroundIdleForTest();
+        WB_ASSERT(calls.empty()); /* ZERO netsh calls when backup cannot be saved! */
+        bool sawDohCfgErr = false;
+        for (const auto &e : evs) {
+            if (e.value("type", "") == "doh_state" && e.value("error", "") == "config_save_failed") {
+                sawDohCfgErr = true;
+                WB_ASSERT(e.value("active_id", "").empty());
+            }
+        }
+        WB_ASSERT(sawDohCfgErr);
+        RemoveDirectoryW(cfgTmpDir.c_str());
+    }
+
+    /* 04: Accurate DoH status (plain_fallback vs partial vs doh) */
+    {
+        std::vector<json> evs;
+        AppBackend::setTestAdaptersHook([]() {
+            return std::vector<AppBackend::TestAdapterSpec>{
+                { 12, "{GUID-12}", "Ethernet", "192.168.1.1", false, "" }
+            };
+        });
+        /* Both netsh dns add encryption fail -> plain_fallback, NOT doh_enabled */
+        AppBackend::setTestProcessHook([](const std::wstring &, const std::wstring &args) -> DWORD {
+            if (args.find(L"dns add encryption") != std::wstring::npos) return 1;
+            return 0;
+        });
+        {
+            AppBackend b([&](std::string msg) { evs.push_back(json::parse(msg)); });
+            b.handleMessage(R"({"cmd":"doh_apply","provider":"cloudflare"})");
+            b.waitBackgroundIdleForTest();
+        }
+        bool sawPlainToast = false, sawEnabledToast = false, sawPlainMode = false;
+        for (const auto &e : evs) {
+            if (e.value("type", "") == "toast") {
+                if (e.value("msg", "") == "doh_plain_fallback") sawPlainToast = true;
+                if (e.value("msg", "") == "doh_enabled") sawEnabledToast = true;
+            }
+            if (e.value("type", "") == "doh_state" && !e.value("busy", true)) {
+                if (e.value("mode", "") == "plain_fallback") sawPlainMode = true;
+            }
+        }
+        WB_ASSERT(sawPlainToast && !sawEnabledToast && sawPlainMode);
+
+        /* 1 of 2 encryption rules fails -> partial */
+        evs.clear();
+        int encCalls = 0;
+        AppBackend::setTestProcessHook([&](const std::wstring &, const std::wstring &args) -> DWORD {
+            if (args.find(L"dns add encryption") != std::wstring::npos) {
+                return (++encCalls == 1) ? 0 : 1;
+            }
+            return 0;
+        });
+        {
+            AppBackend b([&](std::string msg) { evs.push_back(json::parse(msg)); });
+            b.handleMessage(R"({"cmd":"doh_apply","provider":"cloudflare"})");
+            b.waitBackgroundIdleForTest();
+        }
+        bool sawPartialMode = false, sawPartialToast = false;
+        for (const auto &e : evs) {
+            if (e.value("type", "") == "doh_state" && !e.value("busy", true) && e.value("mode", "") == "partial") sawPartialMode = true;
+            if (e.value("type", "") == "toast" && e.value("msg", "") == "doh_partial") sawPartialToast = true;
+        }
+        WB_ASSERT(sawPartialMode && sawPartialToast);
+    }
+
+    /* 02 & 07: Partial static DNS restore keeps failed adapter backup; reset_settings preserves doh_applied_ips & emits force_reset */
+    {
+        DeleteFileW(cfgPath.c_str());
+        std::vector<json> evs;
+        std::vector<std::wstring> calls;
+        AppBackend::setTestAdaptersHook([]() {
+            return std::vector<AppBackend::TestAdapterSpec>{
+                { 12, "{GUID-12}", "CorpEth", "10.0.0.53, 10.0.0.54", true, "10.0.0.53,10.0.0.54" },
+                { 13, "{GUID-13}", "Wi-Fi", "192.168.1.1", false, "" }
+            };
+        });
+        AppBackend::setTestProcessHook([&](const std::wstring &, const std::wstring &args) -> DWORD {
+            calls.push_back(args);
+            return 0;
+        });
+        {
+            AppBackend b([&](std::string msg) { evs.push_back(json::parse(msg)); });
+            b.handleMessage(R"({"cmd":"doh_apply","provider":"cloudflare"})");
+            b.waitBackgroundIdleForTest();
+
+            /* 07 + 19: reset_settings must preserve doh_applied_ips & doh_mode and emit force_reset=true */
+            evs.clear();
+            b.handleMessage(R"({"cmd":"reset_settings"})");
+            bool sawForceReset = false;
+            for (const auto &e : evs) {
+                if (e.value("type", "") == "init" && e.value("force_reset", false)) sawForceReset = true;
+            }
+            WB_ASSERT(sawForceReset);
+            json diskCfg = json::parse(readRawTestFile(cfgPath));
+            WB_ASSERT(diskCfg["doh_applied_ips"].is_array() && diskCfg["doh_applied_ips"].size() == 2);
+            WB_ASSERT(diskCfg["doh_backup"].is_array() && diskCfg["doh_backup"].size() == 2);
+
+            /* 02: fail secondary static DNS add on CorpEth (IfIndex 12), succeed on Wi-Fi (13) */
+            evs.clear();
+            AppBackend::setTestProcessHook([](const std::wstring &, const std::wstring &args) -> DWORD {
+                if (args.find(L"add dnsservers name=12") != std::wstring::npos) return 1;
+                return 0;
+            });
+            b.handleMessage(R"({"cmd":"doh_restore"})");
+            b.waitBackgroundIdleForTest();
+
+            bool sawPartialRestore = false;
+            for (const auto &e : evs) {
+                if (e.value("type", "") == "toast" && e.value("msg", "") == "doh_restore_partial") sawPartialRestore = true;
+            }
+            WB_ASSERT(sawPartialRestore);
+            diskCfg = json::parse(readRawTestFile(cfgPath));
+            WB_ASSERT(diskCfg["doh_backup"].is_array() && diskCfg["doh_backup"].size() == 1);
+            WB_ASSERT(diskCfg["doh_backup"][0]["if_index"].get<uint32_t>() == 12u);
+            WB_ASSERT(!diskCfg["doh_active_id"].get<std::string>().empty());
+        }
+    }
+
+    /* 03: Restore without backup MUST NOT force DHCP on static adapters; explicit doh_reset_dhcp DOES */
+    {
+        json cleanCfg = {
+            {"lang", "ru"},
+            {"doh_active_id", ""},
+            {"doh_backup", json::array()},
+            {"doh_applied_ips", json::array()}
+        };
+        writeRawTestFile(cfgPath, cleanCfg.dump(2));
+
+        std::vector<std::wstring> calls;
+        std::vector<json> evs;
+        AppBackend::setTestAdaptersHook([]() {
+            return std::vector<AppBackend::TestAdapterSpec>{
+                { 21, "{GUID-21}", "StaticLAN", "10.10.0.53", true, "10.10.0.53" }
+            };
+        });
+        AppBackend::setTestProcessHook([&](const std::wstring &, const std::wstring &args) -> DWORD {
+            calls.push_back(args);
+            return 0;
+        });
+
+        AppBackend b([&](std::string msg) { evs.push_back(json::parse(msg)); });
+        b.handleMessage(R"({"cmd":"doh_restore"})");
+        b.waitBackgroundIdleForTest();
+        for (const auto &c : calls) {
+            WB_ASSERT(c.find(L"source=dhcp") == std::wstring::npos);
+        }
+        bool sawNoBackup = false;
+        for (const auto &e : evs) {
+            if (e.value("type", "") == "toast" && e.value("msg", "") == "doh_no_backup") sawNoBackup = true;
+        }
+        WB_ASSERT(sawNoBackup);
+
+        /* Explicit DHCP reset command works */
+        calls.clear(); evs.clear();
+        b.handleMessage(R"({"cmd":"doh_reset_dhcp"})");
+        b.waitBackgroundIdleForTest();
+        bool ranDhcp = false, sawDhcpToast = false;
+        for (const auto &c : calls) if (c.find(L"source=dhcp") != std::wstring::npos) ranDhcp = true;
+        for (const auto &e : evs) if (e.value("type", "") == "toast" && e.value("msg", "") == "doh_dhcp_reset") sawDhcpToast = true;
+        WB_ASSERT(ranDhcp && sawDhcpToast);
+    }
+
+    /* 05 & 06: Invalid Lua MUST NOT overwrite working script on disk; draft save works; empty Lua read returns ok=true, missing returns ok=false */
+    {
+        const std::string validLua = "function on_tls_client_hello(ctx) return dpi.pass() end\n";
+        std::wstring goodPath = AppBackend::scriptsDirW() + L"\\codex_test_good.lua";
+        std::wstring draftPath = AppBackend::scriptsDirW() + L"\\codex_test_good.draft.lua";
+        std::wstring emptyPath = AppBackend::scriptsDirW() + L"\\codex_test_empty.lua";
+        writeRawTestFile(goodPath, validLua);
+        writeRawTestFile(emptyPath, "");
+
+        std::vector<json> evs;
+        {
+            AppBackend b([&](std::string msg) { evs.push_back(json::parse(msg)); });
+
+            /* 05: invalid Lua rejected before disk write */
+            evs.clear();
+            b.handleMessage(R"JSON({"cmd":"lua_save","name":"codex_test_good.lua","code":"function broken( end"})JSON");
+            bool sawFail = false;
+            for (const auto &e : evs) {
+                if (e.value("type", "") == "lua_status" && e.value("ok", true) == false) sawFail = true;
+            }
+            WB_ASSERT(sawFail);
+            WB_ASSERT(readRawTestFile(goodPath) == validLua); /* Untouched on disk! */
+
+            /* 05: draft save writes separate .draft.lua without touching working file */
+            evs.clear();
+            b.handleMessage(R"JSON({"cmd":"lua_save","name":"codex_test_good.lua","code":"-- wip broken(","draft":true})JSON");
+            WB_ASSERT(readRawTestFile(goodPath) == validLua);
+            WB_ASSERT(readRawTestFile(draftPath) == "-- wip broken(");
+
+            /* 06: empty file returns ok=true, code=""; missing file returns ok=false */
+            evs.clear();
+            b.handleMessage(R"JSON({"cmd":"lua_read","path":"codex_test_empty.lua"})JSON");
+            bool sawEmptyOk = false;
+            for (const auto &e : evs) {
+                if (e.value("type", "") == "lua_loaded") {
+                    WB_ASSERT(e.value("ok", false) == true);
+                    WB_ASSERT(e.value("code", "NONEMPTY").empty());
+                    sawEmptyOk = true;
+                }
+            }
+            WB_ASSERT(sawEmptyOk);
+
+            evs.clear();
+            b.handleMessage(R"JSON({"cmd":"lua_read","path":"codex_test_missing_xyz.lua"})JSON");
+            bool sawMissingErr = false;
+            for (const auto &e : evs) {
+                if (e.value("type", "") == "lua_loaded") {
+                    WB_ASSERT(e.value("ok", true) == false);
+                    WB_ASSERT(!e.value("error", "").empty());
+                    sawMissingErr = true;
+                }
+            }
+            WB_ASSERT(sawMissingErr);
+        }
+        DeleteFileW(goodPath.c_str());
+        DeleteFileW(draftPath.c_str());
+        DeleteFileW(emptyPath.c_str());
+    }
+
+    /* 08: Explicitly saved empty hostlist & ip_ranges MUST survive full restart */
+    {
+        {
+            AppBackend b1([](std::string) {});
+            b1.handleMessage(R"({"cmd":"save_settings","hostlist":"","ip_ranges":""})");
+        }
+        json initMsg;
+        {
+            AppBackend b2([&](std::string msg) {
+                json p = json::parse(msg);
+                if (p.value("type", "") == "init") initMsg = p;
+            });
+            b2.handleMessage(R"({"cmd":"ready"})");
+        }
+        WB_ASSERT(initMsg["cfg"]["hostlist"].get<std::string>().empty());
+        WB_ASSERT(initMsg["cfg"]["ip_ranges"].get<std::string>().empty());
+    }
+
+    /* 09: Failed clear_lists (read-only file) MUST keep actual disk count and emit list_clear_err */
+    {
+        std::wstring domPath = AppBackend::listsDirW() + L"\\extra_domains.txt";
+        writeRawTestFile(domPath, "a.example\nb.example\nc.example\n");
+        WB_ASSERT(SetFileAttributesW(domPath.c_str(), FILE_ATTRIBUTE_READONLY));
+
+        std::vector<json> evs;
+        {
+            AppBackend b([&](std::string msg) { evs.push_back(json::parse(msg)); });
+            evs.clear();
+            b.handleMessage(R"({"cmd":"clear_lists"})");
+        }
+        bool sawErrToast = false;
+        int reportedExt = -1;
+        for (const auto &e : evs) {
+            if (e.value("type", "") == "toast" && e.value("msg", "") == "list_clear_err") sawErrToast = true;
+            if (e.value("type", "") == "init" && e.contains("lists_summary")) {
+                reportedExt = e["lists_summary"]["ext_domains"].get<int>();
+            }
+        }
+        WB_ASSERT(sawErrToast);
+        WB_ASSERT(reportedExt == 3);
+
+        SetFileAttributesW(domPath.c_str(), FILE_ATTRIBUTE_NORMAL);
+        DeleteFileW(domPath.c_str());
+    }
+
+    /* 10 & 11: syncConfigFromUserDir fails cleanly & rolls back if list copy fails; mirrors active Lua when service_bin exists */
+    {
+        wchar_t tmpDir[MAX_PATH] = {0};
+        GetTempPathW(MAX_PATH, tmpDir);
+        std::wstring svcIso = std::wstring(tmpDir) + L"BypassDPI_SvcCodex_" + std::to_wstring(GetCurrentProcessId());
+        CreateDirectoryW(svcIso.c_str(), nullptr);
+        CreateDirectoryW((svcIso + L"\\lists").c_str(), nullptr);
+        SetEnvironmentVariableW(L"BYPASSDPI_SERVICE_DIR", svcIso.c_str());
+
+        writeRawTestFile(AppBackend::listsDirW() + L"\\extra_domains.txt", "dom1.example\n");
+        writeRawTestFile(AppBackend::listsDirW() + L"\\extra_ipranges.txt", "192.0.2.0/24\n");
+
+        /* Block svc\lists\extra_ipranges.txt.tmp with a directory -> sync MUST fail and NOT write config.json */
+        std::wstring blockTmp = svcIso + L"\\lists\\extra_ipranges.txt.tmp";
+        WB_ASSERT(CreateDirectoryW(blockTmp.c_str(), nullptr));
+        WB_ASSERT(!BypassService::syncConfigFromUserDir(AppBackend::appDataDirW()));
+        WB_ASSERT(GetFileAttributesW((svcIso + L"\\config.json").c_str()) == INVALID_FILE_ATTRIBUTES);
+        WB_ASSERT(GetFileAttributesW((svcIso + L"\\lists\\extra_domains.txt").c_str()) == INVALID_FILE_ATTRIBUTES);
+        RemoveDirectoryW(blockTmp.c_str());
+
+        /* Unblocked + service_bin exists + active Lua -> sync succeeds and mirrors active Lua script */
+        std::wstring luaSrc = AppBackend::scriptsDirW() + L"\\codex_svc_sync.lua";
+        writeRawTestFile(luaSrc, "function on_tls_client_hello(c) return dpi.pass() end\n");
+        CreateDirectoryW((svcIso + L"\\service_bin").c_str(), nullptr);
+        json cfgWithLua = { {"lang", "ru"}, {"active_lua_script", "codex_svc_sync.lua"} };
+        writeRawTestFile(cfgPath, cfgWithLua.dump(2));
+
+        WB_ASSERT(BypassService::syncConfigFromUserDir(AppBackend::appDataDirW()));
+        WB_ASSERT(GetFileAttributesW((svcIso + L"\\config.json").c_str()) != INVALID_FILE_ATTRIBUTES);
+        WB_ASSERT(GetFileAttributesW((svcIso + L"\\service_bin\\scripts\\codex_svc_sync.lua").c_str()) != INVALID_FILE_ATTRIBUTES);
+
+        /* Cleanup */
+        DeleteFileW(luaSrc.c_str());
+        DeleteFileW((AppBackend::listsDirW() + L"\\extra_domains.txt").c_str());
+        DeleteFileW((AppBackend::listsDirW() + L"\\extra_ipranges.txt").c_str());
+        DeleteFileW((svcIso + L"\\service_bin\\scripts\\codex_svc_sync.lua").c_str());
+        RemoveDirectoryW((svcIso + L"\\service_bin\\scripts").c_str());
+        RemoveDirectoryW((svcIso + L"\\service_bin").c_str());
+        DeleteFileW((svcIso + L"\\lists\\extra_domains.txt").c_str());
+        DeleteFileW((svcIso + L"\\lists\\extra_ipranges.txt").c_str());
+        RemoveDirectoryW((svcIso + L"\\lists").c_str());
+        DeleteFileW((svcIso + L"\\config.json").c_str());
+        RemoveDirectoryW(svcIso.c_str());
+        SetEnvironmentVariableW(L"BYPASSDPI_SERVICE_DIR", nullptr);
+    }
+
+    /* 15: requestFastShutdown returns immediately (non-blocking) */
+    {
+        AppBackend b([](std::string) {});
+        ULONGLONG t0 = GetTickCount64();
+        b.requestFastShutdown();
+        WB_ASSERT((GetTickCount64() - t0) < 500u);
+    }
+}
+
 int main() {
     wchar_t tmpDir[MAX_PATH] = {0};
     GetTempPathW(MAX_PATH, tmpDir);
@@ -708,6 +1191,8 @@ int main() {
     RUN_WB(test_web_backend_p1_security_and_persistence);
     RUN_WB(test_web_backend_p3_config_and_sanitization);
     RUN_WB(test_web_backend_bugfix_regressions);
+    RUN_WB(test_web_backend_deep_audit_regressions);
+    RUN_WB(test_web_backend_codex23_regressions);
 
     /* Best-effort cleanup of temp test config */
     DeleteFileW((isoDir + L"\\config.json").c_str());

@@ -8,11 +8,16 @@
 
 static log_callback_t g_callback = NULL;
 static SRWLOCK g_callback_lock = SRWLOCK_INIT;
+static volatile LONG g_stdout_enabled = 1;
 
 void logger_set_callback(log_callback_t callback) {
     AcquireSRWLockExclusive(&g_callback_lock);
     g_callback = callback;
     ReleaseSRWLockExclusive(&g_callback_lock);
+}
+
+void logger_set_stdout_enabled(int enabled) {
+    InterlockedExchange(&g_stdout_enabled, enabled ? 1 : 0);
 }
 
 static int logger_has_stdout(void) {
@@ -27,17 +32,13 @@ static int logger_has_stdout(void) {
 }
 
 void logger_log(log_level_t level, const char *fmt, ...) {
-    int has_stdout = logger_has_stdout();
+    int has_stdout = (InterlockedCompareExchange(&g_stdout_enabled, 0, 0) != 0) && logger_has_stdout();
 
-    // Берём колбэк под локом и вызываем уже локальную копию указателя —
-    // закрывает гонку между logger_set_callback() (UI-поток, при
-    // создании/уничтожении EngineWorker) и logger_log() (поток движка,
-    // на каждое событие).
     AcquireSRWLockShared(&g_callback_lock);
-    log_callback_t callback = g_callback;
+    int has_cb = (g_callback != NULL);
     ReleaseSRWLockShared(&g_callback_lock);
 
-    if (!has_stdout && !callback) {
+    if (!has_stdout && !has_cb) {
         return;
     }
 
@@ -51,7 +52,11 @@ void logger_log(log_level_t level, const char *fmt, ...) {
         printf("[%d] %s\n", level, buffer);
     }
 
-    if (callback) {
-        callback(level, buffer);
+    /* AUDIT-15: держим shared-лок на всём вызове callback, чтобы logger_set_callback(NULL)
+     * (exclusive-лок) гарантированно дождался завершения всех in-flight колбэков. */
+    AcquireSRWLockShared(&g_callback_lock);
+    if (g_callback) {
+        g_callback(level, buffer);
     }
+    ReleaseSRWLockShared(&g_callback_lock);
 }

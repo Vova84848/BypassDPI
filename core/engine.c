@@ -634,7 +634,8 @@ static int c_hostlist_index_has_exact(const c_hostlist_index_t *idx, const char 
 }
 
 static int c_hostlist_index_contains(const c_hostlist_index_t *idx, const char *hostname) {
-    if (!idx || !idx->slots || !hostname || hostname[0] == '\0') return 0;
+    if (!hostname || hostname[0] == '\0') return 0;
+    if (!idx || !idx->slots) return -1; /* AUDIT-23: OOM fallback к линейному скану */
     size_t hlen = strlen(hostname);
     if (hlen < idx->min_len) return 0;
     if (hlen > 512u) return -1; /* fallback к линейному скану для аномально длинных строк */
@@ -1934,19 +1935,19 @@ static UINT find_ipv6_tcp_offset(const uint8_t *pkt, UINT hdr_len) {
         if (next_hdr == 0u || next_hdr == 43u || next_hdr == 60u ||
             next_hdr == 135u || next_hdr == 139u || next_hdr == 140u) {
             /* Hop-by-Hop(0), Routing(43), DestOpts(60), Mobility(135), HIP(139), Shim6(140) */
-            if (off + 2u > hdr_len) return 0;
+            if (hdr_len - off < 2u) return 0;
             UINT ext_len = ((UINT)pkt[off + 1u] + 1u) * 8u;
             if (ext_len > hdr_len - off) return 0;
             next_hdr = pkt[off];
             off += ext_len;
         } else if (next_hdr == 44u) {
             /* Fragment header: фиксированно 8 байт */
-            if (off + 8u > hdr_len) return 0;
+            if (hdr_len - off < 8u) return 0;
             next_hdr = pkt[off];
             off += 8u;
         } else if (next_hdr == 51u) {
             /* Authentication Header (RFC 4302): (HdrExtLen + 2) * 4 байт */
-            if (off + 2u > hdr_len) return 0;
+            if (hdr_len - off < 2u) return 0;
             UINT ext_len = ((UINT)pkt[off + 1u] + 2u) * 4u;
             if (ext_len < 8u || ext_len > hdr_len - off) return 0;
             next_hdr = pkt[off];
@@ -1955,7 +1956,7 @@ static UINT find_ipv6_tcp_offset(const uint8_t *pkt, UINT hdr_len) {
             return 0;
         }
     }
-    return (next_hdr == IPPROTO_TCP && off + 20u <= hdr_len) ? off : 0u;
+    return (next_hdr == IPPROTO_TCP && off <= hdr_len && (hdr_len - off) >= 20u) ? off : 0u;
 }
 
 static int build_fake_tcp_packet(const uint8_t *orig_packet, UINT header_len,
@@ -1973,7 +1974,8 @@ static int build_fake_tcp_packet(const uint8_t *orig_packet, UINT header_len,
     UINT ip_hdr_len = 0;
     uint8_t ip_ver = (orig_packet[0] >> 4) & 0x0Fu;
     if (ip_ver == 4 && header_len >= 40u) {
-        ip_hdr_len = (UINT)(orig_packet[0] & 0x0Fu) * 4u;
+        UINT ihl = (UINT)(orig_packet[0] & 0x0Fu) * 4u;
+        if (ihl >= 20u && ihl <= header_len) ip_hdr_len = ihl;
     } else if (ip_ver == 6 && header_len >= 60u) {
         ip_hdr_len = find_ipv6_tcp_offset(orig_packet, header_len);
     }
@@ -2649,13 +2651,16 @@ static void send_split(HANDLE divert, WINDIVERT_ADDRESS *addr,
                        PWINDIVERT_TCPHDR tcp_hdr, const uint8_t *payload, UINT payload_len,
                        uint32_t split_pos, int reverse_order) {
     (void)packet_len;
+    if (packet == NULL || payload == NULL || payload < packet || payload_len < 2u) return;
+    UINT header_len = (UINT)(payload - packet);
+    if (header_len == 0u || header_len > MAX_PACKET) return;
+
     UINT sent = 0;
     if (split_pos == 0 || split_pos >= payload_len) {
         split_pos = payload_len / 2;
     }
     if (split_pos == 0) split_pos = 1;
 
-    UINT header_len = (UINT)(payload - packet);
     UINT len1 = header_len + split_pos;
     UINT len2 = header_len + (payload_len - split_pos);
 
@@ -3266,10 +3271,12 @@ static void refresh_vpn_if_indices(void) {
         }
         char fname[256] = {0}, desc[256] = {0};
         if (cur->FriendlyName) {
-            WideCharToMultiByte(CP_UTF8, 0, cur->FriendlyName, -1, fname, sizeof(fname), NULL, NULL);
+            WideCharToMultiByte(CP_UTF8, 0, cur->FriendlyName, -1, fname, (int)(sizeof(fname) - 1u), NULL, NULL);
+            fname[sizeof(fname) - 1u] = '\0';
         }
         if (cur->Description) {
-            WideCharToMultiByte(CP_UTF8, 0, cur->Description, -1, desc, sizeof(desc), NULL, NULL);
+            WideCharToMultiByte(CP_UTF8, 0, cur->Description, -1, desc, (int)(sizeof(desc) - 1u), NULL, NULL);
+            desc[sizeof(desc) - 1u] = '\0';
         }
 
         int is_vpn = (cur->IfType == IF_TYPE_TUNNEL || cur->IfType == 53);
@@ -3620,31 +3627,40 @@ static int build_fake_udp_packet(const uint8_t *orig_packet, UINT header_len,
 
 /* Автоматически определяет версию исходного QUIC Initial (v1 vs v2) и выбирает
  * соответствующий 1200-байтный RFC 9000/9369 шаблон. */
-static int build_fake_quic_initial_packet_ex(const uint8_t *orig_packet, UINT header_len,
-                                             uint8_t fake_ttl, int badsum, uint8_t *out_buf,
-                                             UINT *out_total_len, WINDIVERT_ADDRESS *addr) {
+static int build_fake_quic_initial_packet_bounded(const uint8_t *orig_packet, UINT orig_packet_len,
+                                                  UINT header_len, uint8_t fake_ttl, int badsum,
+                                                  uint8_t *out_buf, UINT *out_total_len,
+                                                  WINDIVERT_ADDRESS *addr) {
     const uint8_t *tpl = g_fake_quic_initial_google;
     UINT tpl_len = (UINT)sizeof(g_fake_quic_initial_google);
-    if (orig_packet != NULL && header_len >= 28u) {
-        uint8_t ip_ver = (orig_packet[0] >> 4) & 0x0Fu;
-        UINT orig_total = 0;
-        if (ip_ver == 4) {
-            orig_total = ((UINT)orig_packet[2] << 8) | orig_packet[3];
-        } else if (ip_ver == 6) {
-            orig_total = 40u + (((UINT)orig_packet[4] << 8) | orig_packet[5]);
-        }
-        if (orig_total >= header_len + 5u) {
-            const uint8_t *q = orig_packet + header_len;
-            uint32_t qver = ((uint32_t)q[1] << 24) | ((uint32_t)q[2] << 16) |
-                            ((uint32_t)q[3] << 8)  | (uint32_t)q[4];
-            if (qver == 0x6B3343CFu) {
-                tpl = g_fake_quic_initial_v2_google;
-                tpl_len = (UINT)sizeof(g_fake_quic_initial_v2_google);
-            }
+    if (orig_packet != NULL && header_len >= 28u && header_len <= MAX_PACKET &&
+        header_len <= orig_packet_len && (orig_packet_len - header_len) >= 5u) {
+        const uint8_t *q = orig_packet + header_len;
+        uint32_t qver = ((uint32_t)q[1] << 24) | ((uint32_t)q[2] << 16) |
+                        ((uint32_t)q[3] << 8)  | (uint32_t)q[4];
+        if (qver == 0x6B3343CFu) {
+            tpl = g_fake_quic_initial_v2_google;
+            tpl_len = (UINT)sizeof(g_fake_quic_initial_v2_google);
         }
     }
     return build_fake_udp_payload_packet_ex(orig_packet, header_len, tpl, tpl_len,
                                             fake_ttl, badsum, out_buf, out_total_len, addr);
+}
+
+static int build_fake_quic_initial_packet_ex(const uint8_t *orig_packet, UINT header_len,
+                                             uint8_t fake_ttl, int badsum, uint8_t *out_buf,
+                                             UINT *out_total_len, WINDIVERT_ADDRESS *addr) {
+    UINT inferred_len = header_len;
+    if (orig_packet != NULL && header_len >= 28u && header_len <= MAX_PACKET - 5u) {
+        uint8_t ip_ver = (orig_packet[0] >> 4) & 0x0Fu;
+        if (ip_ver == 4) {
+            inferred_len = ((UINT)orig_packet[2] << 8) | orig_packet[3];
+        } else if (ip_ver == 6 && header_len >= 48u) {
+            inferred_len = 40u + (((UINT)orig_packet[4] << 8) | orig_packet[5]);
+        }
+    }
+    return build_fake_quic_initial_packet_bounded(orig_packet, inferred_len, header_len,
+                                                  fake_ttl, badsum, out_buf, out_total_len, addr);
 }
 
 static int build_fake_quic_initial_packet(const uint8_t *orig_packet, UINT header_len,
@@ -3655,14 +3671,14 @@ static int build_fake_quic_initial_packet(const uint8_t *orig_packet, UINT heade
 }
 
 static void send_fake_quic_initial(HANDLE divert, const WINDIVERT_ADDRESS *addr,
-                                   const uint8_t *packet, UINT header_len,
+                                   const uint8_t *packet, UINT packet_len, UINT header_len,
                                    uint8_t fake_ttl, int badsum, uint8_t repeats) {
     if (addr == NULL || repeats == 0) return;
 
     UINT total_len = 0;
     WINDIVERT_ADDRESS fake_addr = *addr;
-    if (!build_fake_quic_initial_packet_ex(packet, header_len, fake_ttl, badsum,
-                                           g_work_buf1, &total_len, &fake_addr)) {
+    if (!build_fake_quic_initial_packet_bounded(packet, packet_len, header_len, fake_ttl, badsum,
+                                                g_work_buf1, &total_len, &fake_addr)) {
         return;
     }
 
@@ -3783,8 +3799,8 @@ static int build_udp_padded_packet(const uint8_t *packet, UINT packet_len,
                                    WINDIVERT_ADDRESS *addr) {
     /* Защита от выхода за 1480B MTU (IPv4 DF=1 / IPv6) и переполнения 16-битной UDP Length */
     if (packet == NULL || out_buf == NULL || out_total_len == NULL ||
-        pad_inc == 0 || packet_len < 28u ||
-        packet_len + pad_inc > 1480u || packet_len + pad_inc > MAX_PACKET) {
+        pad_inc == 0 || packet_len < 28u || packet_len > 1480u ||
+        pad_inc > (1480u - packet_len) || packet_len > MAX_PACKET || pad_inc > (MAX_PACKET - packet_len)) {
         return 0;
     }
 
@@ -4465,7 +4481,7 @@ static DWORD WINAPI engine_thread_proc(LPVOID param) {
                                     ? (g_strategy.repeats > 12u ? 12u : g_strategy.repeats)
                                     : 6u;
                                 int q_badsum = (g_strategy.fooling & FOOL_BADSUM) != 0;
-                                send_fake_quic_initial(divert, &addr, pkt, header_len, q_ttl, q_badsum, q_reps);
+                                send_fake_quic_initial(divert, &addr, pkt, packet_len, header_len, q_ttl, q_badsum, q_reps);
                                 if (g_strategy.udplen_inc > 0) {
                                     send_udp_padded(divert, &addr, pkt, packet_len, udp_hdr, g_strategy.udplen_inc, 1);
                                 } else if (!WinDivertSend(divert, pkt, packet_len, NULL, &addr)) {
@@ -5032,42 +5048,112 @@ static probe_status_t classify_wininet_err(DWORD err, int during_body) {
     }
 }
 
-static int engine_resolve_host_any(const char *host, char *out_ip, int out_ip_len) {
+static volatile LONG g_http_cancel = 0;
+
+typedef struct {
+    volatile LONG refcnt;
+    volatile LONG done;
+    int ok;
+    char host[256];
+    char resolved_ip[64];
+} dns_resolve_ctx_t;
+
+static DWORD WINAPI dns_resolve_worker_proc(LPVOID param) {
+    dns_resolve_ctx_t *ctx = (dns_resolve_ctx_t *)param;
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) == 0) {
+        struct addrinfo hints;
+        memset(&hints, 0, sizeof(hints));
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_socktype = SOCK_STREAM;
+
+        struct addrinfo *res = NULL;
+        int rc = getaddrinfo(ctx->host, "443", &hints, &res);
+        if (rc == 0 && res != NULL) {
+            /* Предпочитаем IPv4 если есть, иначе принимаем IPv6 (поддержка IPv6-only хостов, BDPI-033) */
+            struct addrinfo *chosen = NULL;
+            for (struct addrinfo *cur = res; cur != NULL; cur = cur->ai_next) {
+                if (cur->ai_family == AF_INET) { chosen = cur; break; }
+                if (cur->ai_family == AF_INET6 && chosen == NULL) chosen = cur;
+            }
+            if (chosen != NULL) {
+                if (chosen->ai_family == AF_INET) {
+                    struct sockaddr_in *sin = (struct sockaddr_in *)chosen->ai_addr;
+                    if (InetNtopA(AF_INET, &sin->sin_addr, ctx->resolved_ip, (DWORD)sizeof(ctx->resolved_ip)) != NULL) {
+                        ctx->ok = 1;
+                    }
+                } else if (chosen->ai_family == AF_INET6) {
+                    struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)chosen->ai_addr;
+                    if (InetNtopA(AF_INET6, &sin6->sin6_addr, ctx->resolved_ip, (DWORD)sizeof(ctx->resolved_ip)) != NULL) {
+                        ctx->ok = 1;
+                    }
+                }
+            }
+            freeaddrinfo(res);
+        }
+        WSACleanup();
+    }
+    InterlockedExchange(&ctx->done, 1);
+    if (InterlockedDecrement(&ctx->refcnt) == 0) {
+        free(ctx);
+    }
+    return 0;
+}
+
+/* Codex-13: ограничиваем синхронный getaddrinfo общим timeout_ms через ref-counted worker-поток */
+static int engine_resolve_host_any_timeout(const char *host, int timeout_ms,
+                                           char *out_ip, int out_ip_len,
+                                           int *out_timed_out) {
+    if (out_timed_out) *out_timed_out = 0;
     if (!host || !out_ip || out_ip_len <= 0) return 0;
     out_ip[0] = '\0';
 
-    WSADATA wsa;
-    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return 0;
+    if (timeout_ms < 200) timeout_ms = 200;
 
-    struct addrinfo hints;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
+    dns_resolve_ctx_t *ctx = (dns_resolve_ctx_t *)calloc(1, sizeof(dns_resolve_ctx_t));
+    if (!ctx) return 0;
+    ctx->refcnt = 2; /* 1 = caller, 1 = worker */
+    _snprintf_s(ctx->host, sizeof(ctx->host), _TRUNCATE, "%s", host);
 
-    struct addrinfo *res = NULL;
-    int rc = getaddrinfo(host, "443", &hints, &res);
-    int ok = 0;
-    if (rc == 0 && res != NULL) {
-        /* Предпочитаем IPv4 если есть, иначе принимаем IPv6 (поддержка IPv6-only хостов, BDPI-033) */
-        struct addrinfo *chosen = NULL;
-        for (struct addrinfo *cur = res; cur != NULL; cur = cur->ai_next) {
-            if (cur->ai_family == AF_INET) { chosen = cur; break; }
-            if (cur->ai_family == AF_INET6 && chosen == NULL) chosen = cur;
-        }
-        if (chosen != NULL) {
-            if (chosen->ai_family == AF_INET) {
-                struct sockaddr_in *sin = (struct sockaddr_in *)chosen->ai_addr;
-                if (InetNtopA(AF_INET, &sin->sin_addr, out_ip, (DWORD)out_ip_len) != NULL) ok = 1;
-            } else if (chosen->ai_family == AF_INET6) {
-                struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)chosen->ai_addr;
-                if (InetNtopA(AF_INET6, &sin6->sin6_addr, out_ip, (DWORD)out_ip_len) != NULL) ok = 1;
-            }
-        }
-        freeaddrinfo(res);
+    HANDLE hTh = CreateThread(NULL, 128u * 1024u, dns_resolve_worker_proc, ctx, 0, NULL);
+    if (!hTh) {
+        free(ctx);
+        return 0;
     }
 
-    WSACleanup();
+    int ok = 0;
+    ULONGLONG start = GetTickCount64();
+    DWORD wait_res = WAIT_TIMEOUT;
+    for (;;) {
+        if (InterlockedCompareExchange(&g_http_cancel, 0, 0) != 0) {
+            if (out_timed_out) *out_timed_out = 1;
+            break;
+        }
+        ULONGLONG elapsed = GetTickCount64() - start;
+        if (elapsed >= (ULONGLONG)timeout_ms) {
+            if (out_timed_out) *out_timed_out = 1;
+            break;
+        }
+        DWORD rem = (DWORD)((ULONGLONG)timeout_ms - elapsed);
+        DWORD slice = rem < 50u ? rem : 50u;
+        wait_res = WaitForSingleObject(hTh, slice);
+        if (wait_res == WAIT_OBJECT_0) break;
+    }
+
+    if (wait_res == WAIT_OBJECT_0 && ctx->ok) {
+        _snprintf_s(out_ip, (size_t)out_ip_len, _TRUNCATE, "%s", ctx->resolved_ip);
+        ok = 1;
+    }
+
+    CloseHandle(hTh);
+    if (InterlockedDecrement(&ctx->refcnt) == 0) {
+        free(ctx);
+    }
     return ok;
+}
+
+static int engine_resolve_host_any(const char *host, char *out_ip, int out_ip_len) {
+    return engine_resolve_host_any_timeout(host, 2000, out_ip, out_ip_len, NULL);
 }
 
 static int is_dns_sinkhole_ip(const char *ip) {
@@ -5090,6 +5176,7 @@ int engine_test_host_https_ex(const char *host_or_path, int timeout_ms, host_pro
         if (out_res) *out_res = res;
         return 0;
     }
+    if (timeout_ms < 200) timeout_ms = 200;
 
     /* Извлекаем чистый hostname (поддержка путей вида i.ytimg.com/vi/.../maxresdefault.jpg) */
     char hostname[256] = {0};
@@ -5104,18 +5191,23 @@ int engine_test_host_https_ex(const char *host_or_path, int timeout_ms, host_pro
 
     ULONGLONG startTick = GetTickCount64();
 
-    /* Быстрый пре-чек DNS (IPv4 + IPv6): сразу ловим подмену DNS провайдером (0.0.0.0 / 127.x / 10.x / ::1) или NXDOMAIN */
+    /* Быстрый пре-чек DNS (IPv4 + IPv6) в пределах общего бюджета timeout_ms */
     char resolved_ip[64] = {0};
-    if (!engine_resolve_host_any(hostname, resolved_ip, (int)sizeof(resolved_ip)) ||
-        is_dns_sinkhole_ip(resolved_ip)) {
+    int dns_timed_out = 0;
+    int dns_ok = engine_resolve_host_any_timeout(hostname, timeout_ms, resolved_ip, (int)sizeof(resolved_ip), &dns_timed_out);
+    if (!dns_ok || is_dns_sinkhole_ip(resolved_ip)) {
         res.ok = 0;
-        res.status = PROBE_ERR_DNS;
+        res.status = dns_timed_out ? PROBE_ERR_TIMEOUT : PROBE_ERR_DNS;
         res.latency_ms = (int)(GetTickCount64() - startTick);
         if (out_res) *out_res = res;
         LOG_I("AutoTest: %s -> FAILED (DNS=%s, %dms)", host_or_path,
-              resolved_ip[0] ? resolved_ip : "unresolved", res.latency_ms);
+              dns_timed_out ? "timeout" : (resolved_ip[0] ? resolved_ip : "unresolved"), res.latency_ms);
         return 0;
     }
+
+    int elapsed_dns = (int)(GetTickCount64() - startTick);
+    int rem_timeout = timeout_ms - elapsed_dns;
+    if (rem_timeout < 200) rem_timeout = 200;
 
     char url[512];
     if (slash) {
@@ -5133,9 +5225,9 @@ int engine_test_host_https_ex(const char *host_or_path, int timeout_ms, host_pro
         return 0;
     }
 
-    InternetSetOptionA(hInternet, INTERNET_OPTION_CONNECT_TIMEOUT, &timeout_ms, sizeof(timeout_ms));
-    InternetSetOptionA(hInternet, INTERNET_OPTION_SEND_TIMEOUT, &timeout_ms, sizeof(timeout_ms));
-    InternetSetOptionA(hInternet, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeout_ms, sizeof(timeout_ms));
+    InternetSetOptionA(hInternet, INTERNET_OPTION_CONNECT_TIMEOUT, &rem_timeout, sizeof(rem_timeout));
+    InternetSetOptionA(hInternet, INTERNET_OPTION_SEND_TIMEOUT, &rem_timeout, sizeof(rem_timeout));
+    InternetSetOptionA(hInternet, INTERNET_OPTION_RECEIVE_TIMEOUT, &rem_timeout, sizeof(rem_timeout));
 
     /* Connection: close запрещает WinINet переиспользовать сокет от предыдущей стратегии (убирает ложные OK!).
      * Не игнорируем сертификат и авторедирект, чтобы заглушка провайдера не давала ложный OK. */
@@ -5232,21 +5324,97 @@ int engine_test_host_https(const char *host, int timeout_ms, int *out_latency_ms
     return ok;
 }
 
+#define MAX_ACTIVE_HTTP_SLOTS 16
+typedef struct {
+    HINTERNET inet;
+    HINTERNET url;
+    int       cancelled;
+} active_http_slot_t;
+
 static SRWLOCK g_http_lock = SRWLOCK_INIT;
-static volatile LONG g_http_cancel = 0;
-static HINTERNET g_active_http_inet = NULL;
-static HINTERNET g_active_http_url  = NULL;
+static active_http_slot_t g_http_slots[MAX_ACTIVE_HTTP_SLOTS];
+
+/* AUDIT-15: таблица слотов вместо одиночных указателей — перекрывающиеся HTTP-запросы
+ * не перезаписывают и не теряют HINTERNET, а отмена корректно помечает каждый слот. */
+static int http_slot_register_inet(HINTERNET hInternet) {
+    int idx = -1;
+    AcquireSRWLockExclusive(&g_http_lock);
+    if (InterlockedCompareExchange(&g_http_cancel, 0, 0) != 0) {
+        ReleaseSRWLockExclusive(&g_http_lock);
+        return -2;
+    }
+    for (int i = 0; i < MAX_ACTIVE_HTTP_SLOTS; i++) {
+        if (g_http_slots[i].inet == NULL && g_http_slots[i].url == NULL) {
+            g_http_slots[i].inet = hInternet;
+            g_http_slots[i].url = NULL;
+            g_http_slots[i].cancelled = 0;
+            idx = i;
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_http_lock);
+    return idx;
+}
+
+static int http_slot_attach_url(int slot, HINTERNET hUrl) {
+    int cancelled = 0;
+    AcquireSRWLockExclusive(&g_http_lock);
+    if (InterlockedCompareExchange(&g_http_cancel, 0, 0) != 0 ||
+        (slot >= 0 && g_http_slots[slot].cancelled)) {
+        cancelled = 1;
+    } else if (slot >= 0) {
+        g_http_slots[slot].url = hUrl;
+    }
+    ReleaseSRWLockExclusive(&g_http_lock);
+    return !cancelled;
+}
+
+static void http_slot_release_and_close(int slot, HINTERNET hUrl, HINTERNET hInternet) {
+    HINTERNET close_url = hUrl;
+    HINTERNET close_inet = hInternet;
+    if (slot >= 0) {
+        AcquireSRWLockExclusive(&g_http_lock);
+        if (g_http_slots[slot].url == hUrl) {
+            g_http_slots[slot].url = NULL;
+        } else if (g_http_slots[slot].cancelled) {
+            close_url = NULL; /* уже закрыт в engine_cancel_http */
+        }
+        if (g_http_slots[slot].inet == hInternet) {
+            g_http_slots[slot].inet = NULL;
+        } else if (g_http_slots[slot].cancelled) {
+            close_inet = NULL; /* уже закрыт в engine_cancel_http */
+        }
+        g_http_slots[slot].cancelled = 0;
+        ReleaseSRWLockExclusive(&g_http_lock);
+    }
+    if (close_url) InternetCloseHandle(close_url);
+    if (close_inet) InternetCloseHandle(close_inet);
+}
 
 void engine_cancel_http(void) {
     InterlockedExchange(&g_http_cancel, 1);
+    HINTERNET to_close_url[MAX_ACTIVE_HTTP_SLOTS];
+    HINTERNET to_close_inet[MAX_ACTIVE_HTTP_SLOTS];
+    int n_url = 0, n_inet = 0;
+
     AcquireSRWLockExclusive(&g_http_lock);
-    HINTERNET u = g_active_http_url;
-    HINTERNET i = g_active_http_inet;
-    g_active_http_url = NULL;
-    g_active_http_inet = NULL;
+    for (int i = 0; i < MAX_ACTIVE_HTTP_SLOTS; i++) {
+        if (g_http_slots[i].url != NULL || g_http_slots[i].inet != NULL) {
+            g_http_slots[i].cancelled = 1;
+            if (g_http_slots[i].url != NULL) {
+                to_close_url[n_url++] = g_http_slots[i].url;
+                g_http_slots[i].url = NULL;
+            }
+            if (g_http_slots[i].inet != NULL) {
+                to_close_inet[n_inet++] = g_http_slots[i].inet;
+                g_http_slots[i].inet = NULL;
+            }
+        }
+    }
     ReleaseSRWLockExclusive(&g_http_lock);
-    if (u) InternetCloseHandle(u);
-    if (i) InternetCloseHandle(i);
+
+    for (int i = 0; i < n_url; i++) InternetCloseHandle(to_close_url[i]);
+    for (int i = 0; i < n_inet; i++) InternetCloseHandle(to_close_inet[i]);
 }
 
 void engine_reset_http_cancel(void) {
@@ -5268,18 +5436,16 @@ int engine_http_get_text(const char *url, int timeout_ms, char **out_buf, size_t
                                         INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
     if (!hInternet) return 0;
 
-    AcquireSRWLockExclusive(&g_http_lock);
-    if (InterlockedCompareExchange(&g_http_cancel, 0, 0) != 0) {
-        ReleaseSRWLockExclusive(&g_http_lock);
-        InternetCloseHandle(hInternet);
-        return 0;
-    }
-    g_active_http_inet = hInternet;
-    ReleaseSRWLockExclusive(&g_http_lock);
-
+    /* Выставляем таймауты ДО публикации хендла в таблице отмены */
     InternetSetOptionA(hInternet, INTERNET_OPTION_CONNECT_TIMEOUT, &timeout_ms, sizeof(timeout_ms));
     InternetSetOptionA(hInternet, INTERNET_OPTION_SEND_TIMEOUT, &timeout_ms, sizeof(timeout_ms));
     InternetSetOptionA(hInternet, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeout_ms, sizeof(timeout_ms));
+
+    int slot = http_slot_register_inet(hInternet);
+    if (slot == -2) {
+        InternetCloseHandle(hInternet);
+        return 0;
+    }
 
     DWORD flags = INTERNET_FLAG_RELOAD | INTERNET_FLAG_PRAGMA_NOCACHE |
                   INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_NO_UI;
@@ -5289,25 +5455,14 @@ int engine_http_get_text(const char *url, int timeout_ms, char **out_buf, size_t
 
     HINTERNET hUrl = InternetOpenUrlA(hInternet, url, "Accept: text/plain,*/*\r\n", 24, flags, 0);
     if (!hUrl) {
-        AcquireSRWLockExclusive(&g_http_lock);
-        if (g_active_http_inet == hInternet) g_active_http_inet = NULL;
-        else hInternet = NULL;
-        ReleaseSRWLockExclusive(&g_http_lock);
-        if (hInternet) InternetCloseHandle(hInternet);
+        http_slot_release_and_close(slot, NULL, hInternet);
         return 0;
     }
 
-    AcquireSRWLockExclusive(&g_http_lock);
-    if (InterlockedCompareExchange(&g_http_cancel, 0, 0) != 0) {
-        if (g_active_http_inet == hInternet) g_active_http_inet = NULL;
-        else hInternet = NULL;
-        ReleaseSRWLockExclusive(&g_http_lock);
-        InternetCloseHandle(hUrl);
-        if (hInternet) InternetCloseHandle(hInternet);
+    if (!http_slot_attach_url(slot, hUrl)) {
+        http_slot_release_and_close(slot, hUrl, hInternet);
         return 0;
     }
-    g_active_http_url = hUrl;
-    ReleaseSRWLockExclusive(&g_http_lock);
 
     DWORD status_code = 0;
     DWORD status_size = sizeof(status_code);
@@ -5350,15 +5505,7 @@ int engine_http_get_text(const char *url, int timeout_ms, char **out_buf, size_t
         len += (size_t)got;
     }
 
-    AcquireSRWLockExclusive(&g_http_lock);
-    if (g_active_http_url == hUrl) g_active_http_url = NULL;
-    else hUrl = NULL;
-    if (g_active_http_inet == hInternet) g_active_http_inet = NULL;
-    else hInternet = NULL;
-    ReleaseSRWLockExclusive(&g_http_lock);
-
-    if (hUrl) InternetCloseHandle(hUrl);
-    if (hInternet) InternetCloseHandle(hInternet);
+    http_slot_release_and_close(slot, hUrl, hInternet);
 
     if (!ok || len == 0 || len >= cap) {
         free(buf);
@@ -5454,42 +5601,28 @@ int engine_http_download_file(const char *url, const wchar_t *dest_path, int tim
                                         INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
     if (!hInternet) return 0;
 
-    AcquireSRWLockExclusive(&g_http_lock);
-    if (InterlockedCompareExchange(&g_http_cancel, 0, 0) != 0) {
-        ReleaseSRWLockExclusive(&g_http_lock);
-        InternetCloseHandle(hInternet);
-        return 0;
-    }
-    g_active_http_inet = hInternet;
-    ReleaseSRWLockExclusive(&g_http_lock);
-
     InternetSetOptionA(hInternet, INTERNET_OPTION_CONNECT_TIMEOUT, &timeout_ms, sizeof(timeout_ms));
     InternetSetOptionA(hInternet, INTERNET_OPTION_SEND_TIMEOUT, &timeout_ms, sizeof(timeout_ms));
     InternetSetOptionA(hInternet, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeout_ms, sizeof(timeout_ms));
+
+    int slot = http_slot_register_inet(hInternet);
+    if (slot == -2) {
+        InternetCloseHandle(hInternet);
+        return 0;
+    }
 
     DWORD flags = INTERNET_FLAG_SECURE | INTERNET_FLAG_RELOAD | INTERNET_FLAG_PRAGMA_NOCACHE |
                   INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_NO_UI;
     HINTERNET hUrl = InternetOpenUrlA(hInternet, url, "Accept: application/octet-stream,*/*\r\n", 38, flags, 0);
     if (!hUrl) {
-        AcquireSRWLockExclusive(&g_http_lock);
-        if (g_active_http_inet == hInternet) g_active_http_inet = NULL;
-        else hInternet = NULL;
-        ReleaseSRWLockExclusive(&g_http_lock);
-        if (hInternet) InternetCloseHandle(hInternet);
+        http_slot_release_and_close(slot, NULL, hInternet);
         return 0;
     }
 
-    AcquireSRWLockExclusive(&g_http_lock);
-    if (InterlockedCompareExchange(&g_http_cancel, 0, 0) != 0) {
-        if (g_active_http_inet == hInternet) g_active_http_inet = NULL;
-        else hInternet = NULL;
-        ReleaseSRWLockExclusive(&g_http_lock);
-        InternetCloseHandle(hUrl);
-        if (hInternet) InternetCloseHandle(hInternet);
+    if (!http_slot_attach_url(slot, hUrl)) {
+        http_slot_release_and_close(slot, hUrl, hInternet);
         return 0;
     }
-    g_active_http_url = hUrl;
-    ReleaseSRWLockExclusive(&g_http_lock);
 
     DWORD status_code = 0, status_size = sizeof(status_code);
     int ok = (HttpQueryInfoA(hUrl, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER,
@@ -5504,13 +5637,17 @@ int engine_http_download_file(const char *url, const wchar_t *dest_path, int tim
     size_t total_written = 0;
 
     if (ok) {
-        hFile = CreateFileW(dest_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+        /* AUDIT-02: открываем с DELETE + CREATE_NEW/отказом на хардлинки и reparse-point,
+         * а при ошибке удаляем по хендлу (FileDispositionInfo) ДО CloseHandle — без close-then-delete TOCTOU. */
+        hFile = CreateFileW(dest_path, GENERIC_WRITE | DELETE, 0, NULL, CREATE_ALWAYS,
                             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
         if (hFile == INVALID_HANDLE_VALUE) {
             ok = 0;
         } else {
             BY_HANDLE_FILE_INFORMATION fi;
-            if (!GetFileInformationByHandle(hFile, &fi) || (fi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            if (!GetFileInformationByHandle(hFile, &fi) ||
+                (fi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+                fi.nNumberOfLinks > 1u) {
                 ok = 0;
             }
         }
@@ -5575,20 +5712,17 @@ int engine_http_download_file(const char *url, const wchar_t *dest_path, int tim
     free(hash_obj);
     free(io_buf);
     if (hFile != INVALID_HANDLE_VALUE) {
-        FlushFileBuffers(hFile);
+        if (ok) {
+            FlushFileBuffers(hFile);
+        } else {
+            FILE_DISPOSITION_INFO disp;
+            disp.DeleteFile = TRUE;
+            (void)SetFileInformationByHandle(hFile, FileDispositionInfo, &disp, sizeof(disp));
+        }
         CloseHandle(hFile);
-        if (!ok) DeleteFileW(dest_path);
     }
 
-    AcquireSRWLockExclusive(&g_http_lock);
-    if (g_active_http_url == hUrl) g_active_http_url = NULL;
-    else hUrl = NULL;
-    if (g_active_http_inet == hInternet) g_active_http_inet = NULL;
-    else hInternet = NULL;
-    ReleaseSRWLockExclusive(&g_http_lock);
-
-    if (hUrl) InternetCloseHandle(hUrl);
-    if (hInternet) InternetCloseHandle(hInternet);
+    http_slot_release_and_close(slot, hUrl, hInternet);
     return ok;
 }
 
@@ -5597,6 +5731,7 @@ _Static_assert(sizeof(tg_dc_probe_t) == 16, "tg_dc_probe_t ABI mismatch with Rus
 
 int engine_tg_proxy_start(uint16_t port, int allow_lan, const char *user,
                           const char *pass, const char *custom_domain) {
+    ensure_defaults_initialized();
     if (!fast_bridge_is_loaded() || g_fast_bridge.tg_proxy_start == NULL) {
         LOG_E("Telegram WS Proxy unavailable: bypassdpi_fast.dll is missing or outdated");
         return -4;
@@ -5643,6 +5778,7 @@ void engine_tg_proxy_get_stats(tg_proxy_stats_t *out_stats) {
 int engine_tg_proxy_test_dcs(const char *custom_domain, int timeout_ms,
                              tg_dc_probe_t *out_probes, int max_probes) {
     if (out_probes == NULL || max_probes <= 0) return 0;
+    ensure_defaults_initialized();
     if (!fast_bridge_is_loaded() || g_fast_bridge.tg_proxy_test_dcs == NULL) {
         return 0;
     }
@@ -5691,10 +5827,12 @@ int engine_get_local_lan_ip(char *out_ip, int out_ip_len) {
 
         char fname[256] = {0}, desc[256] = {0};
         if (cur->FriendlyName) {
-            WideCharToMultiByte(CP_UTF8, 0, cur->FriendlyName, -1, fname, sizeof(fname), NULL, NULL);
+            WideCharToMultiByte(CP_UTF8, 0, cur->FriendlyName, -1, fname, (int)(sizeof(fname) - 1u), NULL, NULL);
+            fname[sizeof(fname) - 1u] = '\0';
         }
         if (cur->Description) {
-            WideCharToMultiByte(CP_UTF8, 0, cur->Description, -1, desc, sizeof(desc), NULL, NULL);
+            WideCharToMultiByte(CP_UTF8, 0, cur->Description, -1, desc, (int)(sizeof(desc) - 1u), NULL, NULL);
+            desc[sizeof(desc) - 1u] = '\0';
         }
 
         int skip = 0;

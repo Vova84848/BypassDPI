@@ -14,6 +14,7 @@
 #include <tlhelp32.h>
 #include <iphlpapi.h>
 #include <sddl.h>
+#include <aclapi.h>
 #include <bcrypt.h>
 #include <algorithm>
 #include <cctype>
@@ -32,6 +33,12 @@ namespace {
 std::mutex g_backendLogMutex;
 AppBackend *g_backendLogTarget = nullptr;
 std::function<void(int, const std::string&)> g_backendLogBridge;
+
+#ifdef BYPASSDPI_TEST_BUILD
+std::mutex g_testHookMutex;
+AppBackend::TestProcessHook g_testProcessHook;
+AppBackend::TestAdaptersHook g_testAdaptersHook;
+#endif
 
 void coreLogTrampoline(log_level_t level, const char *message) {
     std::lock_guard<std::mutex> lk(g_backendLogMutex);
@@ -154,6 +161,7 @@ std::wstring AppBackend::utf8ToWide(const std::string &s) {
 }
 
 std::wstring AppBackend::appDataDirW() {
+#ifdef BYPASSDPI_TEST_BUILD
     wchar_t overrideDir[MAX_PATH] = {0};
     DWORD n = GetEnvironmentVariableW(L"BYPASSDPI_APPDATA_DIR", overrideDir, MAX_PATH);
     if (n > 0 && n < MAX_PATH) {
@@ -161,6 +169,7 @@ std::wstring AppBackend::appDataDirW() {
         CreateDirectoryW(dir.c_str(), nullptr);
         return dir;
     }
+#endif
     wchar_t path[MAX_PATH] = {0};
     if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, path))) {
         std::wstring dir = std::wstring(path) + L"\\BypassDPI";
@@ -168,6 +177,189 @@ std::wstring AppBackend::appDataDirW() {
         return dir;
     }
     return L".";
+}
+
+bool AppBackend::ensureAdminOnlyDirW(const std::wstring &dir) {
+    if (dir.empty()) return false;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"D:P(A;OICI;GA;;;BA)(A;OICI;GA;;;SY)", SDDL_REVISION_1, &sd, nullptr) || !sd) {
+        return false;
+    }
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = sd;
+    sa.bInheritHandle = FALSE;
+
+    /* Создаём родительский каталог, если это подкаталог %ProgramData%\BypassDPI\... */
+    size_t sl = dir.find_last_of(L"\\/");
+    if (sl != std::wstring::npos && sl > 2) {
+        std::wstring parent = dir.substr(0, sl);
+        if (GetFileAttributesW(parent.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            CreateDirectoryW(parent.c_str(), &sa);
+        }
+    }
+    CreateDirectoryW(dir.c_str(), &sa);
+
+    bool ok = !isReparsePointPath(dir);
+    DWORD attr = GetFileAttributesW(dir.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        ok = false;
+    }
+    if (ok) {
+        BOOL daclPresent = FALSE, daclDefaulted = FALSE;
+        PACL dacl = nullptr;
+        if (GetSecurityDescriptorDacl(sd, &daclPresent, &dacl, &daclDefaulted) && daclPresent && dacl) {
+            DWORD rc = SetNamedSecurityInfoW(
+                const_cast<LPWSTR>(dir.c_str()), SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                nullptr, nullptr, dacl, nullptr);
+            if (rc != ERROR_SUCCESS) {
+#ifndef BYPASSDPI_TEST_BUILD
+                ok = false;
+#endif
+            }
+        }
+    }
+    LocalFree(sd);
+    return ok;
+}
+
+std::wstring AppBackend::secureAdminDataDirW() {
+#ifdef BYPASSDPI_TEST_BUILD
+    return appDataDirW();
+#else
+    wchar_t pd[MAX_PATH] = {0};
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_COMMON_APPDATA, nullptr, 0, pd))) {
+        std::wstring dir = std::wstring(pd) + L"\\BypassDPI";
+        if (ensureAdminOnlyDirW(dir)) return dir;
+    }
+    return {};
+#endif
+}
+
+bool AppBackend::isDirWritableOnlyByAdminsW(const std::wstring &dir) {
+    if (dir.empty() || isReparsePointPath(dir)) return false;
+    PACL dacl = nullptr;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (GetNamedSecurityInfoW(dir.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                              nullptr, nullptr, &dacl, nullptr, &sd) != ERROR_SUCCESS || !sd) {
+        return false;
+    }
+    if (!dacl) {
+        LocalFree(sd);
+        return false; /* NULL DACL = Everyone Full Control */
+    }
+    ACL_SIZE_INFORMATION info{};
+    if (!GetAclInformation(dacl, &info, sizeof(info), AclSizeInformation)) {
+        LocalFree(sd);
+        return false;
+    }
+    const DWORD kWriteMask = FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA |
+                             FILE_WRITE_ATTRIBUTES | DELETE | WRITE_DAC | WRITE_OWNER |
+                             GENERIC_WRITE | GENERIC_ALL;
+    bool safe = true;
+    for (DWORD i = 0; i < info.AceCount; ++i) {
+        LPVOID rawAce = nullptr;
+        if (!GetAce(dacl, i, &rawAce) || !rawAce) continue;
+        auto *hdr = reinterpret_cast<PACE_HEADER>(rawAce);
+        if (hdr->AceType != ACCESS_ALLOWED_ACE_TYPE) continue;
+        auto *ace = reinterpret_cast<PACCESS_ALLOWED_ACE>(rawAce);
+        if ((ace->Mask & kWriteMask) == 0) continue;
+        PSID sid = reinterpret_cast<PSID>(&ace->SidStart);
+        if (IsWellKnownSid(sid, WinBuiltinAdministratorsSid) ||
+            IsWellKnownSid(sid, WinLocalSystemSid)) {
+            continue;
+        }
+        safe = false;
+        break;
+    }
+    LocalFree(sd);
+    return safe;
+}
+
+bool AppBackend::validateZipEntriesNoTraversal(const std::wstring &zipPath) {
+    if (zipPath.empty() || isReparsePointPath(zipPath)) return false;
+    HANDLE h = CreateFileW(zipPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    BY_HANDLE_FILE_INFORMATION fi{};
+    LARGE_INTEGER sz{};
+    if (!GetFileInformationByHandle(h, &fi) || (fi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+        !GetFileSizeEx(h, &sz) || sz.QuadPart < 22 || sz.QuadPart > 64LL * 1024 * 1024) {
+        CloseHandle(h);
+        return false;
+    }
+    std::vector<uint8_t> buf(static_cast<size_t>(sz.QuadPart));
+    DWORD rd = 0;
+    bool readOk = ReadFile(h, buf.data(), static_cast<DWORD>(buf.size()), &rd, nullptr) && rd == buf.size();
+    CloseHandle(h);
+    if (!readOk) return false;
+
+    auto readU16 = [&](size_t off) -> uint16_t {
+        return static_cast<uint16_t>(buf[off] | (static_cast<uint16_t>(buf[off + 1]) << 8));
+    };
+    auto readU32 = [&](size_t off) -> uint32_t {
+        return static_cast<uint32_t>(buf[off]) |
+               (static_cast<uint32_t>(buf[off + 1]) << 8) |
+               (static_cast<uint32_t>(buf[off + 2]) << 16) |
+               (static_cast<uint32_t>(buf[off + 3]) << 24);
+    };
+
+    /* Ищем End-of-Central-Directory (PK\x05\x06) с конца файла */
+    size_t minSearch = (buf.size() > 65557) ? (buf.size() - 65557) : 0;
+    size_t eocd = std::string::npos;
+    for (size_t pos = buf.size() - 22; ; --pos) {
+        if (buf[pos] == 0x50 && buf[pos + 1] == 0x4B && buf[pos + 2] == 0x05 && buf[pos + 3] == 0x06) {
+            eocd = pos;
+            break;
+        }
+        if (pos == minSearch) break;
+    }
+    if (eocd == std::string::npos) return false;
+
+    uint16_t entries = readU16(eocd + 10);
+    uint32_t cdSize  = readU32(eocd + 12);
+    uint32_t cdOff   = readU32(eocd + 16);
+    if (entries == 0 || cdOff > buf.size() || cdSize > buf.size() - cdOff) return false;
+
+    size_t cur = cdOff;
+    size_t cdEnd = static_cast<size_t>(cdOff) + cdSize;
+    for (uint16_t idx = 0; idx < entries; ++idx) {
+        if (cur + 46 > cdEnd) return false;
+        if (buf[cur] != 0x50 || buf[cur + 1] != 0x4B || buf[cur + 2] != 0x01 || buf[cur + 3] != 0x02) {
+            return false;
+        }
+        uint16_t verMade  = readU16(cur + 4);
+        uint16_t nameLen  = readU16(cur + 28);
+        uint16_t extraLen = readU16(cur + 30);
+        uint16_t commLen  = readU16(cur + 32);
+        uint32_t extAttr  = readU32(cur + 38);
+        if (cur + 46 + nameLen + extraLen + commLen > cdEnd) return false;
+
+        /* Отклоняем Unix symlinks (S_IFLNK = 0120000) */
+        if ((verMade >> 8) == 3 && (((extAttr >> 16) & 0170000u) == 0120000u)) {
+            return false;
+        }
+        if (nameLen == 0) return false;
+        std::string name(reinterpret_cast<const char *>(buf.data() + cur + 46), nameLen);
+        if (name[0] == '/' || name[0] == '\\') return false;
+        for (char c : name) {
+            if (c == '\0' || c == ':') return false; /* NUL / drive letter / NTFS ADS */
+        }
+        /* Проверяем каждый сегмент пути на ".." */
+        size_t segStart = 0;
+        for (size_t i = 0; i <= name.size(); ++i) {
+            if (i == name.size() || name[i] == '/' || name[i] == '\\') {
+                if (i - segStart == 2 && name[segStart] == '.' && name[segStart + 1] == '.') {
+                    return false;
+                }
+                segStart = i + 1;
+            }
+        }
+        cur += 46 + nameLen + extraLen + commLen;
+    }
+    return true;
 }
 
 std::wstring AppBackend::listsDirW() {
@@ -273,26 +465,33 @@ bool AppBackend::atomicWriteFileUtf8(const std::wstring &path, const std::string
     return true;
 }
 
-std::string AppBackend::readFileUtf8(const std::wstring &path) {
-    if (isReparsePointPath(path)) return {};
+bool AppBackend::readFileUtf8Status(const std::wstring &path, std::string &out) {
+    out.clear();
+    if (path.empty() || isReparsePointPath(path)) return false;
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return {};
+    if (h == INVALID_HANDLE_VALUE) return false;
     BY_HANDLE_FILE_INFORMATION fi{};
-    if (GetFileInformationByHandle(h, &fi) && (fi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+    if (!GetFileInformationByHandle(h, &fi) ||
+        (fi.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))) {
         CloseHandle(h);
-        return {};
+        return false;
     }
     LARGE_INTEGER sz{};
-    if (!GetFileSizeEx(h, &sz) || sz.QuadPart <= 0 || sz.QuadPart > 32LL * 1024 * 1024) {
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0 || sz.QuadPart > 32LL * 1024 * 1024) {
         CloseHandle(h);
-        return {};
+        return false;
     }
-    std::string out(static_cast<size_t>(sz.QuadPart), '\0');
+    if (sz.QuadPart == 0) {
+        CloseHandle(h);
+        return true;
+    }
+    out.resize(static_cast<size_t>(sz.QuadPart));
     DWORD rd = 0;
     if (!ReadFile(h, out.data(), static_cast<DWORD>(sz.QuadPart), &rd, nullptr)) {
         CloseHandle(h);
-        return {};
+        out.clear();
+        return false;
     }
     CloseHandle(h);
     out.resize(rd);
@@ -300,6 +499,12 @@ std::string AppBackend::readFileUtf8(const std::wstring &path) {
         static_cast<unsigned char>(out[1]) == 0xBB && static_cast<unsigned char>(out[2]) == 0xBF) {
         out.erase(0, 3);
     }
+    return true;
+}
+
+std::string AppBackend::readFileUtf8(const std::wstring &path) {
+    std::string out;
+    if (!readFileUtf8Status(path, out)) return {};
     return out;
 }
 
@@ -321,13 +526,17 @@ int AppBackend::countNonEmptyLines(const std::wstring &path) {
 }
 
 std::string AppBackend::generateRandomPassword() {
-    static const char kChars[] = "abcdefghijkmnpqrstuvwxyz23456789";
-    std::random_device rd;
-    std::mt19937 gen(rd());
-    std::uniform_int_distribution<size_t> dist(0, sizeof(kChars) - 2);
+    /* AUDIT-14: 12 символов из 32-символьного алфавита (2^5 => 0 modulo bias, 60 бит энтропии)
+     * строго через криптографический BCryptGenRandom вместо std::mt19937. */
+    static const char kChars[33] = "abcdefghijkmnpqrstuvwxyz23456789";
+    unsigned char rnd[12]{};
+    if (BCryptGenRandom(nullptr, rnd, sizeof(rnd), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+        std::random_device rd;
+        for (auto &b : rnd) b = static_cast<unsigned char>(rd() & 0xFFu);
+    }
     std::string out;
-    out.reserve(8);
-    for (int i = 0; i < 8; ++i) out.push_back(kChars[dist(gen)]);
+    out.reserve(12);
+    for (unsigned char b : rnd) out.push_back(kChars[b & 31u]);
     return out;
 }
 
@@ -356,6 +565,16 @@ DWORD AppBackend::runHiddenProcess(const std::wstring &exe, const std::wstring &
     if (appPath.size() < 3 || appPath[1] != L':' || appPath[2] != L'\\') {
         return UINT32_MAX; /* Never invoke unqualified or relative binaries from an elevated process */
     }
+#ifdef BYPASSDPI_TEST_BUILD
+    {
+        TestProcessHook hook;
+        {
+            std::lock_guard<std::mutex> lk(g_testHookMutex);
+            hook = g_testProcessHook;
+        }
+        if (hook) return hook(appPath, args);
+    }
+#endif
     std::wstring cmdLine = L"\"" + appPath + L"\" " + args;
     STARTUPINFOW si{};
     si.cb = sizeof(si);
@@ -427,7 +646,11 @@ bool AppBackend::setWindowsAutostartTask(bool enable) {
     if (wait == WAIT_OBJECT_0) GetExitCodeProcess(pi.hProcess, &exitCode);
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
-    return enable ? (exitCode == 0) : true;
+    if (enable) return exitCode == 0;
+    if (exitCode == 0) return true;
+    /* AUDIT-24: при удалении проверяем, действительно ли задача отсутствует */
+    DWORD qrc = runHiddenProcess(schtasksPath, L"/Query /TN BypassDPI_AutoStart", 3000, nullptr);
+    return (qrc != 0);
 }
 
 AppBackend::AppBackend(EmitFn emitFn) : m_emitFn(std::move(emitFn)) {
@@ -498,12 +721,8 @@ AppBackend::~AppBackend() {
         if (m_autoTestThread.joinable()) m_autoTestThread.join();
     }
 
-    engine_stop();
-    if (engine_tg_proxy_is_running()) {
-        engine_tg_proxy_stop();
-    }
-    engine_lua_unload();
-
+    /* AUDIT-21: сначала дожидаемся завершения m_bgThreads, и только потом окончательно
+     * останавливаем engine / tg_proxy / Lua VM (убирает гонку с startTelegramAsync). */
     std::vector<BgTask> toJoin;
     {
         std::lock_guard<std::mutex> lk(m_bgMutex);
@@ -511,6 +730,23 @@ AppBackend::~AppBackend() {
     }
     for (auto &t : toJoin) {
         if (t.th.joinable()) t.th.join();
+    }
+
+    bool hadTgProxy = engine_tg_proxy_is_running() != 0;
+    engine_stop();
+    if (hadTgProxy) {
+        engine_tg_proxy_stop();
+    }
+    engine_lua_unload();
+
+    /* AUDIT-18: удаляем правила брандмауэра LAN-прокси при выходе, если прокси был запущен */
+    bool needFwClean = false;
+    {
+        std::lock_guard<std::mutex> lk(m_cfgMutex);
+        needFwClean = hadTgProxy && m_cfg.tg_allow_lan;
+    }
+    if (needFwClean) {
+        cleanupFirewallRulesSync();
     }
 }
 
@@ -693,8 +929,8 @@ void AppBackend::loadConfig() {
             readBool("smart_tls_fake", m_cfg.smart_tls_fake);
             readStr("fake_host", m_cfg.fake_host);
             readStr("active_lua_script", m_cfg.active_lua_script);
-            readStr("hostlist", m_cfg.hostlist, true);
-            readStr("ip_ranges", m_cfg.ip_ranges, true);
+            readStr("hostlist", m_cfg.hostlist);
+            readStr("ip_ranges", m_cfg.ip_ranges);
             readBool("tg_auto_start", m_cfg.tg_auto_start);
             readInt("tg_port", m_cfg.tg_port, 1024, 65535);
             readBool("tg_allow_lan", m_cfg.tg_allow_lan);
@@ -711,6 +947,14 @@ void AppBackend::loadConfig() {
                 std::string lid;
                 readStr("doh_last_id", lid, true);
                 if (findDohProvider(lid) != nullptr) m_cfg.doh_last_id = lid;
+                std::string dm;
+                readStr("doh_mode", dm);
+                if (dm == "doh" || dm == "partial" || dm == "plain_fallback" || dm.empty()) {
+                    m_cfg.doh_mode = dm;
+                }
+                if (!m_cfg.doh_active_id.empty() && m_cfg.doh_mode.empty()) {
+                    m_cfg.doh_mode = "doh";
+                }
                 auto bit = j.find("doh_backup");
                 if (bit != j.end() && bit->is_array()) {
                     m_cfg.doh_backup.clear();
@@ -733,12 +977,23 @@ void AppBackend::loadConfig() {
                     }
                 }
             }
+            if (j.contains("doh_applied_ips") && j["doh_applied_ips"].is_array()) {
+                m_cfg.doh_applied_ips.clear();
+                for (const auto &ipItem : j["doh_applied_ips"]) {
+                    if (ipItem.is_string()) {
+                        std::string s = ipItem.get<std::string>();
+                        if (isValidIpv4Literal(s) && m_cfg.doh_applied_ips.size() < 8) {
+                            m_cfg.doh_applied_ips.push_back(std::move(s));
+                        }
+                    }
+                }
+            }
         }
     }
     syncStrategyFromConfigLocked();
 }
 
-void AppBackend::saveConfigLocked() {
+bool AppBackend::saveConfigLocked() {
     json j = {
         {"lang", m_cfg.lang},
         {"theme", m_cfg.theme},
@@ -776,6 +1031,7 @@ void AppBackend::saveConfigLocked() {
         {"autotest_hosts", m_cfg.autotest_hosts},
         {"doh_active_id", m_cfg.doh_active_id},
         {"doh_last_id", m_cfg.doh_last_id},
+        {"doh_mode", m_cfg.doh_mode},
     };
     json bakArr = json::array();
     for (const auto &b : m_cfg.doh_backup) {
@@ -788,7 +1044,12 @@ void AppBackend::saveConfigLocked() {
         });
     }
     j["doh_backup"] = std::move(bakArr);
-    atomicWriteFileUtf8(appDataDirW() + L"\\config.json", j.dump(2));
+    j["doh_applied_ips"] = m_cfg.doh_applied_ips;
+    bool ok = atomicWriteFileUtf8(appDataDirW() + L"\\config.json", j.dump(2));
+    if (!ok) {
+        LOG_E("Failed to save config.json atomically");
+        return false;
+    }
 
     /* Если установлена служба Windows — держим её %ProgramData%\BypassDPI\config.json в актуальном состоянии */
     bool svcInst = false, svcRun = false;
@@ -796,6 +1057,7 @@ void AppBackend::saveConfigLocked() {
     if (svcInst) {
         BypassService::syncConfigFromUserDir(appDataDirW());
     }
+    return true;
 }
 
 void AppBackend::syncConfigFieldsFromStrategyLocked(const strategy_t &s) {
@@ -953,7 +1215,7 @@ std::string AppBackend::theme() const {
     return m_cfg.theme;
 }
 
-void AppBackend::pushFullState() {
+void AppBackend::pushFullState(bool forceReset) {
     json presetsArr = json::array();
     for (const auto &p : CmdlineParser::presets()) {
         presetsArr.push_back({ {"name", p.name}, {"cmdline", p.cmdline} });
@@ -1020,6 +1282,7 @@ void AppBackend::pushFullState() {
 
         st = {
             {"type", "init"},
+            {"force_reset", forceReset},
             {"lang", m_cfg.lang},
             {"theme", m_cfg.theme},
             {"pro_mode", m_cfg.pro_mode},
@@ -1073,6 +1336,7 @@ void AppBackend::pushFullState() {
             {"doh", {
                 {"active_id", m_cfg.doh_active_id},
                 {"last_id", m_cfg.doh_last_id},
+                {"mode", m_cfg.doh_mode},
                 {"busy", m_dohBusy.load()},
                 {"has_backup", !m_cfg.doh_backup.empty()}
             }}
@@ -1112,7 +1376,15 @@ void AppBackend::pushFullState() {
         evList = m_lastListDoneEvent;
         evDc   = m_lastTgDcEvent;
     }
-    if (!evAuto.empty()) emitJson(evAuto);
+    if (!evAuto.empty()) {
+        try {
+            json aj = json::parse(evAuto);
+            aj["replayed"] = true;
+            emitJson(aj.dump());
+        } catch (...) {
+            emitJson(evAuto);
+        }
+    }
     if (!evDiag.empty()) emitJson(evDiag);
     if (!evList.empty()) emitJson(evList);
     if (!evDc.empty())   emitJson(evDc);
@@ -1190,23 +1462,57 @@ void AppBackend::startBypass() {
         if (!extraIps.empty()) userIps = userIps.empty() ? extraIps : (userIps + "\n" + extraIps);
         engine_set_ip_ranges(userIps.c_str());
 
+        std::string startErr;
         if (!engine_is_running()) {
             engine_result_t res = engine_start(&strat);
             if (res == ENGINE_ERR_NOT_ADMIN) {
                 LOG_E("Запуск отклонён: запусти BypassDPI от имени Администратора");
+                startErr = "not_admin";
             } else if (res == ENGINE_ERR_WINDIVERT_OPEN) {
                 LOG_E("Ошибка открытия драйвера WinDivert");
+                startErr = "windivert_open";
             } else if (res == ENGINE_ERR_ALREADY_RUNNING) {
                 LOG_W("Поток движка ещё завершается — повтори запуск через пару секунд");
+                startErr = "engine_busy";
                 emitJson(json({ {"type", "toast"}, {"level", "error"}, {"msg", "engine_busy"} }).dump());
+            } else if (res != ENGINE_OK) {
+                startErr = "engine_start_failed";
             }
         }
         bool run = (engine_is_running() != 0);
+        std::string pendingProf;
+        {
+            std::lock_guard<std::mutex> lk(m_cfgMutex);
+            pendingProf.swap(m_pendingStartProfile);
+        }
         m_desiredBypassRunning.store(run);
         m_engineOpInFlight.store(false);
-        emitJson(json({ {"type", "engine_state"}, {"running", run} }).dump());
+        emitJson(json({
+            {"type", "engine_state"},
+            {"running", run},
+            {"started_profile", run ? pendingProf : std::string()},
+            {"start_error", run ? std::string() : startErr}
+        }).dump());
         if (m_hwnd) PostMessageW(m_hwnd, WM_TRAY_UPDATE, 0, 0);
     });
+}
+
+void AppBackend::requestFastShutdown() {
+    m_shuttingDown.store(true);
+    m_autoTestCancel.store(true);
+    engine_cancel_http();
+    /* Выполняем остановку WinDivert вне главного Win32 UI-потока (WM_ENDSESSION) */
+    {
+        std::lock_guard<std::mutex> lk(m_qMutex);
+        m_engineQueue.clear();
+        m_engineQueue.push_back([]() {
+            engine_stop();
+            if (engine_tg_proxy_is_running()) {
+                engine_tg_proxy_stop();
+            }
+        });
+    }
+    m_qCv.notify_all();
 }
 
 void AppBackend::stopBypass() {
@@ -1333,6 +1639,7 @@ bool AppBackend::isAllowedExternalUrl(const std::string &url) {
 }
 
 bool AppBackend::openUnelevated(HWND hwnd, const std::wstring &target, const std::wstring &args) {
+    (void)hwnd;
     if (target.empty()) return false;
 
     /* BDPI-050: открываем URL/папку/клиент через IShellDispatch2::ShellExecute процесса Explorer.exe
@@ -1406,16 +1713,39 @@ bool AppBackend::openUnelevated(HWND hwnd, const std::wstring &target, const std
         CoUninitialize();
     }
 
-    if (!launched) {
-        SHELLEXECUTEINFOW sei{};
-        sei.cbSize = sizeof(sei);
-        sei.fMask = SEE_MASK_FLAG_NO_UI;
-        sei.hwnd = hwnd;
-        sei.lpVerb = L"open";
-        sei.lpFile = target.c_str();
-        sei.lpParameters = args.empty() ? nullptr : args.c_str();
-        sei.nShow = SW_SHOWNORMAL;
-        launched = (ShellExecuteExW(&sei) != FALSE);
+    /* AUDIT-08: никогда не запускаем пользовательский браузер / Telegram / HKCU-бинарник
+     * с правами Administrator через elevated ShellExecuteExW fallback. Если Explorer COM
+     * недоступен, пробуем CreateProcessWithTokenW от Medium-токена explorer.exe (для .exe). */
+    if (!launched && target.size() > 4 &&
+        _wcsicmp(target.c_str() + target.size() - 4, L".exe") == 0) {
+        HWND shellWnd = GetShellWindow();
+        DWORD shellPid = 0;
+        if (shellWnd && GetWindowThreadProcessId(shellWnd, &shellPid) && shellPid != 0) {
+            HANDLE hShell = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, shellPid);
+            if (hShell) {
+                HANDLE hTok = nullptr;
+                if (OpenProcessToken(hShell, TOKEN_DUPLICATE | TOKEN_QUERY, &hTok)) {
+                    HANDLE hPrim = nullptr;
+                    if (DuplicateTokenEx(hTok, TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID,
+                                         nullptr, SecurityImpersonation, TokenPrimary, &hPrim)) {
+                        std::wstring cmd = L"\"" + target + L"\"";
+                        if (!args.empty()) { cmd += L" "; cmd += args; }
+                        STARTUPINFOW si{};
+                        si.cb = sizeof(si);
+                        PROCESS_INFORMATION pi{};
+                        if (CreateProcessWithTokenW(hPrim, 0, target.c_str(), cmd.data(), 0,
+                                                    nullptr, nullptr, &si, &pi)) {
+                            CloseHandle(pi.hProcess);
+                            CloseHandle(pi.hThread);
+                            launched = true;
+                        }
+                        CloseHandle(hPrim);
+                    }
+                    CloseHandle(hTok);
+                }
+                CloseHandle(hShell);
+            }
+        }
     }
     return launched;
 }
@@ -1560,31 +1890,29 @@ bool AppBackend::openTelegramUri(HWND hwnd, const std::wstring &uri) {
         }
     }
 
-    /* 2. Иначе проверяем UWP/Store-обработчик (DelegateExecute) и запускаем строго без системного окна ошибки */
+    /* 2. UWP/Store-обработчик (DelegateExecute) запускаем ТОЛЬКО без повышения прав через Explorer COM */
     std::wstring userChoice = readRegDefaultString(
         HKEY_CURRENT_USER,
         L"Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\tg\\UserChoice",
         L"ProgId");
-    bool hasDelegate = false;
     if (!userChoice.empty()) {
         std::wstring del = readRegDefaultString(
             HKEY_CURRENT_USER,
             L"Software\\Classes\\" + userChoice + L"\\shell\\open\\command",
             L"DelegateExecute");
-        if (!del.empty()) hasDelegate = true;
-    }
-    if (hasDelegate) {
-        SHELLEXECUTEINFOW sei{};
-        sei.cbSize = sizeof(sei);
-        sei.fMask = SEE_MASK_FLAG_NO_UI;
-        sei.hwnd = hwnd;
-        sei.lpVerb = L"open";
-        sei.lpFile = uri.c_str();
-        sei.nShow = SW_SHOWNORMAL;
-        if (ShellExecuteExW(&sei) != FALSE) return true;
+        if (!del.empty()) {
+            if (openUnelevated(hwnd, uri)) return true;
+        }
     }
 
     return false;
+}
+
+void AppBackend::cleanupFirewallRulesSync() {
+    const std::wstring netshPath = system32ToolPath(L"netsh.exe");
+    if (netshPath.empty()) return;
+    runHiddenProcess(netshPath, L"advfirewall firewall delete rule name=\"BypassDPI Telegram Proxy\"", 3000, nullptr);
+    runHiddenProcess(netshPath, L"advfirewall firewall delete rule name=\"BypassDPI Telegram Proxy (UDP)\"", 3000, nullptr);
 }
 
 void AppBackend::configureFirewallAsync(bool enable, int port) {
@@ -1630,6 +1958,7 @@ void AppBackend::startTelegramAsync(bool silent, bool configureFw) {
     if (m_tgBusy.exchange(true)) return;
     spawnBg([this, silent, configureFw]() {
         std::lock_guard<std::mutex> opLk(m_tgOpMutex);
+        if (m_shuttingDown.load()) { m_tgBusy.store(false); return; }
         int port; bool lan; std::string user, pass, custom;
         {
             std::lock_guard<std::mutex> lk(m_cfgMutex);
@@ -1676,10 +2005,19 @@ void AppBackend::stopTelegramAsync(bool clearAutoStart) {
         engine_tg_proxy_stop();
         m_tgRunning.store(false);
         m_tgBusy.store(false);
-        if (clearAutoStart) {
+        bool wasLan = false;
+        {
             std::lock_guard<std::mutex> lk(m_cfgMutex);
-            m_cfg.tg_auto_start = false;
-            saveConfigLocked();
+            wasLan = m_cfg.tg_allow_lan;
+            if (clearAutoStart) {
+                m_cfg.tg_auto_start = false;
+                saveConfigLocked();
+            }
+        }
+        /* AUDIT-18: закрываем входящие правила брандмауэра сразу при остановке прокси */
+        if (wasLan) {
+            std::lock_guard<std::mutex> fwLk(m_fwMutex);
+            cleanupFirewallRulesSync();
         }
         emitJson(json({ {"type", "tg_state"}, {"running", false}, {"error", ""} }).dump());
         if (m_hwnd) PostMessageW(m_hwnd, WM_TRAY_UPDATE, 0, 0);
@@ -1693,6 +2031,7 @@ void AppBackend::restartTelegramAsync(bool configureFw) {
         std::lock_guard<std::mutex> opLk(m_tgOpMutex);
         engine_tg_proxy_stop();
         m_tgRunning.store(false);
+        if (m_shuttingDown.load()) { m_tgBusy.store(false); return; }
 
         int port; bool lan; std::string user, pass, custom;
         {
@@ -1871,6 +2210,29 @@ struct LiveAdapterInfo {
 };
 
 static std::vector<LiveAdapterInfo> enumerateActivePhysicalAdapters() {
+#ifdef BYPASSDPI_TEST_BUILD
+    {
+        AppBackend::TestAdaptersHook hook;
+        {
+            std::lock_guard<std::mutex> lk(g_testHookMutex);
+            hook = g_testAdaptersHook;
+        }
+        if (hook) {
+            std::vector<LiveAdapterInfo> mocked;
+            for (const auto &t : hook()) {
+                LiveAdapterInfo info{};
+                info.if_index = t.if_index;
+                info.guid = t.guid;
+                info.name = t.name;
+                info.current_dns = t.current_dns;
+                info.has_static_reg = t.has_static_reg;
+                info.static_reg_servers = t.static_reg_servers;
+                mocked.push_back(std::move(info));
+            }
+            return mocked;
+        }
+    }
+#endif
     std::vector<LiveAdapterInfo> out;
     ULONG bufLen = 32768;
     std::vector<uint8_t> buf(bufLen);
@@ -1945,10 +2307,18 @@ static std::vector<std::string> resolveProviderIps(const DohProviderSpec *spec) 
                     char ipBuf[64] = {0};
                     auto *sin = reinterpret_cast<struct sockaddr_in *>(cur->ai_addr);
                     if (InetNtopA(AF_INET, &sin->sin_addr, ipBuf, sizeof(ipBuf))) {
-                        std::string s(ipBuf);
-                        /* Не принимаем локальные/RFC1918 sinkhole-ответы провайдера */
-                        if (s.rfind("10.", 0) != 0 && s.rfind("192.168.", 0) != 0) {
-                            pushUnique(s);
+                        uint32_t h = ntohl(sin->sin_addr.S_un.S_addr);
+                        uint8_t o0 = static_cast<uint8_t>(h >> 24);
+                        uint8_t o1 = static_cast<uint8_t>((h >> 16) & 0xFFu);
+                        /* AUDIT-17: отсекаем RFC1918 (10/8, 172.16/12, 192.168/16), CGNAT (100.64/10),
+                         * VPN TUN (198.18/15), loopback и link-local sinkhole-ответы провайдера */
+                        bool isPrivateOrSpecial = (o0 == 10) ||
+                                                  (o0 == 172 && o1 >= 16 && o1 <= 31) ||
+                                                  (o0 == 192 && o1 == 168) ||
+                                                  (o0 == 100 && (o1 & 0xC0u) == 64u) ||
+                                                  (o0 == 198 && (o1 & 0xFEu) == 18u);
+                        if (!isPrivateOrSpecial) {
+                            pushUnique(std::string(ipBuf));
                         }
                     }
                 }
@@ -1962,13 +2332,15 @@ static std::vector<std::string> resolveProviderIps(const DohProviderSpec *spec) 
     return ips;
 }
 
-void AppBackend::emitDohState(const std::string &errorMsg, const std::string &toastKey) {
-    std::string activeId, lastId;
+void AppBackend::emitDohState(const std::string &errorMsg, const std::string &toastKey,
+                              const std::string &toastLevel) {
+    std::string activeId, lastId, dohMode;
     bool hasBackup = false;
     {
         std::lock_guard<std::mutex> lk(m_cfgMutex);
         activeId = m_cfg.doh_active_id;
         lastId = m_cfg.doh_last_id;
+        dohMode = m_cfg.doh_mode;
         hasBackup = !m_cfg.doh_backup.empty();
     }
     auto adapters = enumerateActivePhysicalAdapters();
@@ -1986,6 +2358,7 @@ void AppBackend::emitDohState(const std::string &errorMsg, const std::string &to
         {"active_id", activeId},
         {"active_name", spec ? std::string(spec->name) : std::string()},
         {"last_id", lastId},
+        {"mode", dohMode},
         {"busy", m_dohBusy.load()},
         {"has_backup", hasBackup},
         {"adapter_name", adapterName},
@@ -1993,14 +2366,15 @@ void AppBackend::emitDohState(const std::string &errorMsg, const std::string &to
         {"error", errorMsg}
     }).dump());
     if (!toastKey.empty()) {
-        emitJson(json({ {"type", "toast"}, {"level", errorMsg.empty() ? "ok" : "err"}, {"msg", toastKey} }).dump());
+        std::string lvl = !toastLevel.empty() ? toastLevel : (errorMsg.empty() ? "ok" : "err");
+        emitJson(json({ {"type", "toast"}, {"level", lvl}, {"msg", toastKey} }).dump());
     }
 }
 
 void AppBackend::applySystemDohAsync(const std::string &providerId) {
     const DohProviderSpec *spec = findDohProvider(providerId);
     if (!spec) {
-        emitDohState("Unknown DoH provider", "doh_err");
+        emitDohState("Unknown DoH provider", "doh_err", "err");
         return;
     }
     if (m_dohBusy.exchange(true)) return;
@@ -2008,34 +2382,48 @@ void AppBackend::applySystemDohAsync(const std::string &providerId) {
 
     spawnBg([this, providerId, spec]() {
         std::lock_guard<std::mutex> opLk(m_dohMutex);
-        auto finish = [&](const std::string &err, const std::string &toast) {
+        auto finish = [&](const std::string &err, const std::string &toast, const std::string &lvl = "") {
             m_dohBusy.store(false);
-            emitDohState(err, toast);
+            emitDohState(err, toast, lvl);
         };
 
         const std::wstring netsh = system32ToolPath(L"netsh.exe");
         const std::wstring ipcfg = system32ToolPath(L"ipconfig.exe");
-        if (netsh.empty()) { finish("netsh.exe not found", "doh_err"); return; }
+        if (netsh.empty()) { finish("netsh.exe not found", "doh_err", "err"); return; }
 
         auto adapters = enumerateActivePhysicalAdapters();
         if (adapters.empty()) {
             LOG_W("System DoH: no active physical Ethernet/Wi-Fi adapters found");
-            finish("no_adapter", "doh_no_adapter");
+            finish("no_adapter", "doh_no_adapter", "err");
             return;
         }
 
         auto ips = resolveProviderIps(spec);
         if (ips.empty()) {
             LOG_E("System DoH: failed to resolve IPv4 for %s", spec->name);
-            finish("resolve_failed", "doh_err");
+            finish("resolve_failed", "doh_err", "err");
             return;
         }
 
-        /* Сохраняем исходный DNS пользователя только один раз (до первого включения DoH) */
+        /* AUDIT-17 + Codex-01: транзакционно сохраняем бэкап (добавляя новые адаптеры) и активный ID/IP ДО вызова netsh.
+         * Если запись config.json не удалась — откатываем состояние в памяти и НЕ вызываем netsh вообще! */
+        std::vector<std::string> prevAppliedIps;
+        std::string prevActiveId, prevLastId, prevMode;
+        std::vector<DohAdapterBackup> prevBackup;
+        bool backupSaved = false;
         {
             std::lock_guard<std::mutex> lk(m_cfgMutex);
-            if (m_cfg.doh_backup.empty()) {
-                for (const auto &a : adapters) {
+            prevAppliedIps = m_cfg.doh_applied_ips;
+            prevActiveId = m_cfg.doh_active_id;
+            prevLastId = m_cfg.doh_last_id;
+            prevMode = m_cfg.doh_mode;
+            prevBackup = m_cfg.doh_backup;
+            for (const auto &a : adapters) {
+                bool exists = false;
+                for (const auto &ex : m_cfg.doh_backup) {
+                    if (ex.if_index == a.if_index) { exists = true; break; }
+                }
+                if (!exists && m_cfg.doh_backup.size() < 16) {
                     DohAdapterBackup b{};
                     b.if_index = a.if_index;
                     b.guid = a.guid;
@@ -2044,7 +2432,30 @@ void AppBackend::applySystemDohAsync(const std::string &providerId) {
                     b.prev_servers = a.static_reg_servers;
                     m_cfg.doh_backup.push_back(std::move(b));
                 }
-                saveConfigLocked();
+            }
+            m_cfg.doh_active_id = providerId;
+            m_cfg.doh_last_id = providerId;
+            m_cfg.doh_applied_ips = ips;
+            m_cfg.doh_mode = "doh";
+            backupSaved = saveConfigLocked();
+            if (!backupSaved) {
+                m_cfg.doh_backup = std::move(prevBackup);
+                m_cfg.doh_active_id = std::move(prevActiveId);
+                m_cfg.doh_last_id = std::move(prevLastId);
+                m_cfg.doh_applied_ips = std::move(prevAppliedIps);
+                m_cfg.doh_mode = std::move(prevMode);
+            }
+        }
+        if (!backupSaved) {
+            LOG_E("System DoH: aborted before netsh — failed to persist DNS backup into config.json");
+            finish("config_save_failed", "save_err", "err");
+            return;
+        }
+
+        /* 0. Удаляем старые правила шифрования DoH, чтобы избежать конфликтов при смене провайдера */
+        for (const auto &oldIp : prevAppliedIps) {
+            if (isValidIpv4Literal(oldIp)) {
+                runHiddenProcess(netsh, L"dns delete encryption server=" + utf8ToWide(oldIp), 4000, &m_shuttingDown);
             }
         }
 
@@ -2053,6 +2464,7 @@ void AppBackend::applySystemDohAsync(const std::string &providerId) {
         int encOk = 0;
         for (const auto &ip : ips) {
             std::wstring wIp = utf8ToWide(ip);
+            runHiddenProcess(netsh, L"dns delete encryption server=" + wIp, 4000, &m_shuttingDown);
             std::wstring args = L"dns add encryption server=" + wIp +
                                 L" dohtemplate=" + wTemplate +
                                 L" autoupgrade=yes udpfallback=no";
@@ -2062,6 +2474,7 @@ void AppBackend::applySystemDohAsync(const std::string &providerId) {
 
         /* 2. Назначаем DNS-серверы на все активные физические адаптеры по числовому IfIndex */
         int appliedAdapters = 0;
+        int fullAdapters = 0;
         for (const auto &a : adapters) {
             if (m_shuttingDown.load()) break;
             std::wstring wIdx = std::to_wstring(a.if_index);
@@ -2070,11 +2483,15 @@ void AppBackend::applySystemDohAsync(const std::string &providerId) {
             DWORD rc = runHiddenProcess(netsh, setArgs, 6000, &m_shuttingDown);
             if (rc == 0) {
                 ++appliedAdapters;
+                bool secondaryOk = true;
                 if (ips.size() > 1) {
                     std::wstring addArgs = L"interface ipv4 add dnsservers name=" + wIdx +
                                            L" address=" + utf8ToWide(ips[1]) + L" index=2 validate=no";
-                    runHiddenProcess(netsh, addArgs, 6000, &m_shuttingDown);
+                    if (runHiddenProcess(netsh, addArgs, 6000, &m_shuttingDown) != 0) {
+                        secondaryOk = false;
+                    }
                 }
+                if (secondaryOk) ++fullAdapters;
             }
         }
 
@@ -2083,22 +2500,58 @@ void AppBackend::applySystemDohAsync(const std::string &providerId) {
         }
 
         if (appliedAdapters == 0) {
+            {
+                std::lock_guard<std::mutex> lk(m_cfgMutex);
+                m_cfg.doh_active_id.clear();
+                m_cfg.doh_mode.clear();
+                m_cfg.doh_applied_ips.clear();
+                saveConfigLocked();
+            }
             LOG_E("System DoH: netsh failed to apply DNS (requires Administrator privileges)");
-            finish("netsh_failed", "doh_err");
+            finish("netsh_failed", "doh_err", "err");
             return;
         }
 
+        /* Codex-04: не сообщаем «DoH включён», если регистрация DoH-шифрования не прошла или прошла частично */
+        std::string mode = "doh";
+        std::string errStatus;
+        std::string toastKey = "doh_enabled";
+        std::string toastLvl = "ok";
+        if (encOk == 0) {
+            mode = "plain_fallback";
+            errStatus = "plain_dns_fallback";
+            toastKey = "doh_plain_fallback";
+            toastLvl = "warn";
+            LOG_W("System DoH: DNS servers set (%s) on %d adapter(s), BUT netsh DoH encryption failed (0/%zu) — running plain DNS fallback",
+                  spec->name, appliedAdapters, ips.size());
+        } else if (encOk < static_cast<int>(ips.size()) || fullAdapters < static_cast<int>(adapters.size())) {
+            mode = "partial";
+            errStatus = "partial_doh";
+            toastKey = "doh_partial";
+            toastLvl = "warn";
+            LOG_W("System DoH: partially enabled %s (%d/%zu DoH encryption rules, %d/%zu adapters fully configured)",
+                  spec->name, encOk, ips.size(), fullAdapters, adapters.size());
+        } else {
+            LOG_S("System DoH enabled: %s (%s%s%s) on %d adapter(s), DoH encryption=ON (%d/%zu)",
+                  spec->name, ips[0].c_str(), ips.size() > 1 ? ", " : "", ips.size() > 1 ? ips[1].c_str() : "",
+                  appliedAdapters, encOk, ips.size());
+        }
         {
             std::lock_guard<std::mutex> lk(m_cfgMutex);
-            m_cfg.doh_active_id = providerId;
-            m_cfg.doh_last_id = providerId;
+            m_cfg.doh_mode = mode;
             saveConfigLocked();
         }
-        LOG_S("System DoH enabled: %s (%s%s%s) on %d adapter(s), DoH encryption=%s",
-              spec->name, ips[0].c_str(), ips.size() > 1 ? ", " : "", ips.size() > 1 ? ips[1].c_str() : "",
-              appliedAdapters, encOk > 0 ? "ON" : "plain-DNS-fallback");
-        finish("", "doh_enabled");
+        finish(errStatus, toastKey, toastLvl);
+#ifdef BYPASSDPI_TEST_BUILD
+        bool hasTestHook = false;
+        {
+            std::lock_guard<std::mutex> lk(g_testHookMutex);
+            hasTestHook = static_cast<bool>(g_testProcessHook);
+        }
+        if (!hasTestHook) runDiagnosticsAsync();
+#else
         runDiagnosticsAsync();
+#endif
     });
 }
 
@@ -2108,43 +2561,60 @@ void AppBackend::restoreSystemDohAsync() {
 
     spawnBg([this]() {
         std::lock_guard<std::mutex> opLk(m_dohMutex);
-        auto finish = [&](const std::string &err, const std::string &toast) {
+        auto finish = [&](const std::string &err, const std::string &toast, const std::string &lvl = "") {
             m_dohBusy.store(false);
-            emitDohState(err, toast);
+            emitDohState(err, toast, lvl);
         };
 
         const std::wstring netsh = system32ToolPath(L"netsh.exe");
         const std::wstring ipcfg = system32ToolPath(L"ipconfig.exe");
-        if (netsh.empty()) { finish("netsh.exe not found", "doh_err"); return; }
+        if (netsh.empty()) { finish("netsh.exe not found", "doh_err", "err"); return; }
 
         std::vector<DohAdapterBackup> targets;
+        std::vector<std::string> appliedIps;
+        std::string activeId;
         {
             std::lock_guard<std::mutex> lk(m_cfgMutex);
             targets = m_cfg.doh_backup;
+            appliedIps = m_cfg.doh_applied_ips;
+            activeId = m_cfg.doh_active_id;
         }
-        if (targets.empty()) {
-            for (const auto &a : enumerateActivePhysicalAdapters()) {
-                DohAdapterBackup b{};
-                b.if_index = a.if_index;
-                b.guid = a.guid;
-                b.name = a.name;
-                b.was_static = false;
-                targets.push_back(std::move(b));
+        if (appliedIps.empty() && !activeId.empty()) {
+            if (const DohProviderSpec *sp = findDohProvider(activeId)) {
+                if (sp->primary_ip && sp->primary_ip[0]) appliedIps.emplace_back(sp->primary_ip);
+                if (sp->secondary_ip && sp->secondary_ip[0]) appliedIps.emplace_back(sp->secondary_ip);
             }
         }
+
+        /* Codex-03: без сохранённого doh_backup НЕ переводим адаптеры принудительно на DHCP
+         * (чтобы не сломать ручные/корпоративные статические DNS). Для DHCP есть отдельное действие doh_reset_dhcp. */
         if (targets.empty()) {
-            finish("no_adapter", "doh_no_adapter");
+            for (const auto &ip : appliedIps) {
+                if (isValidIpv4Literal(ip)) {
+                    runHiddenProcess(netsh, L"dns delete encryption server=" + utf8ToWide(ip), 4000, &m_shuttingDown);
+                }
+            }
+            if (!activeId.empty() || !appliedIps.empty()) {
+                std::lock_guard<std::mutex> lk(m_cfgMutex);
+                m_cfg.doh_active_id.clear();
+                m_cfg.doh_mode.clear();
+                m_cfg.doh_applied_ips.clear();
+                saveConfigLocked();
+            }
+            LOG_W("System DoH: restore requested without saved DNS backup — adapter DNS settings left untouched");
+            finish("no_backup", "doh_no_backup", "warn");
             return;
         }
 
         int restored = 0;
+        std::unordered_set<uint32_t> restoredIndices;
+        std::vector<std::string> failedAdapterNames;
         for (const auto &t : targets) {
             if (m_shuttingDown.load()) break;
             std::wstring wIdx = std::to_wstring(t.if_index);
+            bool okAdapter = false;
             if (!t.was_static || t.prev_servers.empty()) {
-                if (runHiddenProcess(netsh, L"interface ipv4 set dnsservers name=" + wIdx + L" source=dhcp", 6000, &m_shuttingDown) == 0) {
-                    ++restored;
-                }
+                okAdapter = (runHiddenProcess(netsh, L"interface ipv4 set dnsservers name=" + wIdx + L" source=dhcp", 6000, &m_shuttingDown) == 0);
             } else {
                 std::vector<std::string> prevIps;
                 std::string tok;
@@ -2158,22 +2628,34 @@ void AppBackend::restoreSystemDohAsync() {
                     }
                 }
                 if (prevIps.empty()) {
-                    if (runHiddenProcess(netsh, L"interface ipv4 set dnsservers name=" + wIdx + L" source=dhcp", 6000, &m_shuttingDown) == 0) {
-                        ++restored;
-                    }
-                } else {
-                    if (runHiddenProcess(netsh, L"interface ipv4 set dnsservers name=" + wIdx +
-                                         L" source=static address=" + utf8ToWide(prevIps[0]) + L" validate=no",
-                                         6000, &m_shuttingDown) == 0) {
-                        ++restored;
-                        for (size_t idx = 1; idx < prevIps.size() && idx < 4; ++idx) {
-                            runHiddenProcess(netsh, L"interface ipv4 add dnsservers name=" + wIdx +
+                    okAdapter = (runHiddenProcess(netsh, L"interface ipv4 set dnsservers name=" + wIdx + L" source=dhcp", 6000, &m_shuttingDown) == 0);
+                } else if (runHiddenProcess(netsh, L"interface ipv4 set dnsservers name=" + wIdx +
+                                            L" source=static address=" + utf8ToWide(prevIps[0]) + L" validate=no",
+                                            6000, &m_shuttingDown) == 0) {
+                    /* Codex-02: считаем адаптер полностью восстановленным ТОЛЬКО если восстановлены ВСЕ прежние DNS (primary + secondary) */
+                    okAdapter = true;
+                    for (size_t idx = 1; idx < prevIps.size() && idx < 4; ++idx) {
+                        if (runHiddenProcess(netsh, L"interface ipv4 add dnsservers name=" + wIdx +
                                              L" address=" + utf8ToWide(prevIps[idx]) +
                                              L" index=" + std::to_wstring(idx + 1) + L" validate=no",
-                                             6000, &m_shuttingDown);
+                                             6000, &m_shuttingDown) != 0) {
+                            okAdapter = false;
                         }
                     }
                 }
+            }
+            if (okAdapter) {
+                ++restored;
+                restoredIndices.insert(t.if_index);
+            } else {
+                failedAdapterNames.push_back(t.name.empty() ? ("IfIndex " + std::to_string(t.if_index)) : t.name);
+            }
+        }
+
+        /* AUDIT-17: удаляем добавленные DoH encryption-записи, чтобы не оставлять их навсегда в Windows */
+        for (const auto &ip : appliedIps) {
+            if (isValidIpv4Literal(ip)) {
+                runHiddenProcess(netsh, L"dns delete encryption server=" + utf8ToWide(ip), 4000, &m_shuttingDown);
             }
         }
 
@@ -2181,21 +2663,124 @@ void AppBackend::restoreSystemDohAsync() {
             runHiddenProcess(ipcfg, L"/flushdns", 4000, &m_shuttingDown);
         }
 
-        if (restored == 0) {
-            LOG_E("System DoH: failed to restore DNS settings");
-            finish("restore_failed", "doh_err");
+        /* Codex-02: удаляем из doh_backup ТОЛЬКО полностью восстановленные адаптеры;
+         * при частичном откате сохраняем оставшийся бэкап и НЕ обнуляем активный статус полностью. */
+        size_t remainingCount = 0;
+        {
+            std::lock_guard<std::mutex> lk(m_cfgMutex);
+            std::vector<DohAdapterBackup> remaining;
+            for (const auto &b : m_cfg.doh_backup) {
+                if (restoredIndices.find(b.if_index) == restoredIndices.end()) {
+                    remaining.push_back(b);
+                }
+            }
+            remainingCount = remaining.size();
+            m_cfg.doh_backup = std::move(remaining);
+            if (remainingCount == 0) {
+                m_cfg.doh_active_id.clear();
+                m_cfg.doh_mode.clear();
+                m_cfg.doh_applied_ips.clear();
+            }
+            saveConfigLocked();
+        }
+
+        if (restored == 0 && remainingCount > 0) {
+            std::string names;
+            for (size_t i = 0; i < failedAdapterNames.size(); ++i) {
+                if (i) names += ", ";
+                names += failedAdapterNames[i];
+            }
+            LOG_E("System DoH: failed to restore DNS settings on %s (backup preserved)", names.c_str());
+            finish("restore_failed: " + names, "doh_err", "err");
+            return;
+        }
+        if (remainingCount > 0) {
+            std::string names;
+            for (size_t i = 0; i < failedAdapterNames.size(); ++i) {
+                if (i) names += ", ";
+                names += failedAdapterNames[i];
+            }
+            LOG_W("System DoH: partially restored (%d adapter(s) ok), backup preserved for: %s", restored, names.c_str());
+            finish("partial_restore: " + names, "doh_restore_partial", "warn");
             return;
         }
 
+        LOG_I("System DoH disabled — original DNS settings restored on %d adapter(s)", restored);
+        finish("", "doh_restored", "ok");
+#ifdef BYPASSDPI_TEST_BUILD
+        bool hasTestHook = false;
+        {
+            std::lock_guard<std::mutex> lk(g_testHookMutex);
+            hasTestHook = static_cast<bool>(g_testProcessHook);
+        }
+        if (!hasTestHook) runDiagnosticsAsync();
+#else
+        runDiagnosticsAsync();
+#endif
+    });
+}
+
+void AppBackend::resetDnsToDhcpAsync() {
+    if (m_dohBusy.exchange(true)) return;
+    emitDohState();
+
+    spawnBg([this]() {
+        std::lock_guard<std::mutex> opLk(m_dohMutex);
+        auto finish = [&](const std::string &err, const std::string &toast, const std::string &lvl = "") {
+            m_dohBusy.store(false);
+            emitDohState(err, toast, lvl);
+        };
+
+        const std::wstring netsh = system32ToolPath(L"netsh.exe");
+        const std::wstring ipcfg = system32ToolPath(L"ipconfig.exe");
+        if (netsh.empty()) { finish("netsh.exe not found", "doh_err", "err"); return; }
+
+        auto adapters = enumerateActivePhysicalAdapters();
+        if (adapters.empty()) {
+            finish("no_adapter", "doh_no_adapter", "err");
+            return;
+        }
+
+        std::vector<std::string> appliedIps;
+        {
+            std::lock_guard<std::mutex> lk(m_cfgMutex);
+            appliedIps = m_cfg.doh_applied_ips;
+        }
+
+        int resetOk = 0;
+        std::string names;
+        for (const auto &a : adapters) {
+            if (m_shuttingDown.load()) break;
+            std::wstring wIdx = std::to_wstring(a.if_index);
+            if (runHiddenProcess(netsh, L"interface ipv4 set dnsservers name=" + wIdx + L" source=dhcp", 6000, &m_shuttingDown) == 0) {
+                ++resetOk;
+                if (!names.empty()) names += ", ";
+                names += a.name;
+            }
+        }
+        for (const auto &ip : appliedIps) {
+            if (isValidIpv4Literal(ip)) {
+                runHiddenProcess(netsh, L"dns delete encryption server=" + utf8ToWide(ip), 4000, &m_shuttingDown);
+            }
+        }
+        if (!ipcfg.empty() && !m_shuttingDown.load()) {
+            runHiddenProcess(ipcfg, L"/flushdns", 4000, &m_shuttingDown);
+        }
+        if (resetOk == 0) {
+            LOG_E("System DoH: explicit DHCP reset failed");
+            finish("dhcp_reset_failed", "doh_err", "err");
+            return;
+        }
         {
             std::lock_guard<std::mutex> lk(m_cfgMutex);
             m_cfg.doh_active_id.clear();
+            m_cfg.doh_mode.clear();
+            m_cfg.doh_applied_ips.clear();
             m_cfg.doh_backup.clear();
             saveConfigLocked();
         }
-        LOG_I("System DoH disabled — original DNS settings restored on %d adapter(s)", restored);
-        finish("", "doh_restored");
-        runDiagnosticsAsync();
+        LOG_I("System DNS explicitly reset to DHCP on %d adapter(s): %s", resetOk, names.c_str());
+        finish("", "doh_dhcp_reset", "ok");
     });
 }
 
@@ -2204,7 +2789,7 @@ void AppBackend::restoreSystemDohAsync() {
  * ========================================================================= */
 
 const char *AppBackend::appVersionString() {
-    return "3.2.2";
+    return "3.2.3";
 }
 
 static bool parseSemVerTriplet(const std::string &s, int out[3]) {
@@ -2272,12 +2857,17 @@ std::string AppBackend::extractExpectedSha256(const std::string &digestField, co
         return {};
     };
 
+    /* AUDIT-10: если передано assetName, ищем SHA-256 строго в строке с этим именем файла */
     if (!assetName.empty()) {
-        size_t pos = releaseBody.find(assetName);
-        if (pos != std::string::npos) {
-            std::string nearHex = findHexIn(releaseBody, pos);
-            if (!nearHex.empty()) return nearHex;
+        std::istringstream iss(releaseBody);
+        std::string line;
+        while (std::getline(iss, line)) {
+            if (line.find(assetName) != std::string::npos) {
+                std::string nearHex = findHexIn(line, 0);
+                if (!nearHex.empty()) return nearHex;
+            }
         }
+        return {};
     }
     return findHexIn(releaseBody, 0);
 }
@@ -2286,8 +2876,12 @@ bool AppBackend::isAllowedReleaseDownloadUrl(const std::string &url) {
     static const char *kPrefix = "https://github.com/Vova84848/BypassDPI/releases/download/";
     if (url.rfind(kPrefix, 0) != 0) return false;
     if (url.size() <= std::strlen(kPrefix) || url.size() > 512) return false;
+    /* AUDIT-10: запрещаем path traversal ('..', '%', '\') и query/fragment ('?', '#') */
+    if (url.find("..") != std::string::npos) return false;
     for (char c : url) {
-        if (static_cast<unsigned char>(c) <= 0x20 || c == '"' || c == '\'' || c == '<' || c == '>' || c == '@') {
+        if (static_cast<unsigned char>(c) <= 0x20 ||
+            c == '"' || c == '\'' || c == '<' || c == '>' || c == '@' ||
+            c == '\\' || c == '%' || c == '?' || c == '#') {
             return false;
         }
     }
@@ -2360,26 +2954,36 @@ void AppBackend::checkUpdateAsync(bool silent) {
             std::string tag = j.value("tag_name", "");
             std::string htmlUrl = j.value("html_url", "https://github.com/Vova84848/BypassDPI/releases");
             std::string body = j.value("body", "");
-            std::string dlUrl, assetName, digest;
+            std::string dlUrl, assetName, digest, sumsUrl;
 
             if (j.contains("assets") && j["assets"].is_array()) {
                 for (const auto &a : j["assets"]) {
                     if (!a.is_object()) continue;
                     std::string nm = a.value("name", "");
                     std::string lo = lowerStr(nm);
-                    if (lo.rfind("bypassdpi", 0) == 0 && lo.size() > 4 &&
+                    if (dlUrl.empty() && lo.rfind("bypassdpi", 0) == 0 && lo.size() > 4 &&
                         lo.substr(lo.size() - 4) == ".zip") {
                         assetName = nm;
                         dlUrl = a.value("browser_download_url", "");
                         if (a.contains("digest") && a["digest"].is_string()) {
                             digest = a["digest"].get<std::string>();
                         }
-                        break;
+                    } else if (lo == "sha256sums.txt") {
+                        sumsUrl = a.value("browser_download_url", "");
                     }
                 }
             }
 
             std::string expSha = extractExpectedSha256(digest, body, assetName);
+            /* AUDIT-10: если asset.digest отсутствует, подтягиваем SHA256SUMS.txt со строгим матчем имени архива */
+            if (expSha.empty() && !assetName.empty() && isAllowedReleaseDownloadUrl(sumsUrl)) {
+                char *sbuf = nullptr;
+                size_t slen = 0;
+                if (engine_http_get_text(sumsUrl.c_str(), 8000, &sbuf, &slen) && sbuf && slen > 0) {
+                    expSha = extractExpectedSha256("", std::string(sbuf, slen), assetName);
+                }
+                if (sbuf) engine_free_buf(sbuf);
+            }
             bool newer = (!tag.empty() && compareSemVer(tag, appVersionString()) > 0);
             if (!isAllowedReleaseDownloadUrl(dlUrl)) dlUrl.clear();
             if (!isAllowedExternalUrl(htmlUrl)) htmlUrl = "https://github.com/Vova84848/BypassDPI/releases";
@@ -2389,9 +2993,9 @@ void AppBackend::checkUpdateAsync(bool silent) {
                 m_updateAvailable = newer;
                 m_updateLatestTag = tag;
                 m_updateReleaseUrl = htmlUrl;
-                m_updateDownloadUrl = dlUrl;
-                m_updateAssetName = assetName;
-                m_updateExpectedSha256 = expSha;
+                m_updateDownloadUrl = newer ? dlUrl : std::string();
+                m_updateAssetName = newer ? assetName : std::string();
+                m_updateExpectedSha256 = newer ? expSha : std::string();
             }
 
             if (newer) {
@@ -2419,14 +3023,22 @@ void AppBackend::downloadAndApplyUpdateAsync() {
             emitJson(json({ {"type", "toast"}, {"level", "err"}, {"msg", toastKey} }).dump());
         };
 
+        bool avail = false;
         std::string dlUrl, relUrl, assetName, expectedSha, tag;
         {
             std::lock_guard<std::mutex> lk(m_updateMutex);
+            avail = m_updateAvailable;
             dlUrl = m_updateDownloadUrl;
             relUrl = m_updateReleaseUrl;
             assetName = m_updateAssetName;
             expectedSha = m_updateExpectedSha256;
             tag = m_updateLatestTag;
+        }
+
+        /* AUDIT-10: строгая защита от Downgrade-атаки — обновляемся только если новая версия > текущей */
+        if (!avail || tag.empty() || compareSemVer(tag, appVersionString()) <= 0) {
+            fail("up_to_date", "not_newer", "upd_latest");
+            return;
         }
 
         if (!isAllowedReleaseDownloadUrl(dlUrl) || expectedSha.size() != 64) {
@@ -2436,9 +3048,15 @@ void AppBackend::downloadAndApplyUpdateAsync() {
             return;
         }
 
-        std::wstring updDir = appDataDirW() + L"\\updates";
-        CreateDirectoryW(updDir.c_str(), nullptr);
-        if (isReparsePointPath(updDir)) {
+        /* AUDIT-02: staging обновлений строго в Admin/SYSTEM-only каталоге %ProgramData%\BypassDPI\updates
+         * (исключает TOCTOU и подмену ZIP / apply_update.cmd процессами Medium-integrity). */
+        std::wstring adminRoot = secureAdminDataDirW();
+        if (adminRoot.empty()) {
+            fail("error", "acl_dir_failed", "upd_err");
+            return;
+        }
+        std::wstring updDir = adminRoot + L"\\updates";
+        if (!ensureAdminOnlyDirW(updDir)) {
             fail("error", "reparse_point", "upd_err");
             return;
         }
@@ -2470,6 +3088,14 @@ void AppBackend::downloadAndApplyUpdateAsync() {
             return;
         }
 
+        /* AUDIT-10: валидация всех записей ZIP против Zip Slip (.., / , \, :, symlinks) ДО tar.exe */
+        if (!validateZipEntriesNoTraversal(zipPath)) {
+            DeleteFileW(zipPath.c_str());
+            LOG_E("SECURITY: Update ZIP rejected due to unsafe archive entry paths!");
+            fail("error", "zip_slip_blocked", "upd_err");
+            return;
+        }
+
         LOG_S("Update %s verified! SHA-256 matches (%s)", tag.c_str(), actualSha);
         emitUpdateState("extracting");
 
@@ -2477,23 +3103,20 @@ void AppBackend::downloadAndApplyUpdateAsync() {
         std::wstring stageDir = updDir + L"\\staged";
         const std::wstring cmdExe = system32ToolPath(L"cmd.exe");
         const std::wstring tarExe = system32ToolPath(L"tar.exe");
-        if (cmdExe.empty() || tarExe.empty()) {
-            openUnelevated(m_hwnd, updDir);
-            m_updateBusy.store(false);
-            emitUpdateState("downloaded");
-            emitJson(json({ {"type", "toast"}, {"level", "ok"}, {"msg", "upd_verified_folder"} }).dump());
+        if (cmdExe.empty() || tarExe.empty() || isReparsePointPath(stageDir)) {
+            fail("error", "stage_failed", "upd_err");
             return;
         }
 
         runHiddenProcess(cmdExe, L"/c rmdir /s /q \"" + stageDir + L"\"", 5000, &m_shuttingDown);
-        CreateDirectoryW(stageDir.c_str(), nullptr);
+        if (!ensureAdminOnlyDirW(stageDir)) {
+            fail("error", "stage_acl_failed", "upd_err");
+            return;
+        }
         DWORD tarRc = runHiddenProcess(tarExe, L"-xf \"" + zipPath + L"\" -C \"" + stageDir + L"\"", 15000, &m_shuttingDown);
         if (tarRc != 0) {
-            LOG_W("tar.exe extraction failed (rc=%lu), opening updates folder", (unsigned long)tarRc);
-            openUnelevated(m_hwnd, updDir);
-            m_updateBusy.store(false);
-            emitUpdateState("downloaded");
-            emitJson(json({ {"type", "toast"}, {"level", "ok"}, {"msg", "upd_verified_folder"} }).dump());
+            LOG_W("tar.exe extraction failed (rc=%lu)", (unsigned long)tarRc);
+            fail("error", "extract_failed", "upd_err");
             return;
         }
 
@@ -2505,6 +3128,7 @@ void AppBackend::downloadAndApplyUpdateAsync() {
             if (hf != INVALID_HANDLE_VALUE) {
                 do {
                     if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                        !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
                         wcscmp(fd.cFileName, L".") != 0 && wcscmp(fd.cFileName, L"..") != 0) {
                         std::wstring cand = stageDir + L"\\" + fd.cFileName;
                         if (GetFileAttributesW((cand + L"\\BypassDPI.exe").c_str()) != INVALID_FILE_ATTRIBUTES) {
@@ -2531,63 +3155,117 @@ void AppBackend::downloadAndApplyUpdateAsync() {
 
         bool svcInst = false, svcRun = false;
         BypassService::queryStatus(svcInst, svcRun);
+        std::wstring svcBinDir = svcInst ? BypassService::queryInstalledBinDirW() : std::wstring();
+        bool separateSvcBin = !svcBinDir.empty() && _wcsicmp(svcBinDir.c_str(), exeDir.c_str()) != 0 &&
+                              !isReparsePointPath(svcBinDir);
 
-        /* Останавливаем движки перед заменой файлов */
-        engine_stop();
-        if (engine_tg_proxy_is_running()) engine_tg_proxy_stop();
-        if (svcRun) {
-            std::string serr;
-            BypassService::stopService(serr);
-        }
-
-        /* Пишем надёжный self-updater скрипт: ждём фактического выхода PID (до 15с),
-         * проверяем errorlevel xcopy и экранируем '%' в путях */
+        /* AUDIT-05 + Codex-11 + Codex-12: формируем и записываем apply_update.cmd ДО остановки движка и службы,
+         * с откатом при сбое xcopy и синхронным обновлением изолированной копии service_bin. */
         auto escBatch = [](const std::string &s) {
             std::string out;
             out.reserve(s.size());
             for (char c : s) {
                 if (c == '%') out += "%%";
+                else if (c == '"' || c == '\r' || c == '\n') continue;
                 else out.push_back(c);
             }
             return out;
         };
+        wchar_t sysDirBuf[MAX_PATH] = {0};
+        UINT sysDirLen = GetSystemDirectoryW(sysDirBuf, MAX_PATH);
+        std::wstring sysDir = (sysDirLen > 0 && sysDirLen < MAX_PATH) ? std::wstring(sysDirBuf, sysDirLen) : L"C:\\Windows\\System32";
+        const std::string s32 = escBatch(wideToUtf8(sysDir));
+
         const std::string pidStr = std::to_string(GetCurrentProcessId());
         const std::string pPayload = escBatch(wideToUtf8(payloadDir));
         const std::string pExeDir  = escBatch(wideToUtf8(exeDir));
         const std::string pExeFull = escBatch(wideToUtf8(exeFull));
         const std::string pStage   = escBatch(wideToUtf8(stageDir));
         const std::string pZip     = escBatch(wideToUtf8(zipPath));
+        const std::string pBackup  = escBatch(wideToUtf8(updDir + L"\\rollback"));
+        const std::string pSvcBin  = separateSvcBin ? escBatch(wideToUtf8(svcBinDir)) : std::string();
+
+        std::string svcMirrorBlock;
+        if (separateSvcBin) {
+            svcMirrorBlock =
+                "\"" + s32 + "\\xcopy.exe\" /Y \"" + pPayload + "\\BypassDPI.exe\" \"" + pSvcBin + "\\\" >nul\r\n"
+                "if errorlevel 1 goto rollback\r\n"
+                "if exist \"" + pPayload + "\\WinDivert.dll\" \"" + s32 + "\\xcopy.exe\" /Y \"" + pPayload + "\\WinDivert.dll\" \"" + pSvcBin + "\\\" >nul\r\n"
+                "if exist \"" + pPayload + "\\WinDivert64.sys\" \"" + s32 + "\\xcopy.exe\" /Y \"" + pPayload + "\\WinDivert64.sys\" \"" + pSvcBin + "\\\" >nul\r\n"
+                "if exist \"" + pPayload + "\\bypassdpi_fast.dll\" \"" + s32 + "\\xcopy.exe\" /Y \"" + pPayload + "\\bypassdpi_fast.dll\" \"" + pSvcBin + "\\\" >nul\r\n"
+                "if exist \"" + pPayload + "\\scripts\\*.lua\" \"" + s32 + "\\xcopy.exe\" /E /Y /I \"" + pPayload + "\\scripts\" \"" + pSvcBin + "\\scripts\\\" >nul\r\n";
+        }
 
         std::wstring batPath = updDir + L"\\apply_update.cmd";
         std::string bat =
             "@echo off\r\n"
-            "chcp 65001 >nul\r\n"
+            "\"" + s32 + "\\chcp.com\" 65001 >nul\r\n"
             "set /a tries=0\r\n"
             ":wait_exit\r\n"
-            "tasklist /FI \"PID eq " + pidStr + "\" 2>nul | find \"" + pidStr + "\" >nul\r\n"
+            "\"" + s32 + "\\tasklist.exe\" /FI \"PID eq " + pidStr + "\" /NH /FO CSV 2>nul | \"" + s32 + "\\findstr.exe\" /C:\",\\\"" + pidStr + "\\\"\" >nul\r\n"
             "if not errorlevel 1 (\r\n"
             "  set /a tries+=1\r\n"
             "  if %tries% LSS 15 (\r\n"
-            "    timeout /t 1 /nobreak >nul\r\n"
+            "    \"" + s32 + "\\timeout.exe\" /t 1 /nobreak >nul\r\n"
             "    goto wait_exit\r\n"
             "  )\r\n"
             ")\r\n"
-            "xcopy /E /Y /I \"" + pPayload + "\\*\" \"" + pExeDir + "\\\" >nul\r\n"
-            "if errorlevel 1 (\r\n"
-            "  start \"\" \"" + pExeFull + "\"\r\n"
-            "  exit /b 1\r\n"
-            ")\r\n" +
-            (svcRun ? "sc start BypassDPIService >nul 2>&1\r\n" : "") +
+            "rmdir /s /q \"" + pBackup + "\" >nul 2>&1\r\n"
+            "mkdir \"" + pBackup + "\" >nul 2>&1\r\n"
+            "if exist \"" + pExeDir + "\\BypassDPI.exe\" \"" + s32 + "\\xcopy.exe\" /Y \"" + pExeDir + "\\BypassDPI.exe\" \"" + pBackup + "\\\" >nul\r\n"
+            "if exist \"" + pExeDir + "\\bypassdpi_fast.dll\" \"" + s32 + "\\xcopy.exe\" /Y \"" + pExeDir + "\\bypassdpi_fast.dll\" \"" + pBackup + "\\\" >nul\r\n"
+            "if exist \"" + pExeDir + "\\WinDivert.dll\" \"" + s32 + "\\xcopy.exe\" /Y \"" + pExeDir + "\\WinDivert.dll\" \"" + pBackup + "\\\" >nul\r\n"
+            "if exist \"" + pExeDir + "\\WinDivert64.sys\" \"" + s32 + "\\xcopy.exe\" /Y \"" + pExeDir + "\\WinDivert64.sys\" \"" + pBackup + "\\\" >nul\r\n"
+            "\"" + s32 + "\\xcopy.exe\" /E /Y /I \"" + pPayload + "\\*\" \"" + pExeDir + "\\\" >nul\r\n"
+            "if errorlevel 1 goto rollback\r\n" +
+            svcMirrorBlock +
+            (svcRun ? ("\"" + s32 + "\\sc.exe\" start BypassDPIService >nul 2>&1\r\n") : "") +
             "start \"\" \"" + pExeFull + "\"\r\n"
+            "rmdir /s /q \"" + pBackup + "\" >nul 2>&1\r\n"
             "rmdir /s /q \"" + pStage + "\" >nul 2>&1\r\n"
             "del /f /q \"" + pZip + "\" >nul 2>&1\r\n"
-            "del /f /q \"%~f0\" >nul 2>&1\r\n";
+            "del /f /q \"%~f0\" >nul 2>&1\r\n"
+            "exit /b 0\r\n"
+            ":rollback\r\n"
+            "if exist \"" + pBackup + "\\*\" \"" + s32 + "\\xcopy.exe\" /E /Y /I \"" + pBackup + "\\*\" \"" + pExeDir + "\\\" >nul 2>&1\r\n" +
+            (svcRun ? ("\"" + s32 + "\\sc.exe\" start BypassDPIService >nul 2>&1\r\n") : "") +
+            "start \"\" \"" + pExeFull + "\"\r\n"
+            "exit /b 1\r\n";
 
         if (!atomicWriteFileUtf8(batPath, bat)) {
-            openUnelevated(m_hwnd, payloadDir);
-            m_updateBusy.store(false);
-            emitUpdateState("downloaded");
+            fail("error", "write_script_failed", "upd_err");
             return;
+        }
+
+        const bool wasEngineRunning = (engine_is_running() != 0);
+        const bool wasTgRunning = (engine_tg_proxy_is_running() != 0);
+        auto restorePreUpdateState = [&]() {
+            if (svcRun) {
+                std::string rerr;
+                BypassService::startService(rerr);
+                emitServiceState();
+            } else if (wasEngineRunning) {
+                startBypass();
+            }
+            if (wasTgRunning && !svcRun) {
+                startTelegramAsync(true, false);
+            }
+        };
+
+        /* Останавливаем движки и службу только после успешной записи скрипта обновления */
+        engine_stop();
+        if (wasTgRunning) {
+            engine_tg_proxy_stop();
+            m_tgRunning.store(false);
+        }
+        if (svcRun) {
+            std::string serr;
+            if (!BypassService::stopService(serr)) {
+                LOG_E("Auto-update aborted: cannot stop BypassDPIService (%s)", serr.c_str());
+                restorePreUpdateState();
+                fail("error", "stop_service_failed", "upd_err");
+                return;
+            }
         }
 
         std::wstring cmdLine = L"\"" + cmdExe + L"\" /c \"" + batPath + L"\"";
@@ -2595,15 +3273,15 @@ void AppBackend::downloadAndApplyUpdateAsync() {
         si.cb = sizeof(si);
         PROCESS_INFORMATION pi{};
         if (CreateProcessW(cmdExe.c_str(), cmdLine.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
-                           nullptr, nullptr, &si, &pi)) {
+                           nullptr, sysDir.c_str(), &si, &pi)) {
             CloseHandle(pi.hProcess);
             CloseHandle(pi.hThread);
             emitUpdateState("restarting");
             if (m_hwnd) PostMessageW(m_hwnd, WM_APP_QUIT, 0, 0);
         } else {
-            openUnelevated(m_hwnd, payloadDir);
-            m_updateBusy.store(false);
-            emitUpdateState("downloaded");
+            LOG_E("Auto-update: failed to launch updater script, restoring previous state");
+            restorePreUpdateState();
+            fail("error", "launch_updater_failed", "upd_err");
         }
     });
 }
@@ -2841,11 +3519,17 @@ void AppBackend::serviceActionAsync(const std::string &action) {
                 engine_tg_proxy_stop();
                 m_tgRunning.store(false);
             }
+            bool savedCfg = false;
             {
                 std::lock_guard<std::mutex> clk(m_cfgMutex);
-                saveConfigLocked();
+                savedCfg = saveConfigLocked();
             }
-            ok = BypassService::installAndStart(appDataDirW(), err);
+            if (!savedCfg) {
+                err = "Failed to save config.json before installing service";
+                ok = false;
+            } else {
+                ok = BypassService::installAndStart(appDataDirW(), err);
+            }
             toastKey = ok ? "svc_installed" : "svc_err";
         } else if (action == "start") {
             engine_stop();
@@ -2853,8 +3537,12 @@ void AppBackend::serviceActionAsync(const std::string &action) {
                 engine_tg_proxy_stop();
                 m_tgRunning.store(false);
             }
-            BypassService::syncConfigFromUserDir(appDataDirW());
-            ok = BypassService::startService(err);
+            if (!BypassService::syncConfigFromUserDir(appDataDirW())) {
+                err = "Failed to sync configuration and lists into service directory";
+                ok = false;
+            } else {
+                ok = BypassService::startService(err);
+            }
             toastKey = ok ? "svc_started" : "svc_err";
         } else if (action == "stop") {
             ok = BypassService::stopService(err);
@@ -3280,6 +3968,7 @@ void AppBackend::runAutoTest(std::vector<std::string> hosts, bool quickSetup, bo
                     m_strategy = parsed;
                     syncConfigFieldsFromStrategyLocked(parsed);
                     saveConfigLocked();
+                    m_pendingStartProfile = cands[static_cast<size_t>(bestRow)].name;
                 }
                 pushFullState();
                 startBypass();
@@ -3461,29 +4150,44 @@ void AppBackend::handleMessage(const std::string &jsonText) {
             bool needRestart = false;
             bool listsChanged = false;
             {
-                std::lock_guard<std::mutex> lk(m_cfgMutex);
+                std::unique_lock<std::mutex> lk(m_cfgMutex);
+                /* AUDIT-21: транзакционная валидация типов на временной копии nextCfg до коммита */
+                AppConfig nextCfg = m_cfg;
+                auto getInt = [&](const char *k, int def, int lo, int hi) -> int {
+                    if (j.contains(k) && j[k].is_number_integer()) return std::clamp(j[k].get<int>(), lo, hi);
+                    return def;
+                };
+                auto getBool = [&](const char *k, bool def) -> bool {
+                    if (j.contains(k) && j[k].is_boolean()) return j[k].get<bool>();
+                    return def;
+                };
+                nextCfg.fake_ttl = getInt("fake_ttl", nextCfg.fake_ttl, 1, 255);
+                nextCfg.auto_ttl_delta = getInt("auto_ttl_delta", nextCfg.auto_ttl_delta, 0, 30);
+                nextCfg.split_pos = getInt("split_pos", nextCfg.split_pos, 0, 4096);
+                nextCfg.repeats = getInt("repeats", nextCfg.repeats, 1, 20);
+                nextCfg.fragment_count = getInt("fragment_count", nextCfg.fragment_count, 2, 64);
+                nextCfg.seqovl = getInt("seqovl", nextCfg.seqovl, 0, 652);
+                nextCfg.wssize = getInt("wssize", nextCfg.wssize, 0, 65535);
+                nextCfg.udplen_inc = getInt("udplen_inc", nextCfg.udplen_inc, 0, 64);
+                nextCfg.fooling_mode = getInt("fooling_mode", nextCfg.fooling_mode, 0, 11);
+                nextCfg.quic_mode = getInt("quic_mode", nextCfg.quic_mode, 0, 3);
+                nextCfg.all_domains = getBool("all_domains", nextCfg.all_domains);
+                nextCfg.syndata_on_syn = getBool("syndata_on_syn", nextCfg.syndata_on_syn);
+                nextCfg.smart_tls_fake = getBool("smart_tls_fake", nextCfg.smart_tls_fake);
+                nextCfg.auto_circular = getBool("auto_circular", nextCfg.auto_circular);
+                nextCfg.wgobfs = getBool("wgobfs", nextCfg.wgobfs);
+                if (j.contains("fake_host") && j["fake_host"].is_string()) {
+                    std::string fh = trimStr(j["fake_host"].get<std::string>());
+                    if (fh.empty() || CmdlineParser::isValidFakeHost(fh)) nextCfg.fake_host = fh;
+                }
+                if (j.contains("hostlist") && j["hostlist"].is_string()) nextCfg.hostlist = j["hostlist"].get<std::string>();
+                if (j.contains("ip_ranges") && j["ip_ranges"].is_string()) nextCfg.ip_ranges = j["ip_ranges"].get<std::string>();
+
+                AppConfig prevCfg = m_cfg;
                 strategy_t prev = m_strategy;
                 std::string prevHosts = m_cfg.hostlist;
                 std::string prevIps   = m_cfg.ip_ranges;
-                m_cfg.fake_ttl = std::clamp(j.value("fake_ttl", m_cfg.fake_ttl), 1, 255);
-                m_cfg.auto_ttl_delta = std::clamp(j.value("auto_ttl_delta", m_cfg.auto_ttl_delta), 0, 30);
-                m_cfg.split_pos = std::clamp(j.value("split_pos", m_cfg.split_pos), 0, 4096);
-                m_cfg.repeats = std::clamp(j.value("repeats", m_cfg.repeats), 1, 20);
-                m_cfg.fragment_count = std::clamp(j.value("fragment_count", m_cfg.fragment_count), 2, 64);
-                m_cfg.seqovl = std::clamp(j.value("seqovl", m_cfg.seqovl), 0, 652);
-                m_cfg.wssize = std::clamp(j.value("wssize", m_cfg.wssize), 0, 65535);
-                m_cfg.udplen_inc = std::clamp(j.value("udplen_inc", m_cfg.udplen_inc), 0, 64);
-                m_cfg.fooling_mode = std::clamp(j.value("fooling_mode", m_cfg.fooling_mode), 0, 11);
-                m_cfg.quic_mode = std::clamp(j.value("quic_mode", m_cfg.quic_mode), 0, 3);
-                m_cfg.all_domains = j.value("all_domains", m_cfg.all_domains);
-                m_cfg.syndata_on_syn = j.value("syndata_on_syn", m_cfg.syndata_on_syn);
-                m_cfg.smart_tls_fake = j.value("smart_tls_fake", m_cfg.smart_tls_fake);
-                m_cfg.auto_circular = j.value("auto_circular", m_cfg.auto_circular);
-                m_cfg.wgobfs = j.value("wgobfs", m_cfg.wgobfs);
-                std::string fh = trimStr(j.value("fake_host", m_cfg.fake_host));
-                if (fh.empty() || CmdlineParser::isValidFakeHost(fh)) m_cfg.fake_host = fh;
-                if (j.contains("hostlist")) m_cfg.hostlist = j["hostlist"].get<std::string>();
-                if (j.contains("ip_ranges")) m_cfg.ip_ranges = j["ip_ranges"].get<std::string>();
+                m_cfg = std::move(nextCfg);
 
                 m_strategy.fake_ttl = static_cast<uint8_t>(m_cfg.fake_ttl);
                 m_strategy.autottl_delta = static_cast<uint8_t>(m_cfg.auto_ttl_delta);
@@ -3523,7 +4227,17 @@ void AppBackend::handleMessage(const std::string &jsonText) {
                     m_cfg.custom_cmdline = CmdlineParser::format(m_strategy);
                 }
                 listsChanged = (m_cfg.hostlist != prevHosts || m_cfg.ip_ranges != prevIps);
-                saveConfigLocked();
+                if (!saveConfigLocked()) {
+                    /* Codex-01: при ошибке записи config.json откатываем m_cfg и m_strategy и не обещаем сохранение */
+                    m_cfg = std::move(prevCfg);
+                    m_strategy = prev;
+                    listsChanged = false;
+                    needRestart = false;
+                    lk.unlock();
+                    pushFullState();
+                    emitJson(json({ {"type", "toast"}, {"level", "err"}, {"msg", "save_err"} }).dump());
+                    return;
+                }
                 needRestart = engine_is_running() && stratChanged;
             }
             pushFullState();
@@ -3546,7 +4260,9 @@ void AppBackend::handleMessage(const std::string &jsonText) {
                 std::string keepPass = m_cfg.tg_lan_pass;
                 std::string keepDohActive = m_cfg.doh_active_id;
                 std::string keepDohLast = m_cfg.doh_last_id;
+                std::string keepDohMode = m_cfg.doh_mode;
                 auto keepDohBackup = m_cfg.doh_backup;
+                auto keepDohAppliedIps = m_cfg.doh_applied_ips;
                 m_cfg = AppConfig{};
                 m_cfg.lang = keepLang;
                 m_cfg.theme = keepTheme;
@@ -3556,7 +4272,9 @@ void AppBackend::handleMessage(const std::string &jsonText) {
                 m_cfg.tg_lan_pass = keepPass;
                 m_cfg.doh_active_id = keepDohActive;
                 m_cfg.doh_last_id = keepDohLast;
+                m_cfg.doh_mode = keepDohMode;
                 m_cfg.doh_backup = std::move(keepDohBackup);
+                m_cfg.doh_applied_ips = std::move(keepDohAppliedIps);
                 m_cfg.hostlist = engine_get_default_hostlist();
                 m_cfg.ip_ranges = engine_get_default_ip_ranges();
                 syncStrategyFromConfigLocked();
@@ -3564,7 +4282,7 @@ void AppBackend::handleMessage(const std::string &jsonText) {
                 engine_circular_reset();
                 saveConfigLocked();
             }
-            pushFullState();
+            pushFullState(true);
             if (wasRunning) {
                 enqueueEngineRestart(true);
             } else {
@@ -3573,6 +4291,8 @@ void AppBackend::handleMessage(const std::string &jsonText) {
         } else if (cmd == "lua_read") {
             std::string path = j.value("path", "");
             std::string code;
+            bool readOk = true;
+            std::string errMsg;
             if (path.empty()) {
                 bool wasActive = (engine_lua_is_active() != 0);
                 engine_lua_unload();
@@ -3585,13 +4305,24 @@ void AppBackend::handleMessage(const std::string &jsonText) {
                     enqueueEngineRestart(false);
                 }
             } else {
-                /* BDPI-007: читаем .lua файлы строго внутри scriptsDirW() без path traversal и reparse points */
+                /* BDPI-007 + Codex-06: читаем .lua файлы строго внутри scriptsDirW(), явно различая пустой файл (ok=true) и ошибку чтения (ok=false) */
                 std::wstring safePath = resolveScriptPathW(path);
-                if (!safePath.empty()) {
-                    code = readFileUtf8(safePath);
+                if (safePath.empty()) {
+                    readOk = false;
+                    errMsg = "Invalid script path";
+                } else if (!readFileUtf8Status(safePath, code)) {
+                    readOk = false;
+                    errMsg = "Failed to read script file";
                 }
             }
-            emitJson(json({ {"type", "lua_loaded"}, {"path", path}, {"code", code}, {"active", engine_lua_is_active() != 0} }).dump());
+            emitJson(json({
+                {"type", "lua_loaded"},
+                {"path", path},
+                {"code", code},
+                {"ok", readOk},
+                {"error", errMsg},
+                {"active", engine_lua_is_active() != 0}
+            }).dump());
         } else if (cmd == "lua_apply") {
             if (m_autoTestRunning.load()) return;
             std::string code = j.value("code", "");
@@ -3631,15 +4362,49 @@ void AppBackend::handleMessage(const std::string &jsonText) {
         } else if (cmd == "lua_save") {
             if (m_autoTestRunning.load()) return;
             std::string code = j.value("code", "");
+            bool isDraft = j.value("draft", false);
             std::string name = sanitizeScriptFilename(j.value("name", "custom_bypass.lua"));
+            if (isDraft && !name.empty()) {
+                /* Сохраняем черновик в отдельный *.draft.lua, не перезаписывая рабочий файл и не активируя его */
+                std::string stem = (name.size() > 4) ? name.substr(0, name.size() - 4) : name;
+                if (stem.size() < 6 || stem.compare(stem.size() - 6, 6, ".draft") != 0) {
+                    name = sanitizeScriptFilename(stem + ".draft.lua");
+                }
+                std::wstring fullDraft = name.empty() ? std::wstring() : resolveScriptPathW(name);
+                if (fullDraft.empty() || !atomicWriteFileUtf8(fullDraft, code)) {
+                    emitJson(json({ {"type", "lua_status"}, {"ok", false}, {"draft", true}, {"active", engine_lua_is_active() != 0}, {"msg", "Write failed"} }).dump());
+                    return;
+                }
+                pushFullState();
+                emitJson(json({ {"type", "lua_status"}, {"ok", true}, {"draft", true}, {"active", engine_lua_is_active() != 0}, {"msg", name} }).dump());
+                return;
+            }
             std::wstring full = name.empty() ? std::wstring() : resolveScriptPathW(name);
-            if (full.empty() || !atomicWriteFileUtf8(full, code)) {
-                emitJson(json({ {"type", "lua_status"}, {"ok", false}, {"active", engine_lua_is_active() != 0}, {"msg", name.empty() ? "Invalid script filename" : "Write failed"} }).dump());
+            if (full.empty()) {
+                emitJson(json({ {"type", "lua_status"}, {"ok", false}, {"active", engine_lua_is_active() != 0}, {"msg", "Invalid script filename"} }).dump());
+                return;
+            }
+            /* Codex-05: сначала компилируем и проверяем скрипт в изолированной песочнице ДО записи на диск,
+             * чтобы невалидный Lua не перезаписывал рабочий файл и не ломал автозагрузку при рестарте. */
+            strategy_t baseStrat{};
+            {
+                std::lock_guard<std::mutex> lk(m_cfgMutex);
+                baseStrat = m_strategy;
+            }
+            strategy_t dummyOut{};
+            int dummyAct = 0;
+            char errBuf[512] = {0};
+            if (!engine_lua_dry_run_tls(code.c_str(), "example.com", &baseStrat, &dummyOut, &dummyAct, errBuf, sizeof(errBuf))) {
+                emitJson(json({ {"type", "lua_status"}, {"ok", false}, {"active", engine_lua_is_active() != 0}, {"msg", std::string(errBuf)} }).dump());
+                return;
+            }
+            if (!atomicWriteFileUtf8(full, code)) {
+                emitJson(json({ {"type", "lua_status"}, {"ok", false}, {"active", engine_lua_is_active() != 0}, {"msg", "Write failed"} }).dump());
                 return;
             }
             int prevTls = engine_lua_has_tls_hook();
             int prevUdp = engine_lua_has_udp_hook();
-            char errBuf[512] = {0};
+            errBuf[0] = '\0';
             int ok = engine_lua_load_string(code.c_str(), name.c_str(), errBuf, sizeof(errBuf));
             if (ok && engine_lua_is_active()) {
                 std::lock_guard<std::mutex> lk(m_cfgMutex);
@@ -3712,32 +4477,50 @@ void AppBackend::handleMessage(const std::string &jsonText) {
                     for (size_t i = 0; i < v.size(); ++i) { if (i) r.push_back('\n'); r.append(v[i]); }
                     return r;
                 };
-                if (static_cast<int>(domOut.size()) > dBefore) atomicWriteFileUtf8(domPath, joinVec(domOut));
-                if (static_cast<int>(ipOut.size()) > iBefore) atomicWriteFileUtf8(ipPath, joinVec(ipOut));
-                m_extDomainCount.store(static_cast<int>(domOut.size()));
-                m_extIpCount.store(static_cast<int>(ipOut.size()));
+                bool writeOk = true;
+                if (static_cast<int>(domOut.size()) > dBefore && !atomicWriteFileUtf8(domPath, joinVec(domOut))) {
+                    writeOk = false;
+                }
+                if (static_cast<int>(ipOut.size()) > iBefore && !atomicWriteFileUtf8(ipPath, joinVec(ipOut))) {
+                    writeOk = false;
+                }
+                refreshExtraListCounts();
+                int actualDom = m_extDomainCount.load();
+                int actualIp  = m_extIpCount.load();
                 applyListsToCoreAsync();
                 rememberEvent(m_lastListDoneEvent, json({
                     {"type", "list_done"},
                     {"source", "File import"},
                     {"is_ip", false},
-                    {"added", static_cast<int>(domOut.size()) - dBefore + static_cast<int>(ipOut.size()) - iBefore},
-                    {"total", static_cast<int>(domOut.size() + ipOut.size())},
-                    {"ext_domains", static_cast<int>(domOut.size())},
-                    {"ext_ips", static_cast<int>(ipOut.size())},
-                    {"error", ""}
+                    {"added", writeOk ? ((actualDom - dBefore) + (actualIp - iBefore)) : 0},
+                    {"total", actualDom + actualIp},
+                    {"ext_domains", actualDom},
+                    {"ext_ips", actualIp},
+                    {"error", writeOk ? "" : "Write failed"}
                 }).dump());
+                if (!writeOk) {
+                    emitJson(json({ {"type", "toast"}, {"level", "err"}, {"msg", "save_err"} }).dump());
+                }
             }
         } else if (cmd == "clear_lists") {
             if (m_downloadingList.load() || m_autoTestRunning.load()) return;
             std::wstring dp = listsDirW() + L"\\extra_domains.txt";
             std::wstring ip = listsDirW() + L"\\extra_ipranges.txt";
-            if (!isReparsePointPath(dp)) DeleteFileW(dp.c_str());
-            if (!isReparsePointPath(ip)) DeleteFileW(ip.c_str());
-            m_extDomainCount.store(0);
-            m_extIpCount.store(0);
+            auto removeListFile = [](const std::wstring &p) -> bool {
+                if (isReparsePointPath(p)) return false;
+                if (DeleteFileW(p.c_str())) return true;
+                DWORD err = GetLastError();
+                return (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND);
+            };
+            bool okDom = removeListFile(dp);
+            bool okIp  = removeListFile(ip);
+            refreshExtraListCounts();
             applyListsToCoreAsync();
             pushFullState();
+            if (!okDom || !okIp) {
+                LOG_E("Failed to delete one or more external list files");
+                emitJson(json({ {"type", "toast"}, {"level", "err"}, {"msg", "list_clear_err"} }).dump());
+            }
         } else if (cmd == "tg_toggle") {
             toggleTelegram();
         } else if (cmd == "tg_connect_uri") {
@@ -3851,6 +4634,8 @@ void AppBackend::handleMessage(const std::string &jsonText) {
             applySystemDohAsync(pid);
         } else if (cmd == "doh_restore") {
             restoreSystemDohAsync();
+        } else if (cmd == "doh_reset_dhcp") {
+            resetDnsToDhcpAsync();
         } else if (cmd == "doh_toggle_quick") {
             std::string activeId, lastId;
             {
@@ -4004,6 +4789,7 @@ std::string generateControlTokenHex() {
 }
 
 std::wstring buildOwnerPipeSddlW() {
+#ifdef BYPASSDPI_TEST_BUILD
     std::wstring sddl = L"D:P(A;;GA;;;BA)(A;;GA;;;SY)";
     HANDLE tok = nullptr;
     if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) {
@@ -4025,6 +4811,10 @@ std::wstring buildOwnerPipeSddlW() {
         CloseHandle(tok);
     }
     return sddl;
+#else
+    /* AUDIT-06: в продакшне Named Pipe открыт ТОЛЬКО для High-integrity / Admin / SYSTEM процессов */
+    return L"D:P(A;;GA;;;BA)(A;;GA;;;SY)S:(ML;;NW;;;HI)";
+#endif
 }
 
 bool overlappedReadLine(HANDLE pipe, HANDLE stopEvent, std::string &outLine, DWORD timeoutMs) {
@@ -4048,7 +4838,10 @@ bool overlappedReadLine(HANDLE pipe, HANDLE stopEvent, std::string &outLine, DWO
                 HANDLE waits[2] = { stopEvent, ioEv };
                 DWORD w = WaitForMultipleObjects(2, waits, FALSE, rem);
                 if (w != WAIT_OBJECT_0 + 1) {
+                    /* AUDIT-07: дожидаемся завершения отмены IRP ядром ДО уничтожения ov/buf на стеке */
                     CancelIoEx(pipe, &ov);
+                    DWORD ignored = 0;
+                    GetOverlappedResult(pipe, &ov, &ignored, TRUE);
                     break;
                 }
                 if (!GetOverlappedResult(pipe, &ov, &got, FALSE)) {
@@ -4092,7 +4885,10 @@ bool overlappedWriteAll(HANDLE pipe, HANDLE stopEvent, const std::string &data, 
                 HANDLE waits[2] = { stopEvent, ioEv };
                 DWORD w = WaitForMultipleObjects(2, waits, FALSE, rem);
                 if (w != WAIT_OBJECT_0 + 1) {
+                    /* AUDIT-07: дожидаемся завершения отмены IRP ядром ДО уничтожения ov на стеке */
                     CancelIoEx(pipe, &ov);
+                    DWORD ignored = 0;
+                    GetOverlappedResult(pipe, &ov, &ignored, TRUE);
                     ok = false;
                     break;
                 }
@@ -4115,15 +4911,19 @@ bool overlappedWriteAll(HANDLE pipe, HANDLE stopEvent, const std::string &data, 
 } // namespace
 
 std::wstring AppBackend::controlPipeNameW() {
+#ifdef BYPASSDPI_TEST_BUILD
     wchar_t envBuf[256] = {0};
     DWORD n = GetEnvironmentVariableW(L"BYPASSDPI_CONTROL_PIPE", envBuf, static_cast<DWORD>(std::size(envBuf)));
     if (n > 9 && n < std::size(envBuf) && _wcsnicmp(envBuf, L"\\\\.\\pipe\\", 9) == 0) {
         return std::wstring(envBuf, n);
     }
+#endif
     return L"\\\\.\\pipe\\BypassDPI_Control";
 }
 
 std::wstring AppBackend::controlTokenPathW() {
+    std::wstring adminDir = secureAdminDataDirW();
+    if (!adminDir.empty()) return adminDir + L"\\control.token";
     return appDataDirW() + L"\\control.token";
 }
 
@@ -4189,7 +4989,10 @@ void AppBackend::controlPipeLoop() {
                 HANDLE waits[2] = { m_ctlStopEvent, connEv };
                 DWORD w = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
                 if (w != WAIT_OBJECT_0 + 1) {
+                    /* AUDIT-07: дожидаемся завершения отмены IRP ядром ДО уничтожения ov на стеке */
                     CancelIoEx(pipe, &ov);
+                    DWORD ignored = 0;
+                    GetOverlappedResult(pipe, &ov, &ignored, TRUE);
                     break;
                 }
                 DWORD dummy = 0;
@@ -4543,3 +5346,28 @@ std::string AppBackend::handleControlRequest(const std::string &requestJson) {
         return json({ {"ok", false}, {"error", "parse_error"} }).dump();
     }
 }
+
+#ifdef BYPASSDPI_TEST_BUILD
+void AppBackend::setTestProcessHook(TestProcessHook hook) {
+    std::lock_guard<std::mutex> lk(g_testHookMutex);
+    g_testProcessHook = std::move(hook);
+}
+
+void AppBackend::setTestAdaptersHook(TestAdaptersHook hook) {
+    std::lock_guard<std::mutex> lk(g_testHookMutex);
+    g_testAdaptersHook = std::move(hook);
+}
+
+void AppBackend::waitBackgroundIdleForTest(DWORD maxMs) {
+    ULONGLONG t0 = GetTickCount64();
+    while ((GetTickCount64() - t0) < maxMs) {
+        bool busy = m_dohBusy.load() || m_autoTestRunning.load() || m_svcBusy.load() || m_diagRunning.load();
+        if (!busy) {
+            std::lock_guard<std::mutex> lk(m_bgMutex);
+            reapFinishedBgLocked();
+            if (m_bgThreads.empty()) return;
+        }
+        Sleep(15);
+    }
+}
+#endif

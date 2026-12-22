@@ -88,7 +88,9 @@ struct AppConfig {
     /* System DNS-over-HTTPS (1-click) */
     std::string doh_active_id;
     std::string doh_last_id = "cloudflare";
+    std::string doh_mode; /* "", "doh", "partial", "plain_fallback" */
     std::vector<DohAdapterBackup> doh_backup;
+    std::vector<std::string> doh_applied_ips;
 };
 
 class AppBackend {
@@ -101,7 +103,7 @@ public:
     void setWindowHandle(HWND hwnd) { m_hwnd = hwnd; }
 
     /* Вызывается при открытии/пересоздании WebView2: отдаёт полный снапшот состояния + историю логов */
-    void pushFullState();
+    void pushFullState(bool forceReset = false);
 
     /* Вызывается на UI-потоке при получении JSON-сообщения из JS */
     void handleMessage(const std::string &jsonText);
@@ -110,6 +112,7 @@ public:
     void toggleBypass();
     void startBypass();
     void stopBypass();
+    void requestFastShutdown();
     void toggleTelegram();
     void setAutoStart(bool enable);
     void setCloseToTray(bool enable);
@@ -118,6 +121,7 @@ public:
     bool isBypassRunning() const { return engine_is_running() != 0; }
     bool isTelegramRunning() const { return m_tgRunning.load(); }
     bool isAutoTestRunning() const { return m_autoTestRunning.load(); }
+    bool isDohBusy() const { return m_dohBusy.load(); }
     bool closeToTray() const;
     bool windowsAutoStart() const;
     std::string language() const;
@@ -129,6 +133,11 @@ public:
 
     /* Хелперы путей */
     static std::wstring appDataDirW();
+    static std::wstring secureAdminDataDirW();
+    static bool ensureAdminOnlyDirW(const std::wstring &dir);
+    static bool isDirWritableOnlyByAdminsW(const std::wstring &dir);
+    static bool validateZipEntriesNoTraversal(const std::wstring &zipPath);
+    static void cleanupFirewallRulesSync();
     static std::wstring listsDirW();
     static std::wstring scriptsDirW();
     static std::wstring system32ToolPath(const wchar_t *toolName);
@@ -156,10 +165,25 @@ public:
     static std::wstring controlPipeNameW();
     static std::wstring controlTokenPathW();
     std::string handleControlRequest(const std::string &requestJson);
+#ifdef BYPASSDPI_TEST_BUILD
+    struct TestAdapterSpec {
+        uint32_t if_index = 0;
+        std::string guid;
+        std::string name;
+        std::string current_dns;
+        bool has_static_reg = false;
+        std::string static_reg_servers;
+    };
+    using TestProcessHook = std::function<DWORD(const std::wstring &exe, const std::wstring &args)>;
+    using TestAdaptersHook = std::function<std::vector<TestAdapterSpec>()>;
+    static void setTestProcessHook(TestProcessHook hook);
+    static void setTestAdaptersHook(TestAdaptersHook hook);
+    void waitBackgroundIdleForTest(DWORD maxMs = 5000);
+#endif
 
 private:
     void loadConfig();
-    void saveConfigLocked();
+    bool saveConfigLocked();
     void syncStrategyFromConfigLocked();
     void syncConfigFieldsFromStrategyLocked(const strategy_t &s);
     void applyListsToCoreLocked();
@@ -177,7 +201,9 @@ private:
     void runDiagnosticsAsync();
     void applySystemDohAsync(const std::string &providerId);
     void restoreSystemDohAsync();
-    void emitDohState(const std::string &errorMsg = "", const std::string &toastKey = "");
+    void resetDnsToDhcpAsync();
+    void emitDohState(const std::string &errorMsg = "", const std::string &toastKey = "",
+                      const std::string &toastLevel = "");
     void checkUpdateAsync(bool silent);
     void downloadAndApplyUpdateAsync();
     void emitUpdateState(const std::string &status = "", const std::string &errorMsg = "");
@@ -192,6 +218,7 @@ private:
 
     static bool atomicWriteFileUtf8(const std::wstring &path, const std::string &data);
     static std::string readFileUtf8(const std::wstring &path);
+    static bool readFileUtf8Status(const std::wstring &path, std::string &out);
     static int countNonEmptyLines(const std::wstring &path);
     static std::string generateRandomPassword();
     static bool setWindowsAutostartTask(bool enable);
@@ -204,6 +231,7 @@ private:
     mutable std::mutex m_cfgMutex;
     AppConfig m_cfg;
     strategy_t m_strategy{};
+    std::string m_pendingStartProfile;
 
     /* Serial engine task queue thread */
     std::mutex m_qMutex;

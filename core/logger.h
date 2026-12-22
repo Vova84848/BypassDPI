@@ -16,6 +16,7 @@ typedef enum {
 typedef void (*log_callback_t)(log_level_t level, const char *message);
 
 void logger_set_callback(log_callback_t callback);
+void logger_set_stdout_enabled(int enabled);
 void logger_log(log_level_t level, const char *fmt, ...);
 
 #define LOG_D(...) logger_log(LOG_DEBUG,   __VA_ARGS__)

@@ -12,53 +12,101 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-and-release:
-    name: Build, Test & Publish Release
+  build-and-package:
+    name: Build, Test & Package Release (Read-Only)
     runs-on: windows-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.pkg.outputs.tag }}
+      zip_name: ${{ steps.pkg.outputs.zip_name }}
     defaults:
       run:
         shell: pwsh
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup MSVC x64 developer environment
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         with:
           arch: x64
 
-      - name: Cache Cargo registry & target
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            build/cargo-target
-          key: ${{ runner.os }}-release-cargo-${{ hashFiles('fast_ports/bypassdpi_fast/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-release-cargo-
-
-      - name: Configure & Build Release (MSVC x64 + CFG)
+      - name: Configure & Build Clean Release (MSVC x64 + CFG + CET + Rust)
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DREQUIRE_FAST_ANYTHING=ON
           cmake --build build
+
+      - name: Verify Rust DLL & Full Test Suite Presence
+        run: |
+          $builtDll = "build\bypassdpi_fast.dll"
+          $cargoDll = "build\cargo-target\x86_64-pc-windows-msvc\release\bypassdpi_fast.dll"
+          if (-not (Test-Path $builtDll)) { throw "Missing $builtDll" }
+          if (-not (Test-Path $cargoDll)) { throw "Missing $cargoDll" }
+          $h1 = (Get-FileHash -Path $builtDll -Algorithm SHA256).Hash
+          $h2 = (Get-FileHash -Path $cargoDll -Algorithm SHA256).Hash
+          if ($h1 -ne $h2) { throw "Stale bypassdpi_fast.dll in build/ ($h1 != $h2)" }
+          $testsList = (ctest --test-dir build -N | Out-String)
+          foreach ($t in @("core_unit_tests", "fast_anything_bench", "web_backend_tests", "rust_fast_tests")) {
+            if ($testsList -notmatch [regex]::Escape($t)) {
+              throw "Required CTest target missing from release build: $t"
+            }
+          }
 
       - name: Run full test suite (must pass 100% before publishing)
         run: ctest --test-dir build --output-on-failure
 
       - name: Package portable ZIP & compute SHA-256
         id: pkg
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
+          $tag = if ($env:INPUT_TAG) { $env:INPUT_TAG.Trim() } else { $env:REF_NAME.Trim() }
+          if ($tag -notmatch '^v([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid release tag format (expected vX.Y.Z): $tag"
+          }
+          $tagVer = $Matches[1]
+
+          # Codex-18: проверяем полное совпадение версии тега, CMakeLists.txt, appVersionString(), BypassDPI_Web.rc и PE FileVersion
+          $cmakeText = Get-Content -Raw "CMakeLists.txt"
+          if ($cmakeText -notmatch 'project\s*\(\s*BypassDPI\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)') {
+            throw "Cannot parse PROJECT_VERSION from CMakeLists.txt"
+          }
+          $cmakeVer = $Matches[1]
+
+          $backendText = Get-Content -Raw "ui_web\app_backend.cpp"
+          if ($backendText -notmatch 'appVersionString\s*\(\s*\)\s*\{\s*return\s+"([0-9]+\.[0-9]+\.[0-9]+)"') {
+            throw "Cannot parse appVersionString() from ui_web/app_backend.cpp"
+          }
+          $backendVer = $Matches[1]
+
+          $rcText = Get-Content -Raw "ui_web\BypassDPI_Web.rc"
+          if ($rcText -notmatch 'VALUE\s+"FileVersion"\s*,\s*"([0-9]+\.[0-9]+\.[0-9]+)') {
+            throw "Cannot parse FileVersion from ui_web/BypassDPI_Web.rc"
+          }
+          $rcVer = $Matches[1]
+
+          $exeFileVerRaw = (Get-Item "build\BypassDPI.exe").VersionInfo.FileVersion
+          if ($exeFileVerRaw -notmatch '^([0-9]+\.[0-9]+\.[0-9]+)') {
+            throw "Cannot parse PE FileVersion from build/BypassDPI.exe ($exeFileVerRaw)"
+          }
+          $exeVer = $Matches[1]
+
+          if ($tagVer -ne $cmakeVer -or $tagVer -ne $backendVer -or $tagVer -ne $rcVer -or $tagVer -ne $exeVer) {
+            throw "Version mismatch: tag=$tagVer, CMake=$cmakeVer, appVersionString=$backendVer, RC=$rcVer, EXE=$exeVer"
+          }
+          Write-Host "Version consistency verified: $tagVer (tag == CMake == appVersionString == RC == EXE)"
+
           cpack --config build/CPackConfig.cmake -B dist
           $zip = Get-ChildItem -Path dist -Filter "BypassDPI-*.zip" | Select-Object -First 1
           if (-not $zip) { throw "CPack did not produce BypassDPI-*.zip" }
+          if ($zip.Name -match 'no-rust') { throw "Refusing to publish no-rust archive: $($zip.Name)" }
 
-          $tag = if ("${{ inputs.tag }}" -ne "") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
           $targetName = "BypassDPI-$tag-win64.zip"
           $targetPath = Join-Path "dist" $targetName
           if ($zip.Name -ne $targetName) {
@@ -76,24 +124,28 @@ jobs:
 
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "zip_name=$($zip.Name)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "zip_path=$($zip.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "sha256=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "exe_sha256=$exeSha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
           Write-Host "Built $($zip.Name) ($($zip.Length) bytes), ZIP SHA-256: $sha, EXE SHA-256: $exeSha"
 
       - name: Generate Release Notes
+        env:
+          REL_TAG: ${{ steps.pkg.outputs.tag }}
+          REL_ZIP_NAME: ${{ steps.pkg.outputs.zip_name }}
+          REL_SHA: ${{ steps.pkg.outputs.sha256 }}
+          REL_EXE_SHA: ${{ steps.pkg.outputs.exe_sha256 }}
         run: |
-          $tag = "${{ steps.pkg.outputs.tag }}"
-          $zipName = "${{ steps.pkg.outputs.zip_name }}"
-          $sha = "${{ steps.pkg.outputs.sha256 }}"
-          $exeSha = "${{ steps.pkg.outputs.exe_sha256 }}"
+          $tag = $env:REL_TAG
+          $zipName = $env:REL_ZIP_NAME
+          $sha = $env:REL_SHA
+          $exeSha = $env:REL_EXE_SHA
           $vtZip = "https://www.virustotal.com/gui/file/$($sha.ToLowerInvariant())"
           $vtExe = if ($exeSha -ne "") { "https://www.virustotal.com/gui/file/$($exeSha.ToLowerInvariant())" } else { "" }
           $lines = @(
             "## BypassDPI $tag (Windows x64 Portable)",
             "",
-            "> Собрано автоматически на серверах **GitHub Actions** (``windows-latest``, MSVC x64 + Control Flow Guard + Rust, 100% CTest PASS).",
+            "> Собрано автоматически на серверах **GitHub Actions** (``windows-latest``, MSVC x64 + Control Flow Guard + CET + Rust, 100% CTest PASS).",
             "",
             "### Установка / Quick Start",
             "1. Скачай **$zipName** ниже и распакуй целиком в любую папку (все ``.dll``, ``.sys``, ``profiles/`` и ``scripts/`` должны лежать рядом с ``BypassDPI.exe``).",
@@ -116,14 +168,38 @@ jobs:
           )
           ($lines -join "`n") | Set-Content -Path "dist\RELEASE_NOTES.md" -Encoding UTF8
 
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          tag_name: ${{ steps.pkg.outputs.tag }}
-          name: BypassDPI ${{ steps.pkg.outputs.tag }}
+          name: release-bundle
+          path: |
+            dist/BypassDPI-*.zip
+            dist/SHA256SUMS.txt
+            dist/RELEASE_NOTES.md
+          retention-days: 1
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-and-package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-bundle
+          path: dist
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ${{ needs.build-and-package.outputs.tag }}
+          name: BypassDPI ${{ needs.build-and-package.outputs.tag }}
           body_path: dist/RELEASE_NOTES.md
           generate_release_notes: true
           make_latest: true
           files: |
-            ${{ steps.pkg.outputs.zip_path }}
+            dist/${{ needs.build-and-package.outputs.zip_name }}
             dist/SHA256SUMS.txt

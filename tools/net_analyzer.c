@@ -963,12 +963,17 @@ int main(int argc, char **argv) {
     SetConsoleOutputCP(CP_UTF8);
 
     const char *out_path = NULL;
+    int explicit_out = 0;
     int no_pause = 0;
+    int dry_run_report = 0;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--no-pause") == 0) {
             no_pause = 1;
-        } else if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) {
+        } else if (strcmp(argv[i], "--dry-run-report") == 0) {
+            dry_run_report = 1;
+        } else if ((strcmp(argv[i], "--out") == 0 || strcmp(argv[i], "-o") == 0) && i + 1 < argc) {
             out_path = argv[++i];
+            explicit_out = 1;
         }
     }
 
@@ -986,15 +991,33 @@ int main(int argc, char **argv) {
         out_path = default_out;
     }
 
-    if (fopen_s(&g_report, out_path, "w") != 0) {
+    int report_open_ok = (fopen_s(&g_report, out_path, "w") == 0 && g_report != NULL);
+    if (!report_open_ok) {
         g_report = NULL;
-        fprintf(stderr, "[WARN] Could not open report file for writing: %s\n", out_path);
+        fprintf(stderr, "[WARN] Отчёт НЕ открыт для записи (файл недоступен): %s\n", out_path);
     }
 
     report_printf("================================================================\n");
     report_printf("  BypassDPI Network & DPI Analyzer\n");
-    report_printf("  Отчёт сохраняется в: %s\n", out_path);
+    if (report_open_ok) {
+        report_printf("  Отчёт сохраняется в: %s\n", out_path);
+    } else {
+        report_printf("  Отчёт НЕ сохраняется в файл (вывод только в консоль): %s\n", out_path);
+    }
     report_printf("================================================================\n");
+
+    if (dry_run_report) {
+        int report_saved_ok = 0;
+        if (g_report) {
+            report_saved_ok = (ferror(g_report) == 0);
+            if (fclose(g_report) != 0) report_saved_ok = 0;
+            g_report = NULL;
+        }
+        if (!report_saved_ok) {
+            fprintf(stderr, "[ERROR] Отчёт НЕ удалось сохранить в: %s\n", out_path);
+        }
+        return (explicit_out && !report_saved_ok) ? 2 : 0;
+    }
 
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
@@ -1157,16 +1180,27 @@ int main(int argc, char **argv) {
     report_printf("================================================================\n");
 
     WSACleanup();
+    int report_saved_ok = 0;
     if (g_report) {
-        fclose(g_report);
+        report_saved_ok = (ferror(g_report) == 0);
+        if (fclose(g_report) != 0) {
+            report_saved_ok = 0;
+        }
         g_report = NULL;
+    }
+    if (!report_saved_ok) {
+        fprintf(stderr, "[WARN] Отчёт НЕ удалось сохранить в файл: %s\n", out_path);
     }
 
     if (!no_pause) {
-        printf("\nГотово! Отчёт сохранён в: %s\nНажмите Enter для выхода...", out_path);
+        if (report_saved_ok) {
+            printf("\nГотово! Отчёт сохранён в: %s\nНажмите Enter для выхода...", out_path);
+        } else {
+            printf("\nГотово, но отчёт НЕ удалось сохранить в: %s\nНажмите Enter для выхода...", out_path);
+        }
         fflush(stdout);
         int ch = getchar();
         (void)ch;
     }
-    return 0;
+    return (explicit_out && !report_saved_ok) ? 2 : 0;
 }

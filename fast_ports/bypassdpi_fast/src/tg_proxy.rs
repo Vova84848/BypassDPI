@@ -171,6 +171,46 @@ struct SharedState {
     pool: Mutex<HashMap<(i8, bool), VecDeque<PooledWs>>>,
     refilling: Mutex<HashMap<(i8, bool), bool>>,
     auth_failures: Mutex<HashMap<IpAddr, (u32, Instant)>>,
+    auth_inflight: Mutex<HashMap<IpAddr, u32>>,
+    lan_ip_conns: Mutex<HashMap<IpAddr, u32>>,
+}
+
+struct AuthInflightGuard<'a> {
+    state: &'a SharedState,
+    ip: IpAddr,
+}
+
+impl<'a> Drop for AuthInflightGuard<'a> {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.state.auth_inflight.lock() {
+            if let Some(cnt) = map.get_mut(&self.ip) {
+                if *cnt <= 1 {
+                    map.remove(&self.ip);
+                } else {
+                    *cnt -= 1;
+                }
+            }
+        }
+    }
+}
+
+struct LanIpConnGuard {
+    state: Arc<SharedState>,
+    ip: IpAddr,
+}
+
+impl Drop for LanIpConnGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.state.lan_ip_conns.lock() {
+            if let Some(cnt) = map.get_mut(&self.ip) {
+                if *cnt <= 1 {
+                    map.remove(&self.ip);
+                } else {
+                    *cnt -= 1;
+                }
+            }
+        }
+    }
 }
 
 impl SharedState {
@@ -187,7 +227,42 @@ impl SharedState {
             pool: Mutex::new(HashMap::new()),
             refilling: Mutex::new(HashMap::new()),
             auth_failures: Mutex::new(HashMap::new()),
+            auth_inflight: Mutex::new(HashMap::new()),
+            lan_ip_conns: Mutex::new(HashMap::new()),
         }
+    }
+
+    /* AUDIT-14: ограничивает одновременные попытки авторизации с одного IP (<=2),
+     * устраняя TOCTOU-усиление перебора через 256 параллельных TCP-хендшейков. */
+    fn try_begin_auth<'a>(&'a self, peer_ip: IpAddr) -> Option<AuthInflightGuard<'a>> {
+        if self.auth_is_rate_limited(peer_ip) {
+            return None;
+        }
+        let mut inflight = self.auth_inflight.lock().ok()?;
+        let cur = inflight.get(&peer_ip).copied().unwrap_or(0);
+        if cur >= 2 {
+            return None;
+        }
+        if inflight.len() >= 1024 && cur == 0 {
+            return None;
+        }
+        inflight.insert(peer_ip, cur + 1);
+        Some(AuthInflightGuard { state: self, ip: peer_ip })
+    }
+
+    /* AUDIT-20: per-IP квота для LAN-клиентов (<=32 сокета на IP), чтобы один хост
+     * в Wi-Fi не мог забить все слоты прокси. */
+    fn try_acquire_lan_ip(self: &Arc<Self>, peer_ip: IpAddr) -> Option<LanIpConnGuard> {
+        let mut map = self.lan_ip_conns.lock().ok()?;
+        let cur = map.get(&peer_ip).copied().unwrap_or(0);
+        if cur >= 32 || (map.len() >= 512 && cur == 0) {
+            return None;
+        }
+        map.insert(peer_ip, cur + 1);
+        Some(LanIpConnGuard {
+            state: Arc::clone(self),
+            ip: peer_ip,
+        })
     }
 
     fn auth_is_rate_limited(&self, peer_ip: IpAddr) -> bool {
@@ -954,10 +1029,17 @@ async fn open_ws_for_dc(
                     break;
                 }
                 let redir_official = is_official_tg_ws_url(&redirect_url);
+                /* AUDIT-20: официальные Telegram WS-эндпоинты могут редиректить только
+                 * на официальные *.web.telegram.org; внешние редиректы не кэшируем поверх DC. */
+                if is_official && !redir_official {
+                    continue;
+                }
                 if let Ok((ws, sa)) = connect_single_ws(tls_ref, &redirect_url, dc, redir_official, deadline).await {
-                    state.set_cached_redirect(dc, is_media, redirect_url.clone());
-                    state.set_best_endpoint(dc, is_media, redirect_url, sa, 1);
-                    return Some((ws, 1));
+                    if redir_official {
+                        state.set_cached_redirect(dc, is_media, redirect_url.clone());
+                        state.set_best_endpoint(dc, is_media, redirect_url, sa, 1);
+                    }
+                    return Some((ws, if redir_official { 1 } else { tier }));
                 }
             }
             Err(Err(())) => continue,
@@ -989,7 +1071,7 @@ enum TargetAddr {
 
 enum SocksRequest {
     Connect(TargetAddr),
-    UdpAssociate,
+    UdpAssociate(Option<u16>),
 }
 
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
@@ -1022,13 +1104,20 @@ async fn read_socks5_request(stream: &mut TcpStream, state: &SharedState) -> Res
     let mut methods = vec![0u8; nmethods];
     stream.read_exact(&mut methods).await.map_err(|_| ())?;
 
-    let require_auth = !cfg.auth_user.is_empty();
+    let require_auth = cfg.allow_lan || !cfg.auth_user.is_empty() || !cfg.auth_pass.is_empty();
     if require_auth {
-        if state.auth_is_rate_limited(peer_ip) {
-            tokio::time::sleep(Duration::from_millis(500)).await;
+        if cfg.auth_user.is_empty() || cfg.auth_pass.is_empty() {
             let _ = stream.write_all(&[0x05, 0xFF]).await;
             return Err(());
         }
+        let _auth_guard = match state.try_begin_auth(peer_ip) {
+            Some(g) => g,
+            None => {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let _ = stream.write_all(&[0x05, 0xFF]).await;
+                return Err(());
+            }
+        };
         if !methods.contains(&0x02) {
             let _ = stream.write_all(&[0x05, 0xFF]).await;
             return Err(());
@@ -1115,7 +1204,12 @@ async fn read_socks5_request(stream: &mut TcpStream, state: &SharedState) -> Res
     };
 
     if cmd == 0x03 {
-        Ok(SocksRequest::UdpAssociate)
+        let req_port = match addr {
+            TargetAddr::Socket(sa) if sa.port() != 0 => Some(sa.port()),
+            TargetAddr::Domain(_, p) if p != 0 => Some(p),
+            _ => None,
+        };
+        Ok(SocksRequest::UdpAssociate(req_port))
     } else {
         Ok(SocksRequest::Connect(addr))
     }
@@ -1179,7 +1273,7 @@ fn build_socks5_udp_packet(src: SocketAddr, payload: &[u8]) -> Vec<u8> {
 }
 
 /// Handles RFC 1928 SOCKS5 `UDP ASSOCIATE` (CMD=0x03) used by Telegram voice/video calls (STUN + tgcalls).
-async fn handle_udp_associate(mut client_tcp: TcpStream, state: Arc<SharedState>) {
+async fn handle_udp_associate(mut client_tcp: TcpStream, state: Arc<SharedState>, expected_client_port: Option<u16>) {
     let client_ip = match client_tcp.peer_addr() {
         Ok(sa) => sa.ip(),
         Err(_) => return,
@@ -1233,11 +1327,13 @@ async fn handle_udp_associate(mut client_tcp: TcpStream, state: Arc<SharedState>
         return;
     }
 
-    let mut client_peer_udp: Option<SocketAddr> = None;
+    let mut client_peer_udp: Option<SocketAddr> = expected_client_port.map(|p| SocketAddr::new(client_ip, p));
+    let mut contacted_peers: HashMap<IpAddr, Instant> = HashMap::new();
     let mut cbuf = vec![0u8; 65535];
     let mut rbuf = vec![0u8; 65535];
     let mut tcp_watch = [0u8; 16];
     let idle_timeout = Duration::from_secs(300);
+    let peer_ttl = Duration::from_secs(120);
     let idle_sleep = tokio::time::sleep(idle_timeout);
     tokio::pin!(idle_sleep);
 
@@ -1261,34 +1357,48 @@ async fn handle_udp_associate(mut client_tcp: TcpStream, state: Arc<SharedState>
                 if src.ip() != client_ip {
                     continue;
                 }
-                idle_sleep.as_mut().reset(tokio::time::Instant::now() + idle_timeout);
-                client_peer_udp = Some(src);
+                /* AUDIT-14: фиксируем UDP-порт клиента на первом валидном пакете (или по DST.PORT) */
+                if let Some(pinned) = client_peer_udp {
+                    if src != pinned {
+                        continue;
+                    }
+                }
                 if let Some((target, off)) = parse_socks5_udp_packet(&cbuf[..n]) {
+                    if client_peer_udp.is_none() {
+                        client_peer_udp = Some(src);
+                    }
+                    idle_sleep.as_mut().reset(tokio::time::Instant::now() + idle_timeout);
                     let payload = &cbuf[off..n];
-                    let dst_opt = match target {
-                        TargetAddr::Socket(sa) => Some(sa),
-                        TargetAddr::Domain(host, port) => tokio::time::timeout(
-                            Duration::from_secs(3),
-                            tokio::net::lookup_host((host.as_str(), port)),
-                        )
-                        .await
-                        .ok()
-                        .and_then(|r| r.ok())
-                        .and_then(|mut it| it.find(|a| a.is_ipv4())),
+                    /* AUDIT-14: не блокируем select!-цикл на синхронном DNS-резолве в UDP ASSOCIATE */
+                    let dst = match target {
+                        TargetAddr::Socket(sa) => sa,
+                        TargetAddr::Domain(_, _) => continue,
                     };
-                    if let Some(dst) = dst_opt {
-                        if !is_telegram_ip(dst.ip()) && is_forbidden_non_tg_target(dst.ip(), state.cfg.allow_lan) {
-                            continue;
+                    if !is_telegram_ip(dst.ip()) && is_forbidden_non_tg_target(dst.ip(), state.cfg.allow_lan) {
+                        continue;
+                    }
+                    if dst.is_ipv4() && remote_udp.send_to(payload, dst).await.is_ok() {
+                        if contacted_peers.len() >= 256 && !contacted_peers.contains_key(&dst.ip()) {
+                            contacted_peers.retain(|_, ts| ts.elapsed() < peer_ttl);
                         }
-                        if dst.is_ipv4() && remote_udp.send_to(payload, dst).await.is_ok() {
-                            METRICS.bytes_up.fetch_add(payload.len() as u64, Ordering::Relaxed);
+                        if contacted_peers.len() < 256 || contacted_peers.contains_key(&dst.ip()) {
+                            contacted_peers.insert(dst.ip(), Instant::now());
                         }
+                        METRICS.bytes_up.fetch_add(payload.len() as u64, Ordering::Relaxed);
                     }
                 }
             }
             r_res = remote_udp.recv_from(&mut rbuf) => {
                 match r_res {
                     Ok((n, src)) => {
+                        /* AUDIT-14: пропускаем входящий UDP только от ранее запрошенных хостов */
+                        let allowed_peer = contacted_peers
+                            .get(&src.ip())
+                            .map(|ts| ts.elapsed() < peer_ttl)
+                            .unwrap_or(false);
+                        if !allowed_peer {
+                            continue;
+                        }
                         if let Some(peer) = client_peer_udp {
                             let wrapped = build_socks5_udp_packet(src, &rbuf[..n]);
                             if client_udp.send_to(&wrapped, peer).await.is_ok() {
@@ -1314,6 +1424,10 @@ fn is_forbidden_non_tg_target(ip: IpAddr, allow_lan: bool) -> bool {
                 return true;
             }
             let oct = v4.octets();
+            /* AUDIT-20: 0.0.0.0/8 (this-host) и 240.0.0.0/4 (reserved/Class E) */
+            if oct[0] == 0 || oct[0] >= 240 {
+                return true;
+            }
             /* RFC 6598 CGNAT / Tailscale (100.64.0.0/10) & RFC 2544 / VPN TUN (198.18.0.0/15) */
             let is_cgnat = oct[0] == 100 && (oct[1] & 0xC0) == 64;
             let is_benchmark_tun = oct[0] == 198 && (oct[1] & 0xFE) == 18;
@@ -1330,6 +1444,14 @@ fn is_forbidden_non_tg_target(ip: IpAddr, allow_lan: bool) -> bool {
                 return is_forbidden_non_tg_target(IpAddr::V4(v4), allow_lan);
             }
             let segs = v6.segments();
+            /* AUDIT-20: NAT64 (64:ff9b::/96, 64:ff9b:1::/48), IPv4-translated (::ffff:0:0/96), site-local (fec0::/10) */
+            let is_nat64_wk = segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0 && segs[3] == 0 && segs[4] == 0 && segs[5] == 0;
+            let is_nat64_local = segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001;
+            let is_v4_translated = segs[0] == 0 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0 && segs[4] == 0xffff && segs[5] == 0;
+            let is_site_local = (segs[0] & 0xffc0) == 0xfec0;
+            if is_nat64_wk || is_nat64_local || is_v4_translated || is_site_local {
+                return true;
+            }
             let is_ula = (segs[0] & 0xfe00) == 0xfc00;
             let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
             is_link_local || (allow_lan && is_ula)
@@ -1525,8 +1647,8 @@ async fn handle_client(mut client: TcpStream, state: Arc<SharedState>) {
     };
 
     let target = match request {
-        SocksRequest::UdpAssociate => {
-            handle_udp_associate(client, state).await;
+        SocksRequest::UdpAssociate(req_port) => {
+            handle_udp_associate(client, state, req_port).await;
             return;
         }
         SocksRequest::Connect(t) => t,
@@ -1600,18 +1722,24 @@ async fn handle_client(mut client: TcpStream, state: Arc<SharedState>) {
         return;
     }
 
+    /* AUDIT-20: единый общий таймаут 10с на все 64 байта MTProto init (закрывает 640с Slowloris) */
     let mut init = [0u8; 64];
     let mut got = 0usize;
-    while got < 64 {
-        match tokio::time::timeout(Duration::from_secs(10), client.read(&mut init[got..])).await {
-            Ok(Ok(0)) | Ok(Err(_)) | Err(_) => {
-                if got > 0 {
-                    bridge_direct_tcp(client, dst, Some(&init[..got])).await;
-                }
-                return;
+    let init_res = tokio::time::timeout(Duration::from_secs(10), async {
+        while got < 64 {
+            match client.read(&mut init[got..]).await {
+                Ok(0) | Err(_) => return false,
+                Ok(n) => got += n,
             }
-            Ok(Ok(n)) => got += n,
         }
+        true
+    })
+    .await;
+    if !matches!(init_res, Ok(true)) {
+        if got > 0 {
+            bridge_direct_tcp(client, dst, Some(&init[..got])).await;
+        }
+        return;
     }
 
     // Decode obfuscated2 header (extracts DC, media flag, proto tag, and synced AES-256-CTR cipher).
@@ -1710,6 +1838,15 @@ pub unsafe extern "C" fn fa_tg_proxy_start(
             auth_pass: cstr_to_string(pass),
             custom_domain: cstr_to_string(custom_domain),
         };
+        /* AUDIT-14: fail-closed при LAN-режиме — без валидных user/pass (1..255B) не слушаем 0.0.0.0 */
+        if lan
+            && (cfg.auth_user.is_empty()
+                || cfg.auth_pass.is_empty()
+                || cfg.auth_user.len() > 255
+                || cfg.auth_pass.len() > 255)
+        {
+            return -3;
+        }
 
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<i32>(1);
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -1743,7 +1880,10 @@ pub unsafe extern "C" fn fa_tg_proxy_start(
                     let _ = ready_tx.send(0);
 
                     let state = Arc::new(SharedState::new(cfg));
-                    let conn_limit = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS));
+                    /* AUDIT-20: отдельные пулы слотов для 127.0.0.1 и LAN, чтобы флуд по Wi-Fi
+                     * не мог заблокировать локальный Telegram на ПК. */
+                    let loopback_limit = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS / 2));
+                    let lan_limit = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS / 2));
                     // Pre-warm DC1 (stickers!), DC2, DC4, DC5 + media pools so messages, stickers, emojis & photos load instantly.
                     spawn_pool_refill(Arc::clone(&state), 1, false);
                     spawn_pool_refill(Arc::clone(&state), 2, false);
@@ -1765,11 +1905,29 @@ pub unsafe extern "C" fn fa_tg_proxy_start(
                             }
                             accepted = listener.accept() => {
                                 match accepted {
-                                    Ok((stream, _peer)) => {
-                                        if let Ok(permit) = Arc::clone(&conn_limit).try_acquire_owned() {
+                                    Ok((stream, peer)) => {
+                                        let is_local = peer.ip().is_loopback();
+                                        let pool_sem = if is_local {
+                                            Arc::clone(&loopback_limit)
+                                        } else {
+                                            Arc::clone(&lan_limit)
+                                        };
+                                        if let Ok(permit) = pool_sem.try_acquire_owned() {
+                                            let lan_ip_guard = if !is_local {
+                                                match state.try_acquire_lan_ip(peer.ip()) {
+                                                    Some(g) => Some(g),
+                                                    None => {
+                                                        drop(permit);
+                                                        continue;
+                                                    }
+                                                }
+                                            } else {
+                                                None
+                                            };
                                             let st = Arc::clone(&state);
                                             tokio::spawn(async move {
                                                 handle_client(stream, st).await;
+                                                drop(lan_ip_guard);
                                                 drop(permit);
                                             });
                                         }
@@ -2268,5 +2426,53 @@ mod tests {
         assert!(state.auth_is_rate_limited(ip));
         state.clear_auth_failures(ip);
         assert!(!state.auth_is_rate_limited(ip));
+    }
+
+    #[test]
+    fn audit_lan_fail_closed_auth_inflight_and_ipv6_nat64_ssrf() {
+        /* AUDIT-14: allow_lan=1 MUST reject empty/NULL user or pass fail-closed (-3) */
+        assert_eq!(
+            unsafe { fa_tg_proxy_start(18094, 1, std::ptr::null(), std::ptr::null(), std::ptr::null()) },
+            -3
+        );
+        let u = std::ffi::CString::new("tg").unwrap();
+        let empty = std::ffi::CString::new("").unwrap();
+        assert_eq!(
+            unsafe { fa_tg_proxy_start(18094, 1, u.as_ptr(), empty.as_ptr(), std::ptr::null()) },
+            -3
+        );
+
+        /* AUDIT-14: concurrent in-flight auth handshakes capped at 2 per IP */
+        let st = Arc::new(SharedState::new(ProxyConfig {
+            allow_lan: true,
+            auth_user: "tg".to_string(),
+            auth_pass: "secret123456".to_string(),
+            custom_domain: String::new(),
+        }));
+        let peer: IpAddr = "192.168.0.77".parse().unwrap();
+        let g1 = st.try_begin_auth(peer);
+        let g2 = st.try_begin_auth(peer);
+        let g3 = st.try_begin_auth(peer);
+        assert!(g1.is_some() && g2.is_some() && g3.is_none());
+        drop(g1);
+        assert!(st.try_begin_auth(peer).is_some());
+        drop(g2);
+
+        /* AUDIT-20: IPv6 NAT64, IPv4-translated, site-local, 0.0.0.0/8, 240.0.0.0/4 blocked */
+        assert!(is_forbidden_non_tg_target("64:ff9b::127.0.0.1".parse().unwrap(), true));
+        assert!(is_forbidden_non_tg_target("64:ff9b:1::1".parse().unwrap(), true));
+        assert!(is_forbidden_non_tg_target("::ffff:0:127.0.0.1".parse().unwrap(), true));
+        assert!(is_forbidden_non_tg_target("fec0::1".parse().unwrap(), true));
+        assert!(is_forbidden_non_tg_target("0.0.0.1".parse().unwrap(), false));
+        assert!(is_forbidden_non_tg_target("240.0.0.1".parse().unwrap(), false));
+
+        /* AUDIT-20: per-IP LAN connection cap (32) */
+        let mut guards = Vec::new();
+        for _ in 0..32 {
+            guards.push(st.try_acquire_lan_ip(peer).expect("within 32 cap"));
+        }
+        assert!(st.try_acquire_lan_ip(peer).is_none());
+        guards.pop();
+        assert!(st.try_acquire_lan_ip(peer).is_some());
     }
 }

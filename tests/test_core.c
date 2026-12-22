@@ -2259,6 +2259,170 @@ static void test_quic_tcp_p1_audit_regressions(void) {
     }
 }
 
+/* AUDIT-15: проверка отсутствия in-flight вызовов callback после возврата logger_set_callback(NULL) */
+static volatile LONG g_logger_cb_alive = 0;
+static volatile LONG g_logger_cb_uaf_detected = 0;
+static volatile LONG g_logger_stress_stop = 0;
+
+static void audit_logger_stress_cb(log_level_t lvl, const char *msg) {
+    (void)lvl; (void)msg;
+    if (InterlockedCompareExchange(&g_logger_cb_alive, 0, 0) == 0) {
+        InterlockedIncrement(&g_logger_cb_uaf_detected);
+    }
+    /* Небольшая задержка внутри колбэка, чтобы увеличить окно гонки без фикса */
+    Sleep(0);
+    if (InterlockedCompareExchange(&g_logger_cb_alive, 0, 0) == 0) {
+        InterlockedIncrement(&g_logger_cb_uaf_detected);
+    }
+}
+
+static DWORD WINAPI audit_logger_writer_proc(LPVOID arg) {
+    (void)arg;
+    while (InterlockedCompareExchange(&g_logger_stress_stop, 0, 0) == 0) {
+        LOG_I("audit logger race probe");
+    }
+    return 0;
+}
+
+static void test_deep_security_audit_regressions(void) {
+    char err[256] = {0};
+
+    /* 1. AUDIT-11: __gc finalizer MUST NOT bypass LUA_MASKCOUNT timeout hook */
+    {
+        ULONGLONG t0 = GetTickCount64();
+        const char *gc_bomb =
+            "local t = setmetatable({}, { __gc = function() while true do end end })\n"
+            "t = nil\n";
+        TEST_ASSERT(engine_lua_load_string(gc_bomb, "gc_bomb.lua", err, sizeof(err)) == 0);
+        TEST_ASSERT((GetTickCount64() - t0) < 1500u);
+    }
+
+    /* 2. AUDIT-12: Filling ~4MB Lua RAM + calling on_tls / on_udp MUST NOT abort() process */
+    {
+        const char *near_oom =
+            "G = {}\n"
+            "local chunk = string.rep('X', 32768)\n"
+            "pcall(function()\n"
+            "  for i = 1, 200 do G[i] = chunk .. tostring(i) end\n"
+            "end)\n"
+            "function on_tls_client_hello(ctx) return dpi.pass() end\n"
+            "function on_udp_packet(ctx) return dpi.pass() end\n";
+        int loaded = engine_lua_load_string(near_oom, "near_oom.lua", err, sizeof(err));
+        if (loaded == 1) {
+            strategy_t base = strategy_preset_hostfakesplit();
+            strategy_t out;
+            (void)lua_engine_on_tls("youtube.com", "1.1.1.1", 50000, 443, 400, 0, &base, &out);
+            uint8_t r = 0, t = 0, p = 0;
+            (void)lua_engine_on_udp("1.1.1.1", 50000, 443, 1200, 0, 1, 0, &r, &t, &p);
+        }
+        engine_lua_unload();
+    }
+
+    /* 3. AUDIT-13: Zero-memory pure-C loops (string.rep, table.move, fake __len insert/remove) blocked instantly */
+    {
+        ULONGLONG t0 = GetTickCount64();
+        TEST_ASSERT(engine_lua_load_string("local x = string.rep('', 1000000000000)", "rep0.lua", err, sizeof(err)) == 1);
+        TEST_ASSERT((GetTickCount64() - t0) < 1000u);
+
+        t0 = GetTickCount64();
+        TEST_ASSERT(engine_lua_load_string("local x = string.rep('a', 1000000)", "rep_big.lua", err, sizeof(err)) == 0);
+        TEST_ASSERT((GetTickCount64() - t0) < 1000u);
+
+        t0 = GetTickCount64();
+        TEST_ASSERT(engine_lua_load_string("table.move({}, 1, 1000000000000, 1)", "tmove.lua", err, sizeof(err)) == 0);
+        TEST_ASSERT((GetTickCount64() - t0) < 1000u);
+
+        t0 = GetTickCount64();
+        TEST_ASSERT(engine_lua_load_string(
+            "local t = setmetatable({}, { __len = function() return 1000000000000 end })\n"
+            "table.insert(t, 1, 42)", "tins.lua", err, sizeof(err)) == 0);
+        TEST_ASSERT((GetTickCount64() - t0) < 1000u);
+        engine_lua_unload();
+    }
+
+    /* 4. AUDIT-19: Unanchored 2-quantifier O(N^3) ReDoS pattern blocked; anchored 2-quantifier allowed */
+    {
+        const char *unanchored_2q = "string.find(string.rep('a', 200), '.*.*b')";
+        TEST_ASSERT(engine_lua_load_string(unanchored_2q, "redos_unanch.lua", err, sizeof(err)) == 0);
+        const char *anchored_2q = "assert(string.match('r1.youtube.com', '^[a-z0-9]+%.youtube%.com$') ~= nil)";
+        TEST_ASSERT(engine_lua_load_string(anchored_2q, "anch_ok.lua", err, sizeof(err)) == 1);
+        engine_lua_unload();
+    }
+
+    /* 5. AUDIT-16: send_split() MUST NOT underflow/crash on payload_len == 0 or 1 */
+    {
+        uint8_t pkt[64];
+        memset(pkt, 0, sizeof(pkt));
+        pkt[0] = 0x45;
+        WINDIVERT_ADDRESS addr;
+        memset(&addr, 0, sizeof(addr));
+        send_split(NULL, &addr, pkt, 40u, NULL, pkt + 40, 0u, 0u, 0);
+        send_split(NULL, &addr, pkt, 41u, NULL, pkt + 40, 1u, 0u, 0);
+    }
+
+    /* 6. AUDIT-23: c_hostlist_index_contains OOM fallback, bounded QUIC fake, UDP pad wraparound, IPv4 IHL<5 */
+    {
+        c_hostlist_index_t empty_idx;
+        memset(&empty_idx, 0, sizeof(empty_idx));
+        TEST_ASSERT(c_hostlist_index_contains(&empty_idx, "youtube.com") == -1);
+        TEST_ASSERT(c_hostlist_index_contains(&empty_idx, "") == 0);
+
+        uint8_t trunc_v6[48];
+        memset(trunc_v6, 0, sizeof(trunc_v6));
+        trunc_v6[0] = 0x60; trunc_v6[5] = 20; trunc_v6[6] = IPPROTO_UDP;
+        uint8_t out_buf[2048];
+        UINT out_len = 0;
+        WINDIVERT_ADDRESS addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.Outbound = 1;
+        /* Must not OOB-read past 48-byte buffer even though header claims +20B */
+        (void)build_fake_quic_initial_packet_bounded(trunc_v6, sizeof(trunc_v6), 48u, 6u, 0, out_buf, &out_len, &addr);
+
+        /* Wraparound packet_len near UINT_MAX must be rejected */
+        TEST_ASSERT(build_udp_padded_packet(trunc_v6, 0xFFFFFFFCu, NULL, 10u, 1, out_buf, &out_len, &addr) == 0);
+
+        /* Malformed IPv4 IHL=2 (<5) must not inject MD5SIG into IPv4 header */
+        uint8_t bad_ihl[44];
+        memset(bad_ihl, 0, sizeof(bad_ihl));
+        bad_ihl[0] = 0x42; /* ver=4, IHL=2 (8 bytes — invalid!) */
+        TEST_ASSERT(build_fake_tcp_packet(bad_ihl, 40u, 1u, (const uint8_t *)"abc", 3u, 6u, FOOL_MD5SIG, 0, out_buf, &out_len, &addr) == 0);
+    }
+
+    /* 7. AUDIT-15 + Codex-22: logger_set_callback(NULL) guarantees zero UAF without flooding stdout */
+    {
+        logger_set_stdout_enabled(0);
+        InterlockedExchange(&g_logger_cb_uaf_detected, 0);
+        InterlockedExchange(&g_logger_stress_stop, 0);
+        HANDLE wth = CreateThread(NULL, 0, audit_logger_writer_proc, NULL, 0, NULL);
+        TEST_ASSERT(wth != NULL);
+        for (int iter = 0; iter < 50; ++iter) {
+            InterlockedExchange(&g_logger_cb_alive, 1);
+            logger_set_callback(audit_logger_stress_cb);
+            Sleep(1);
+            logger_set_callback(NULL);
+            InterlockedExchange(&g_logger_cb_alive, 0);
+            Sleep(1);
+        }
+        InterlockedExchange(&g_logger_stress_stop, 1);
+        WaitForSingleObject(wth, 5000);
+        CloseHandle(wth);
+        logger_set_stdout_enabled(1);
+        TEST_ASSERT(InterlockedCompareExchange(&g_logger_cb_uaf_detected, 0, 0) == 0);
+    }
+
+    /* 8. Codex-13: engine_test_host_https_ex bounds synchronous DNS resolution to timeout_ms and respects cancel */
+    {
+        engine_cancel_http();
+        ULONGLONG t0 = GetTickCount64();
+        host_probe_result_t pr;
+        memset(&pr, 0, sizeof(pr));
+        TEST_ASSERT(engine_test_host_https_ex("nonexistent.invalid.bypassdpi.test", 1500, &pr) == 0);
+        TEST_ASSERT((GetTickCount64() - t0) < 500u);
+        TEST_ASSERT(pr.ok == 0 && (pr.status == PROBE_ERR_TIMEOUT || pr.status == PROBE_ERR_DNS));
+        engine_reset_http_cancel();
+    }
+}
+
 int main(void) {
     RUN_TEST(test_sni_extraction);
     RUN_TEST(test_hostlist);
@@ -2281,6 +2445,7 @@ int main(void) {
     RUN_TEST(test_p3_audit_regressions);
     RUN_TEST(test_quic_tcp_p0_audit_regressions);
     RUN_TEST(test_quic_tcp_p1_audit_regressions);
+    RUN_TEST(test_deep_security_audit_regressions);
     printf("All %d core unit tests passed.\n", g_tests_passed);
     return 0;
 }

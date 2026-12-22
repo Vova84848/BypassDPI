@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(BypassDPI VERSION 3.2.2 LANGUAGES C CXX)
+project(BypassDPI VERSION 3.2.3 LANGUAGES C CXX)
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "BypassDPI requires a 64-bit (x64) Windows toolchain.")
@@ -17,6 +17,7 @@ option(BUILD_UI "Build ultra-light Win32 + WebView2 BypassDPI executable" ON)
 option(BUILD_TESTS "Build unit and chaos tests" ON)
 option(BUILD_TOOLS "Build standalone diagnostic tools (net_analyzer)" ON)
 option(ENABLE_FAST_ANYTHING "Build Rust fast-anything hot-path library when Cargo is available" ON)
+option(REQUIRE_FAST_ANYTHING "Fail CMake configure if Rust/Cargo fast-anything library cannot be built" OFF)
 
 set(WINDIVERT_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/include")
 set(WINDIVERT_LIB "${CMAKE_CURRENT_SOURCE_DIR}/lib/x64/WinDivert.lib")
@@ -26,7 +27,7 @@ set(WINDIVERT_SYS "${CMAKE_CURRENT_SOURCE_DIR}/lib/x64/WinDivert64.sys")
 # Shared MSVC compiler options and definitions for project targets (BDPI-023)
 add_library(project_options INTERFACE)
 target_compile_definitions(project_options INTERFACE _WIN32_WINNT=0x0A00)
-target_compile_options(project_options INTERFACE /utf-8 /W4 /guard:cf)
+target_compile_options(project_options INTERFACE /utf-8 /W4 /guard:cf /GS /sdl)
 
 # Exclude dangerous/unused Lua stdlib modules from the sandboxed binary (os/io/package/debug/linit)
 file(GLOB LUA54_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lua/*.c")
@@ -73,11 +74,11 @@ if(ENABLE_FAST_ANYTHING)
         if(CMAKE_BUILD_TYPE STREQUAL "Debug")
             set(FAST_CARGO_PROFILE_FLAGS "")
             set(FAST_CARGO_PROFILE_DIR "debug")
-            set(FAST_RUSTFLAGS "-C control-flow-guard=yes")
+            set(FAST_RUSTFLAGS "-C control-flow-guard=yes -C link-arg=/CETCOMPAT -C link-arg=/DYNAMICBASE -C link-arg=/HIGHENTROPYVA -C link-arg=/NXCOMPAT")
         else()
             set(FAST_CARGO_PROFILE_FLAGS "--release")
             set(FAST_CARGO_PROFILE_DIR "release")
-            set(FAST_RUSTFLAGS "-C control-flow-guard=yes -C link-arg=/DEBUG:NONE --remap-path-prefix=${CMAKE_CURRENT_SOURCE_DIR}=/src")
+            set(FAST_RUSTFLAGS "-C control-flow-guard=yes -C link-arg=/CETCOMPAT -C link-arg=/DYNAMICBASE -C link-arg=/HIGHENTROPYVA -C link-arg=/NXCOMPAT -C link-arg=/DEBUG:NONE --remap-path-prefix=${CMAKE_CURRENT_SOURCE_DIR}=/src")
             if(DEFINED ENV{USERPROFILE} AND NOT "$ENV{USERPROFILE}" STREQUAL "")
                 string(APPEND FAST_RUSTFLAGS " --remap-path-prefix=$ENV{USERPROFILE}=/u")
             endif()
@@ -102,10 +103,21 @@ if(ENABLE_FAST_ANYTHING)
             VERBATIM
         )
         add_custom_target(bypassdpi_fast_cargo DEPENDS "${FAST_ANYTHING_DLL}")
+        # Codex-16: гарантируем синхронизацию bypassdpi_fast.dll рядом с бинарниками даже при инкрементальной пересборке без перелинковки EXE
+        add_custom_target(sync_fast_dll ALL
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FAST_ANYTHING_DLL}" "${CMAKE_CURRENT_BINARY_DIR}/bypassdpi_fast.dll"
+            DEPENDS bypassdpi_fast_cargo
+            COMMENT "Syncing fast-anything Rust runtime DLL into build directory"
+            VERBATIM
+        )
         target_compile_definitions(core PRIVATE HAVE_FAST_ANYTHING=1)
+    elseif(REQUIRE_FAST_ANYTHING)
+        message(FATAL_ERROR "REQUIRE_FAST_ANYTHING=ON but Cargo was not found")
     else()
         message(STATUS "Cargo not found: fast-anything will fall back to pure C11 implementations")
     endif()
+elseif(REQUIRE_FAST_ANYTHING)
+    message(FATAL_ERROR "REQUIRE_FAST_ANYTHING=ON requires ENABLE_FAST_ANYTHING=ON")
 endif()
 
 if(BUILD_UI)
@@ -134,6 +146,10 @@ if(BUILD_UI)
     target_compile_options(BypassDPI PRIVATE /EHsc)
     target_link_options(BypassDPI PRIVATE
         /GUARD:CF
+        /CETCOMPAT
+        /DYNAMICBASE
+        /HIGHENTROPYVA
+        /NXCOMPAT
         $<$<CONFIG:Release>:/OPT:REF>
         $<$<CONFIG:Release>:/OPT:ICF>
         "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'"
@@ -158,7 +174,7 @@ if(BUILD_UI)
     )
 
     if(TARGET bypassdpi_fast_cargo)
-        add_dependencies(BypassDPI bypassdpi_fast_cargo)
+        add_dependencies(BypassDPI sync_fast_dll)
     endif()
 
     add_custom_command(TARGET BypassDPI POST_BUILD
@@ -193,7 +209,7 @@ if(BUILD_TESTS)
         "${CMAKE_CURRENT_SOURCE_DIR}/include"
     )
     target_compile_definitions(test_core PRIVATE BYPASSDPI_TESTING=1)
-    target_link_options(test_core PRIVATE /GUARD:CF)
+    target_link_options(test_core PRIVATE /GUARD:CF /CETCOMPAT /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT)
     target_link_libraries(test_core PRIVATE
         project_options
         lua54
@@ -211,7 +227,7 @@ if(BUILD_TESTS)
     )
     if(TARGET bypassdpi_fast_cargo)
         target_compile_definitions(test_core PRIVATE HAVE_FAST_ANYTHING=1)
-        add_dependencies(test_core bypassdpi_fast_cargo)
+        add_dependencies(test_core sync_fast_dll)
         add_custom_command(TARGET test_core POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FAST_ANYTHING_DLL}" "$<TARGET_FILE_DIR:test_core>"
             COMMENT "Copying fast-anything Rust DLL for test_core"
@@ -242,7 +258,7 @@ if(BUILD_TESTS)
             iphlpapi
             bcrypt
         )
-        add_dependencies(bench_fast_anything bypassdpi_fast_cargo)
+        add_dependencies(bench_fast_anything sync_fast_dll)
         add_custom_command(TARGET bench_fast_anything POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WINDIVERT_DLL}" "$<TARGET_FILE_DIR:bench_fast_anything>"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WINDIVERT_SYS}" "$<TARGET_FILE_DIR:bench_fast_anything>"
@@ -263,15 +279,16 @@ if(BUILD_TESTS)
         "${CMAKE_CURRENT_SOURCE_DIR}/core"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/json"
     )
+    target_compile_definitions(test_web_backend PRIVATE BYPASSDPI_TEST_BUILD=1)
     target_compile_options(test_web_backend PRIVATE /EHsc)
-    target_link_options(test_web_backend PRIVATE /GUARD:CF)
+    target_link_options(test_web_backend PRIVATE /GUARD:CF /CETCOMPAT /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT)
     target_link_libraries(test_web_backend PRIVATE project_options core iphlpapi ws2_32 ole32 oleaut32 shell32 comdlg32 advapi32 bcrypt)
     add_custom_command(TARGET test_web_backend POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WINDIVERT_DLL}" "$<TARGET_FILE_DIR:test_web_backend>"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WINDIVERT_SYS}" "$<TARGET_FILE_DIR:test_web_backend>"
     )
     if(TARGET bypassdpi_fast_cargo)
-        add_dependencies(test_web_backend bypassdpi_fast_cargo)
+        add_dependencies(test_web_backend sync_fast_dll)
         add_custom_command(TARGET test_web_backend POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FAST_ANYTHING_DLL}" "$<TARGET_FILE_DIR:test_web_backend>"
         )
@@ -293,7 +310,7 @@ if(BUILD_TOOLS)
     add_executable(net_analyzer
         tools/net_analyzer.c
     )
-    target_link_options(net_analyzer PRIVATE /GUARD:CF)
+    target_link_options(net_analyzer PRIVATE /GUARD:CF /CETCOMPAT /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT)
     target_link_libraries(net_analyzer PRIVATE
         project_options
         ws2_32
@@ -330,6 +347,10 @@ install(DIRECTORY
 
 set(CPACK_PACKAGE_NAME "BypassDPI")
 set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
-set(CPACK_PACKAGE_FILE_NAME "BypassDPI-v${PROJECT_VERSION}-win64")
+if(TARGET bypassdpi_fast_cargo)
+    set(CPACK_PACKAGE_FILE_NAME "BypassDPI-v${PROJECT_VERSION}-win64")
+else()
+    set(CPACK_PACKAGE_FILE_NAME "BypassDPI-v${PROJECT_VERSION}-win64-no-rust")
+endif()
 set(CPACK_GENERATOR "ZIP")
 include(CPack)

@@ -88,8 +88,10 @@ std::unique_ptr<AppBackend> g_backend;
 ICoreWebView2Environment *g_wvEnv = nullptr;
 ICoreWebView2Controller  *g_wvController = nullptr;
 ICoreWebView2            *g_wv = nullptr;
+std::atomic<bool>         g_wvReady{false};
 EventRegistrationToken    g_msgToken{};
 EventRegistrationToken    g_navToken{};
+EventRegistrationToken    g_frameNavToken{};
 EventRegistrationToken    g_newWinToken{};
 bool g_wvCreating = false;
 uint64_t g_wvGeneration = 0;
@@ -97,8 +99,8 @@ bool g_quitting = false;
 
 bool isTrustedWebViewUri(LPCWSTR uri) {
     if (!uri || !uri[0]) return false;
-    return (_wcsicmp(uri, L"about:blank") == 0) ||
-           (_wcsnicmp(uri, L"data:text/html", 14) == 0);
+    /* AUDIT-21: NavigateToString использует about:blank; произвольные data:text/html запрещены */
+    return (_wcsicmp(uri, L"about:blank") == 0);
 }
 bool g_trayHintShown = false;
 HICON g_trayIconHandle = nullptr;
@@ -120,14 +122,26 @@ std::wstring loadEmbeddedHtmlW() {
 }
 
 std::wstring webViewUserDataDir() {
+    /* AUDIT-09: elevated WebView2 хранит UserData в Admin-ACL каталоге %ProgramData%\BypassDPI\WebView2
+     * (без Medium-writable %LOCALAPPDATA% и без относительного fallback .\WebView2Data). */
+    std::wstring adminBase = AppBackend::secureAdminDataDirW();
+    if (!adminBase.empty()) {
+        std::wstring d = adminBase + L"\\WebView2";
+        if (AppBackend::ensureAdminOnlyDirW(d)) {
+            return d;
+        }
+    }
     wchar_t path[MAX_PATH] = {0};
     if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, path))) {
-        std::wstring d = std::wstring(path) + L"\\BypassDPI\\WebView2";
-        CreateDirectoryW((std::wstring(path) + L"\\BypassDPI").c_str(), nullptr);
+        std::wstring base = std::wstring(path) + L"\\BypassDPI";
+        CreateDirectoryW(base.c_str(), nullptr);
+        std::wstring d = base + L"\\WebView2";
         CreateDirectoryW(d.c_str(), nullptr);
-        return d;
+        if (!AppBackend::isReparsePointPath(base) && !AppBackend::isReparsePointPath(d)) {
+            return d;
+        }
     }
-    return L".\\WebView2Data";
+    return {};
 }
 
 HICON loadStatusTrayIcon(bool bypassOn, bool tgOn) {
@@ -213,9 +227,11 @@ void resizeWebView() {
 
 void unloadWebViewToSaveRam() {
     ++g_wvGeneration; /* Инвалидируем любые in-flight async COM-колбэки создания WebView2 (BDPI-049) */
+    g_wvReady.store(false, std::memory_order_release);
     if (g_wv) {
         g_wv->remove_WebMessageReceived(g_msgToken);
         g_wv->remove_NavigationStarting(g_navToken);
+        g_wv->remove_FrameNavigationStarting(g_frameNavToken);
         g_wv->remove_NewWindowRequested(g_newWinToken);
         g_wv->Release();
         g_wv = nullptr;
@@ -244,6 +260,10 @@ void createWebView() {
     const uint64_t gen = ++g_wvGeneration;
 
     std::wstring userData = webViewUserDataDir();
+    if (userData.empty()) {
+        g_wvCreating = false;
+        return;
+    }
     auto *envHandler = new ComCallback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler, HRESULT, ICoreWebView2Environment*>(
         [gen](HRESULT hr, ICoreWebView2Environment *env) -> HRESULT {
             if (gen != g_wvGeneration || FAILED(hr) || !env || g_quitting || !IsWindowVisible(g_hwnd)) {
@@ -315,6 +335,15 @@ void createWebView() {
                         g_wv->add_NavigationStarting(navHandler, &g_navToken);
                         navHandler->Release();
 
+                        /* AUDIT-21: запрещаем любую навигацию во фреймах (iframe) */
+                        auto *frameNavHandler = new ComCallback<ICoreWebView2NavigationStartingEventHandler, ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs*>(
+                            [](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs *args) -> HRESULT {
+                                args->put_Cancel(TRUE);
+                                return S_OK;
+                            });
+                        g_wv->add_FrameNavigationStarting(frameNavHandler, &g_frameNavToken);
+                        frameNavHandler->Release();
+
                         auto *newWinHandler = new ComCallback<ICoreWebView2NewWindowRequestedEventHandler, ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs*>(
                             [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs *args) -> HRESULT {
                                 args->put_Handled(TRUE);
@@ -348,13 +377,17 @@ void createWebView() {
                         g_wvController->put_IsVisible(TRUE);
 
                         std::wstring html = loadEmbeddedHtmlW();
+                        g_wvReady.store(true, std::memory_order_release);
                         g_wv->NavigateToString(html.c_str());
                     }
                     return S_OK;
                 });
 
-            g_wvEnv->CreateCoreWebView2Controller(g_hwnd, ctrlHandler);
+            HRESULT hrCtrl = g_wvEnv->CreateCoreWebView2Controller(g_hwnd, ctrlHandler);
             ctrlHandler->Release();
+            if (FAILED(hrCtrl) && gen == g_wvGeneration) {
+                g_wvCreating = false;
+            }
             return S_OK;
         });
 
@@ -558,8 +591,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_ENDSESSION:
             if (wParam) {
                 g_quitting = true;
-                engine_cancel_http();
-                engine_stop();
+                if (g_backend) {
+                    g_backend->requestFastShutdown();
+                } else {
+                    engine_cancel_http();
+                }
+                PostQuitMessage(0);
             }
             return 0;
         case WM_CLOSE:
@@ -588,6 +625,20 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
+    /* AUDIT-04: жёсткий порядок поиска системных DLL (защита от DLL Search Order Hijacking в портативной папке) */
+    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+
+    /* AUDIT-09: очищаем унаследованные из HKCU переменные WebView2 в elevated-процессе */
+    for (const wchar_t *wvVar : {
+            L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            L"WEBVIEW2_BROWSER_EXECUTABLE_FOLDER",
+            L"WEBVIEW2_USER_DATA_FOLDER",
+            L"WEBVIEW2_RELEASE_CHANNEL_PREFERENCE",
+            L"WEBVIEW2_CHANNEL_SEARCH_KIND",
+            L"WEBVIEW2_DEFAULT_BACKGROUND_COLOR" }) {
+        SetEnvironmentVariableW(wvVar, nullptr);
+    }
+
     /* Режим службы Windows (Session 0, без GUI/WebView2 и без окон UAC) */
     if (lpCmdLine && wcsstr(lpCmdLine, L"--service") != nullptr) {
         return BypassService::runDispatcher();
@@ -668,7 +719,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
             }
             g_jsQueue.push_back(std::move(jsonMsg));
         }
-        if (g_hwnd && g_wv) PostMessageW(g_hwnd, WM_JS_FLUSH, 0, 0);
+        if (g_hwnd && g_wvReady.load(std::memory_order_acquire)) PostMessageW(g_hwnd, WM_JS_FLUSH, 0, 0);
     });
     g_backend->setWindowHandle(g_hwnd);
     applyWindowTheme();

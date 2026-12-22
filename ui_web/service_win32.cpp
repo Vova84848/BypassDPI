@@ -25,25 +25,48 @@ bool isReparse(const std::wstring &p) {
     return AppBackend::isReparsePointPath(p);
 }
 
-std::string readFileUtf8Local(const std::wstring &path) {
-    if (path.empty() || isReparse(path)) return {};
+bool readFileUtf8LocalStatus(const std::wstring &path, std::string &out, bool &exists) {
+    out.clear();
+    exists = false;
+    if (path.empty() || isReparse(path)) return false;
+    DWORD attr = GetFileAttributesW(path.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES) {
+        DWORD err = GetLastError();
+        return (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND);
+    }
+    if (attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+    exists = true;
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return {};
+    if (h == INVALID_HANDLE_VALUE) return false;
     BY_HANDLE_FILE_INFORMATION fi{};
     if (!GetFileInformationByHandle(h, &fi) || (fi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
         CloseHandle(h);
-        return {};
+        return false;
     }
     LARGE_INTEGER sz{};
-    std::string out;
-    if (GetFileSizeEx(h, &sz) && sz.QuadPart > 0 && sz.QuadPart <= 16 * 1024 * 1024) {
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0 || sz.QuadPart > 16 * 1024 * 1024) {
+        CloseHandle(h);
+        return false;
+    }
+    if (sz.QuadPart > 0) {
         out.resize(static_cast<size_t>(sz.QuadPart));
         DWORD rd = 0;
-        if (!ReadFile(h, out.data(), static_cast<DWORD>(out.size()), &rd, nullptr)) out.clear();
-        else out.resize(rd);
+        if (!ReadFile(h, out.data(), static_cast<DWORD>(out.size()), &rd, nullptr)) {
+            CloseHandle(h);
+            out.clear();
+            return false;
+        }
+        out.resize(rd);
     }
     CloseHandle(h);
+    return true;
+}
+
+std::string readFileUtf8Local(const std::wstring &path) {
+    std::string out;
+    bool exists = false;
+    if (!readFileUtf8LocalStatus(path, out, exists) || !exists) return {};
     return out;
 }
 
@@ -86,13 +109,17 @@ bool writeFileAtomicLocal(const std::wstring &path, const std::string &data) {
     return true;
 }
 
-void copyFileIfPresent(const std::wstring &src, const std::wstring &dst) {
-    std::string data = readFileUtf8Local(src);
-    if (!data.empty()) {
-        writeFileAtomicLocal(dst, data);
-    } else if (!isReparse(dst)) {
-        DeleteFileW(dst.c_str());
+bool copyFileIfPresent(const std::wstring &src, const std::wstring &dst) {
+    std::string data;
+    bool exists = false;
+    if (!readFileUtf8LocalStatus(src, data, exists)) return false;
+    if (exists && !data.empty()) {
+        return writeFileAtomicLocal(dst, data);
     }
+    if (isReparse(dst)) return false;
+    if (DeleteFileW(dst.c_str())) return true;
+    DWORD err = GetLastError();
+    return (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND);
 }
 
 void reportServiceState(DWORD state, DWORD exitCode = NO_ERROR, DWORD waitHint = 0) {
@@ -186,10 +213,10 @@ void WINAPI serviceMain(DWORD, LPWSTR *) {
                 }
                 if (allDom) strat.all_domains = 1;
 
-                if (j.contains("hostlist") && j["hostlist"].is_string() && !j["hostlist"].get<std::string>().empty()) {
+                if (j.contains("hostlist") && j["hostlist"].is_string()) {
                     hostlist = j["hostlist"].get<std::string>();
                 }
-                if (j.contains("ip_ranges") && j["ip_ranges"].is_string() && !j["ip_ranges"].get<std::string>().empty()) {
+                if (j.contains("ip_ranges") && j["ip_ranges"].is_string()) {
                     ipRanges = j["ip_ranges"].get<std::string>();
                 }
                 if (j.contains("active_lua_script") && j["active_lua_script"].is_string()) {
@@ -243,10 +270,12 @@ void WINAPI serviceMain(DWORD, LPWSTR *) {
     }
 
     if (tgAuto) {
+        /* AUDIT-14/L-1: в режиме службы никогда не поднимаем LAN-прокси с пустым паролем */
+        bool safeLan = tgLan && !tgUser.empty() && !tgPass.empty();
         engine_tg_proxy_start(
-            static_cast<uint16_t>(tgPort), tgLan ? 1 : 0,
-            tgLan ? tgUser.c_str() : nullptr,
-            tgLan ? tgPass.c_str() : nullptr,
+            static_cast<uint16_t>(tgPort), safeLan ? 1 : 0,
+            safeLan ? tgUser.c_str() : nullptr,
+            safeLan ? tgPass.c_str() : nullptr,
             tgCustom.empty() ? nullptr : tgCustom.c_str());
     }
 
@@ -268,6 +297,7 @@ void WINAPI serviceMain(DWORD, LPWSTR *) {
 } // namespace
 
 std::wstring serviceDataDirW() {
+#ifdef BYPASSDPI_TEST_BUILD
     wchar_t envDir[MAX_PATH] = {0};
     DWORD n = GetEnvironmentVariableW(L"BYPASSDPI_SERVICE_DIR", envDir, MAX_PATH);
     if (n > 0 && n < MAX_PATH) {
@@ -275,12 +305,10 @@ std::wstring serviceDataDirW() {
         CreateDirectoryW(d.c_str(), nullptr);
         return d;
     }
-    wchar_t pd[MAX_PATH] = {0};
-    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_COMMON_APPDATA, nullptr, 0, pd))) {
-        std::wstring dir = std::wstring(pd) + L"\\BypassDPI";
-        CreateDirectoryW(dir.c_str(), nullptr);
-        return dir;
-    }
+#endif
+    /* AUDIT-03: %ProgramData%\BypassDPI создаётся с явным Admin/SYSTEM-only DACL */
+    std::wstring dir = AppBackend::secureAdminDataDirW();
+    if (!dir.empty()) return dir;
     return L"C:\\ProgramData\\BypassDPI";
 }
 
@@ -289,15 +317,90 @@ bool syncConfigFromUserDir(const std::wstring &userDataDir) {
     std::wstring svcDir = serviceDataDirW();
     if (isReparse(svcDir)) return false;
 
-    std::string cfg = readFileUtf8Local(userDataDir + L"\\config.json");
-    if (cfg.empty()) return false;
-    if (!writeFileAtomicLocal(svcDir + L"\\config.json", cfg)) return false;
+    std::string cfg;
+    bool cfgExists = false;
+    if (!readFileUtf8LocalStatus(userDataDir + L"\\config.json", cfg, cfgExists) || !cfgExists || cfg.empty()) {
+        return false;
+    }
 
     std::wstring svcLists = svcDir + L"\\lists";
-    CreateDirectoryW(svcLists.c_str(), nullptr);
-    copyFileIfPresent(userDataDir + L"\\lists\\extra_domains.txt", svcLists + L"\\extra_domains.txt");
-    copyFileIfPresent(userDataDir + L"\\lists\\extra_ipranges.txt", svcLists + L"\\extra_ipranges.txt");
+    if (!CreateDirectoryW(svcLists.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) {
+        return false;
+    }
+    if (isReparse(svcLists)) return false;
+
+    const std::wstring dstDom = svcLists + L"\\extra_domains.txt";
+    const std::wstring dstIp  = svcLists + L"\\extra_ipranges.txt";
+    /* Снимок предыдущего extra_domains.txt, чтобы при ошибке копирования второго списка
+     * не оставлять каталог службы в рассогласованном состоянии и не записывать новый config.json */
+    std::string prevDom;
+    bool hadPrevDom = false;
+    readFileUtf8LocalStatus(dstDom, prevDom, hadPrevDom);
+
+    if (!copyFileIfPresent(userDataDir + L"\\lists\\extra_domains.txt", dstDom)) {
+        return false;
+    }
+    if (!copyFileIfPresent(userDataDir + L"\\lists\\extra_ipranges.txt", dstIp)) {
+        if (hadPrevDom) writeFileAtomicLocal(dstDom, prevDom);
+        else DeleteFileW(dstDom.c_str());
+        return false;
+    }
+
+    /* Если служба использует изолированную копию бинарников (%ProgramData%\BypassDPI\service_bin),
+     * синхронизируем активный Lua-скрипт в service_bin\scripts перед записью config.json. */
+    std::wstring svcBinScripts = svcDir + L"\\service_bin\\scripts";
+    DWORD sbAttr = GetFileAttributesW((svcDir + L"\\service_bin").c_str());
+    if (sbAttr != INVALID_FILE_ATTRIBUTES && (sbAttr & FILE_ATTRIBUTE_DIRECTORY) && !isReparse(svcDir + L"\\service_bin")) {
+        try {
+            json cj = json::parse(cfg);
+            if (cj.is_object() && cj.contains("active_lua_script") && cj["active_lua_script"].is_string()) {
+                std::string activeLua = cj["active_lua_script"].get<std::string>();
+                if (!activeLua.empty()) {
+                    std::wstring srcLua = AppBackend::resolveScriptPathW(activeLua);
+                    std::string safeName = AppBackend::sanitizeScriptFilename(activeLua);
+                    if (!srcLua.empty() && !safeName.empty()) {
+                        CreateDirectoryW(svcBinScripts.c_str(), nullptr);
+                        if (!isReparse(svcBinScripts)) {
+                            std::wstring dstLua = svcBinScripts + L"\\" + AppBackend::utf8ToWide(safeName);
+                            if (!copyFileIfPresent(srcLua, dstLua)) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (...) {
+            /* ignore parse issues here; serviceMain has its own fallback */
+        }
+    }
+
+    if (!writeFileAtomicLocal(svcDir + L"\\config.json", cfg)) return false;
     return true;
+}
+
+std::wstring queryInstalledBinDirW() {
+    SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+    if (!scm) return {};
+    SC_HANDLE svc = OpenServiceW(scm, kServiceName, SERVICE_QUERY_CONFIG);
+    if (!svc) {
+        CloseServiceHandle(scm);
+        return {};
+    }
+    DWORD needed = 0;
+    QueryServiceConfigW(svc, nullptr, 0, &needed);
+    std::wstring dir;
+    if (needed > 0 && needed <= 65536) {
+        std::vector<uint8_t> buf(needed);
+        auto *cfg = reinterpret_cast<LPQUERY_SERVICE_CONFIGW>(buf.data());
+        if (QueryServiceConfigW(svc, cfg, needed, &needed) && cfg->lpBinaryPathName && cfg->lpBinaryPathName[0]) {
+            std::wstring exe = AppBackend::extractExePathFromShellCommand(cfg->lpBinaryPathName);
+            size_t sl = exe.find_last_of(L"\\/");
+            if (sl != std::wstring::npos) dir = exe.substr(0, sl);
+        }
+    }
+    CloseServiceHandle(svc);
+    CloseServiceHandle(scm);
+    return dir;
 }
 
 void queryStatus(bool &installed, bool &running) {
@@ -330,20 +433,69 @@ bool installAndStart(const std::wstring &userDataDir, std::string &errOut) {
         errOut = "Refusing to register reparse-point executable as service";
         return false;
     }
-    syncConfigFromUserDir(userDataDir);
+    size_t sl = exePath.find_last_of(L"\\/");
+    std::wstring exeDir = (sl != std::wstring::npos) ? exePath.substr(0, sl) : L".";
 
-    std::wstring binPath = L"\"" + exePath + L"\" --service";
+    /* AUDIT-03: если портативная папка доступна на запись обычным пользователям,
+     * копируем бинарники и скрипты в защищённый Admin/SYSTEM-only каталог %ProgramData%\BypassDPI\service_bin
+     * и регистрируем службу строго оттуда — исключает LPE (Standard User -> SYSTEM) через подмену DLL/Lua. */
+    std::wstring svcExePath = exePath;
+    if (!AppBackend::isDirWritableOnlyByAdminsW(exeDir)) {
+        std::wstring svcBinDir = serviceDataDirW() + L"\\service_bin";
+        if (!AppBackend::ensureAdminOnlyDirW(svcBinDir)) {
+            errOut = "Cannot secure Admin-only directory for Windows Service";
+            return false;
+        }
+        auto copyRequired = [&](const wchar_t *relName, bool required) -> bool {
+            std::wstring src = exeDir + L"\\" + relName;
+            std::wstring dst = svcBinDir + L"\\" + relName;
+            if (isReparse(src) || isReparse(dst)) return false;
+            if (GetFileAttributesW(src.c_str()) == INVALID_FILE_ATTRIBUTES) return !required;
+            return CopyFileW(src.c_str(), dst.c_str(), FALSE) != FALSE;
+        };
+        if (!copyRequired(L"BypassDPI.exe", true) ||
+            !copyRequired(L"WinDivert.dll", true) ||
+            !copyRequired(L"WinDivert64.sys", true) ||
+            !copyRequired(L"bypassdpi_fast.dll", false)) {
+            errOut = "Failed to mirror service binaries into protected ProgramData directory";
+            return false;
+        }
+        std::wstring srcScripts = exeDir + L"\\scripts";
+        std::wstring dstScripts = svcBinDir + L"\\scripts";
+        if (AppBackend::ensureAdminOnlyDirW(dstScripts) && !isReparse(srcScripts)) {
+            WIN32_FIND_DATAW fd{};
+            HANDLE hf = FindFirstFileW((srcScripts + L"\\*.lua").c_str(), &fd);
+            if (hf != INVALID_HANDLE_VALUE) {
+                do {
+                    if (!(fd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
+                        std::wstring s = srcScripts + L"\\" + fd.cFileName;
+                        std::wstring d = dstScripts + L"\\" + fd.cFileName;
+                        if (!isReparse(s) && !isReparse(d)) CopyFileW(s.c_str(), d.c_str(), FALSE);
+                    }
+                } while (FindNextFileW(hf, &fd));
+                FindClose(hf);
+            }
+        }
+        svcExePath = svcBinDir + L"\\BypassDPI.exe";
+    }
+    if (!syncConfigFromUserDir(userDataDir)) {
+        errOut = "Failed to sync configuration and lists into service directory";
+        return false;
+    }
+
+    std::wstring binPath = L"\"" + svcExePath + L"\" --service";
     SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE);
     if (!scm) {
         errOut = "OpenSCManager failed (" + formatWin32Err(GetLastError()) + ")";
         return false;
     }
 
-    SC_HANDLE svc = OpenServiceW(scm, kServiceName, SERVICE_ALL_ACCESS);
+    const DWORD kSvcRights = SERVICE_CHANGE_CONFIG | SERVICE_START | SERVICE_STOP | SERVICE_QUERY_STATUS;
+    SC_HANDLE svc = OpenServiceW(scm, kServiceName, kSvcRights);
     if (!svc) {
         svc = CreateServiceW(
             scm, kServiceName, kServiceDisplayName,
-            SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS,
+            kSvcRights, SERVICE_WIN32_OWN_PROCESS,
             SERVICE_AUTO_START, SERVICE_ERROR_NORMAL,
             binPath.c_str(), nullptr, nullptr, L"Tcpip\0", nullptr, nullptr);
         if (!svc) {
@@ -360,6 +512,18 @@ bool installAndStart(const std::wstring &userDataDir, std::string &errOut) {
     SERVICE_DESCRIPTIONW desc{};
     desc.lpDescription = const_cast<LPWSTR>(kServiceDescription);
     ChangeServiceConfig2W(svc, SERVICE_CONFIG_DESCRIPTION, &desc);
+
+    /* AUDIT-24: автоматический перезапуск службы при сбое (5с -> 15с -> 60с) */
+    SC_ACTION actions[3] = {
+        { SC_ACTION_RESTART, 5000 },
+        { SC_ACTION_RESTART, 15000 },
+        { SC_ACTION_RESTART, 60000 }
+    };
+    SERVICE_FAILURE_ACTIONSW fa{};
+    fa.dwResetPeriod = 86400;
+    fa.cActions = 3;
+    fa.lpsaActions = actions;
+    ChangeServiceConfig2W(svc, SERVICE_CONFIG_FAILURE_ACTIONS, &fa);
 
     SERVICE_STATUS ss{};
     bool ok = true;
@@ -460,6 +624,10 @@ bool uninstallService(std::string &errOut) {
     }
     CloseServiceHandle(svc);
     CloseServiceHandle(scm);
+    /* AUDIT-18: при удалении службы также подчищаем правила брандмауэра Telegram LAN Proxy */
+    if (ok) {
+        AppBackend::cleanupFirewallRulesSync();
+    }
     return ok;
 }
 

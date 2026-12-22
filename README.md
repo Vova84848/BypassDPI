@@ -69,7 +69,7 @@
 > **Ничего устанавливать не нужно!**
 > Просто скачай портативный архив со страницы релизов — внутри уже есть всё необходимое: `BypassDPI.exe`, `WinDivert`, `bypassdpi_fast.dll`, профили и Lua-скрипты.
 
-1. Скачай **`BypassDPI-v3.2.2-win64.zip`** со страницы [**Releases**](https://github.com/Vova84848/BypassDPI/releases/latest).
+1. Скачай **`BypassDPI-v3.2.3-win64.zip`** со страницы [**Releases**](https://github.com/Vova84848/BypassDPI/releases/latest).
 2. Распакуй архив целиком в любую папку (например, `C:\BypassDPI` — все `.dll`, `.sys`, `profiles/` и `scripts/` должны лежать рядом с `BypassDPI.exe`).
 3. Запусти **`BypassDPI.exe`** от имени администратора (UAC нужен для драйвера WinDivert).
 4. Нажми **«Автоподбор»** (Автоподбор 4.0) — и если провайдер подменяет DNS, включи **«🛡 Системный DoH»** в 1 клик прямо на Главной!
@@ -112,16 +112,18 @@ flowchart LR
 
 ---
 
-## Что нового в v3.2.2
+## Что нового в v3.2.3
 
-- **📱 Починена раздача Telegram-прокси на телефон по Wi-Fi (iPhone / Android):**
-  - Исправлена блокировка Windows Firewall на домашних Wi-Fi сетях с профилем **`Public` (Общественная сеть)** — правила теперь создаются с `profile=any remoteip=LocalSubnet` (доступ только из локальной подсети, порт не открывается в интернет).
-  - Исправлено UDP-правило брандмауэра для голосовых звонков Telegram (`SOCKS5 UDP ASSOCIATE`).
-  - Исправлено отображение `Server / Port / User / Pass` в 4 аккуратные строки + подсказка про единый Wi-Fi роутер.
-- **📦 Прозрачные релизы с VirusTotal:** автоматический `SHA-256` для архива и `BypassDPI.exe` + прямые ссылки на VirusTotal в каждом релизе.
+- **🛡 Масштабный аудит безопасности и надёжности (47 исправлений):**
+  - **Защита службы и бинарников:** изоляция службы Windows в защищённый Admin/SYSTEM-only каталог `%ProgramData%\BypassDPI\service_bin`, `CFG` + `CET` + `SetDefaultDllDirectories(SYSTEM32)`, безопасный `apply_update.cmd` с откатом (`rollback`) и синхронным обновлением `service_bin`.
+  - **Надёжный Системный DoH / DNS:** транзакционная проверка записи `config.json` до вызова `netsh`, сохранение бэкапа при частичном откате, отказ от принудительного сброса на DHCP без бэкапа (+ отдельная кнопка «Сбросить на DHCP»), честная индикация `DoH / partial / plain_fallback`.
+  - **Песочница Lua 5.4.7 и редактор:** защита от `__gc`-бомб, OOM-крашей, C-циклов и ReDoS; валидация скрипта до записи на диск + режим черновика `.draft.lua`; корректная работа с пустыми файлами.
+  - **Стабильность ядра, Telegram-прокси и UI:** жёсткий таймаут `getaddrinfo` в Автоподборе, защита от потери несохранённых правок при переинициализации, неблокирующая остановка при `WM_ENDSESSION`, адаптивная вёрстка на минимальном окне `760×520`, полный перевод RU ↔ EN, усиленная SSRF-защита и fail-closed авторизация Telegram LAN Proxy.
 
 <details>
-<summary><b>Предыдущие релизы (v3.2.1, v3.2.0 и ранее)</b> — полная история в <a href="CHANGELOG.md">CHANGELOG.md</a></summary>
+<summary><b>Предыдущие релизы (v3.2.2, v3.2.1, v3.2.0 и ранее)</b> — полная история в <a href="CHANGELOG.md">CHANGELOG.md</a></summary>
+
+- **v3.2.2:** починена раздача Telegram-прокси на телефон по Wi-Fi (`Public` профиль + UDP звонки через `LocalSubnet`), прозрачные релизы с SHA-256 и VirusTotal.
 
 - **v3.2.1:** нативный обход QUIC/HTTP3 (`--quic=fake`, RFC 9000/9001/9369), исправления P0/P1 TCP/QUIC/UDP, фирменные иконки, кнопка обновления в шапке, объединённый экран «Статистика и логи», 9 фиксов стабильности (`BUG-01..BUG-09`).
 - **v3.2.0:** Системный DoH в 1 клик + бэкап/откат, Умный Автоподбор 4.0 (Комбо-профиль `auto_combo.lua`), служба Windows `--service`, автообновление с проверкой `SHA-256`, GitHub Actions CI/CD.
@@ -154,7 +156,7 @@ cpack --config build/CPackConfig.cmake -B dist
 
 > **Self-contained portable bundle (~1.5 MB zip, zero Qt DLLs), automatically built & tested on GitHub Actions!**
 
-1. Download **`BypassDPI-v3.2.2-win64.zip`** from [**Releases**](https://github.com/Vova84848/BypassDPI/releases/latest).
+1. Download **`BypassDPI-v3.2.3-win64.zip`** from [**Releases**](https://github.com/Vova84848/BypassDPI/releases/latest).
 2. Extract all files into any folder (keep `.dll`, `.sys`, `profiles/`, and `scripts/` next to `BypassDPI.exe`).
 3. Run **`BypassDPI.exe`** as Administrator.
 4. Click **Auto-Test** (Smart Auto-Test 4.0) — and click **System DoH** if your ISP blocks/spoofs DNS.

@@ -19,6 +19,9 @@ bool syncConfigFromUserDir(const std::wstring &userDataDir);
 /* Запрос текущего состояния службы через Win32 SCM */
 void queryStatus(bool &installed, bool &running);
 
+/* Возвращает каталог установленного бинарника службы (например %ProgramData%\BypassDPI\service_bin), если служба установлена */
+std::wstring queryInstalledBinDirW();
+
 /* Установка (или обновление бинарного пути) + запуск службы */
 bool installAndStart(const std::wstring &userDataDir, std::string &errOut);
 bool startService(std::string &errOut);
