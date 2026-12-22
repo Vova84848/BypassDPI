@@ -14,7 +14,7 @@ tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
 tokio-native-tls = "0.3"
 native-tls = "0.2"
 futures-util = "0.3"
-aes = "0.8"
+aes = "0.9"
 ctr = "0.9"
 
 [profile.release]
