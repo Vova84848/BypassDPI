@@ -5,6 +5,13 @@
 
 ---
 
+## [3.2.4] — 2026-12-22
+
+### Fixed
+- **Запуск Microsoft Edge WebView2:** исправлена ошибка *«Не удалось создать каталог данных: `C:\ProgramData\BypassDPI\WebView2\EBWebView`»*, возникавшая из-за того, что AppContainer-песочница Edge не имеет доступа на запись в Admin-only каталог `C:\ProgramData\BypassDPI`. Каталог данных WebView2 перенесён обратно в `%LOCALAPPDATA%\BypassDPI\WebView2` (с защитой от reparse points и fallback в `%TEMP%\BypassDPI_WebView2`), а `%ProgramData%\BypassDPI` остался строго под Admin/SYSTEM для службы Windows.
+
+---
+
 ## [3.2.3] — 2026-12-22
 
 ### Security

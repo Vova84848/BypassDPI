@@ -122,15 +122,10 @@ std::wstring loadEmbeddedHtmlW() {
 }
 
 std::wstring webViewUserDataDir() {
-    /* AUDIT-09: elevated WebView2 хранит UserData в Admin-ACL каталоге %ProgramData%\BypassDPI\WebView2
-     * (без Medium-writable %LOCALAPPDATA% и без относительного fallback .\WebView2Data). */
-    std::wstring adminBase = AppBackend::secureAdminDataDirW();
-    if (!adminBase.empty()) {
-        std::wstring d = adminBase + L"\\WebView2";
-        if (AppBackend::ensureAdminOnlyDirW(d)) {
-            return d;
-        }
-    }
+    /* WebView2 (msedgewebview2.exe) запускает дочерние процессы в AppContainer / Low-Integrity песочнице,
+     * которая НЕ имеет прав чтения/записи в Admin-only %ProgramData%\BypassDPI\WebView2.
+     * Поэтому UserData храним строго в профиле пользователя %LOCALAPPDATA%\BypassDPI\WebView2
+     * с проверкой на reparse points (без относительного .\WebView2Data). */
     wchar_t path[MAX_PATH] = {0};
     if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, path))) {
         std::wstring base = std::wstring(path) + L"\\BypassDPI";
@@ -138,6 +133,15 @@ std::wstring webViewUserDataDir() {
         std::wstring d = base + L"\\WebView2";
         CreateDirectoryW(d.c_str(), nullptr);
         if (!AppBackend::isReparsePointPath(base) && !AppBackend::isReparsePointPath(d)) {
+            return d;
+        }
+    }
+    wchar_t tmp[MAX_PATH] = {0};
+    DWORD tn = GetTempPathW(MAX_PATH, tmp);
+    if (tn > 0 && tn < MAX_PATH) {
+        std::wstring d = std::wstring(tmp, tn) + L"BypassDPI_WebView2";
+        CreateDirectoryW(d.c_str(), nullptr);
+        if (!AppBackend::isReparsePointPath(d)) {
             return d;
         }
     }

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(BypassDPI VERSION 3.2.3 LANGUAGES C CXX)
+project(BypassDPI VERSION 3.2.4 LANGUAGES C CXX)
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "BypassDPI requires a 64-bit (x64) Windows toolchain.")

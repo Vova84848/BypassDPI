@@ -69,7 +69,7 @@
 > **Ничего устанавливать не нужно!**
 > Просто скачай портативный архив со страницы релизов — внутри уже есть всё необходимое: `BypassDPI.exe`, `WinDivert`, `bypassdpi_fast.dll`, профили и Lua-скрипты.
 
-1. Скачай **`BypassDPI-v3.2.3-win64.zip`** со страницы [**Releases**](https://github.com/Vova84848/BypassDPI/releases/latest).
+1. Скачай **`BypassDPI-v3.2.4-win64.zip`** со страницы [**Releases**](https://github.com/Vova84848/BypassDPI/releases/latest).
 2. Распакуй архив целиком в любую папку (например, `C:\BypassDPI` — все `.dll`, `.sys`, `profiles/` и `scripts/` должны лежать рядом с `BypassDPI.exe`).
 3. Запусти **`BypassDPI.exe`** от имени администратора (UAC нужен для драйвера WinDivert).
 4. Нажми **«Автоподбор»** (Автоподбор 4.0) — и если провайдер подменяет DNS, включи **«🛡 Системный DoH»** в 1 клик прямо на Главной!
@@ -112,13 +112,10 @@ flowchart LR
 
 ---
 
-## Что нового в v3.2.3
+## Что нового в v3.2.4
 
-- **🛡 Масштабный аудит безопасности и надёжности (47 исправлений):**
-  - **Защита службы и бинарников:** изоляция службы Windows в защищённый Admin/SYSTEM-only каталог `%ProgramData%\BypassDPI\service_bin`, `CFG` + `CET` + `SetDefaultDllDirectories(SYSTEM32)`, безопасный `apply_update.cmd` с откатом (`rollback`) и синхронным обновлением `service_bin`.
-  - **Надёжный Системный DoH / DNS:** транзакционная проверка записи `config.json` до вызова `netsh`, сохранение бэкапа при частичном откате, отказ от принудительного сброса на DHCP без бэкапа (+ отдельная кнопка «Сбросить на DHCP»), честная индикация `DoH / partial / plain_fallback`.
-  - **Песочница Lua 5.4.7 и редактор:** защита от `__gc`-бомб, OOM-крашей, C-циклов и ReDoS; валидация скрипта до записи на диск + режим черновика `.draft.lua`; корректная работа с пустыми файлами.
-  - **Стабильность ядра, Telegram-прокси и UI:** жёсткий таймаут `getaddrinfo` в Автоподборе, защита от потери несохранённых правок при переинициализации, неблокирующая остановка при `WM_ENDSESSION`, адаптивная вёрстка на минимальном окне `760×520`, полный перевод RU ↔ EN, усиленная SSRF-защита и fail-closed авторизация Telegram LAN Proxy.
+- **🔧 Срочный фикс запуска WebView2:** исправлена ошибка *«Microsoft Edge не может выполнять чтение и запись в своем каталоге данных: `C:\ProgramData\BypassDPI\WebView2\EBWebView`»* — каталог данных WebView2 возвращён в `%LOCALAPPDATA%\BypassDPI\WebView2` (совместимый с AppContainer-песочницей Edge), при этом служба Windows и её бинарники по-прежнему изолированы в защищённом `%ProgramData%\BypassDPI\service_bin`.
+- **🛡 Включает все 47 исправлений безопасности и надёжности из v3.2.3:** изоляция службы Windows, hardening PE (`CFG`/`CET`), защита Lua 5.4.7 и Telegram LAN Proxy, транзакционный DoH/DNS с бэкапом, валидация Lua до записи, адаптивная вёрстка `760×520` и полный перевод RU ↔ EN.
 
 <details>
 <summary><b>Предыдущие релизы (v3.2.2, v3.2.1, v3.2.0 и ранее)</b> — полная история в <a href="CHANGELOG.md">CHANGELOG.md</a></summary>
@@ -156,7 +153,7 @@ cpack --config build/CPackConfig.cmake -B dist
 
 > **Self-contained portable bundle (~1.5 MB zip, zero Qt DLLs), automatically built & tested on GitHub Actions!**
 
-1. Download **`BypassDPI-v3.2.3-win64.zip`** from [**Releases**](https://github.com/Vova84848/BypassDPI/releases/latest).
+1. Download **`BypassDPI-v3.2.4-win64.zip`** from [**Releases**](https://github.com/Vova84848/BypassDPI/releases/latest).
 2. Extract all files into any folder (keep `.dll`, `.sys`, `profiles/`, and `scripts/` next to `BypassDPI.exe`).
 3. Run **`BypassDPI.exe`** as Administrator.
 4. Click **Auto-Test** (Smart Auto-Test 4.0) — and click **System DoH** if your ISP blocks/spoofs DNS.
