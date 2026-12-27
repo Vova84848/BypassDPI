@@ -10,7 +10,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
-tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
+tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
 tokio-native-tls = "0.3"
 native-tls = "0.2"
 futures-util = "0.3"
